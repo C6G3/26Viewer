@@ -3,7 +3,7 @@
 Browse game files, preview 3D models and textures, and listen to sounds without unpacking the whole game.
 26Viewer runs on **Windows** and supports **Blur** and **Grand Theft Auto V (Legacy)** on PC.
 
-**[Download 26Viewer](https://github.com/C6G3/26Viewer/releases)** · [Getting started](#getting-started) · [Editing game files](#editing-game-files)
+**[Download 26Viewer](https://github.com/C6G3/26Viewer/releases)** · [Getting started](#getting-started) · [Saving a copy](#saving-a-copy)
 
 | Blur · Dodge Viper ACR | GTA V · Adder |
 | --- | --- |
@@ -42,31 +42,14 @@ In a 3D preview, rotate the model, hide individual parts or turn on **Collision*
 
 ## Saving a copy
 
-Leave **Edit Mode off** and choose a destination outside the game folder. Which option you need depends on how you plan to use the file:
+Both options save a copy without changing the original game files. Choose a destination outside the game folder.
 
-- **Extract** keeps the original format. Use it to save a file or folder you want to put back into the game later.
+- **Extract** saves files and folders in their original formats.
 - **Export** (`Ctrl+Alt+E`) converts files for other apps. For example, export a car as an OBJ, a texture as a PNG or a sound bank as a folder of WAV files.
 
-To compare your work with the originals, choose **Open Folder** and select your mod folder. It appears alongside the game, and previews refresh when you save changes in another app.
+## More resources
 
-## Editing game files
-
-**Edit Mode is off by default.** Before changing anything, choose where to work:
-
-- **GTA V:** Accept the offer to work on a copy in `[game folder]/mods/` so the original archive stays intact. Use a mod loader for single-player only. **Going online with modified archives can get you banned.**
-- **Blur:** Version 1.2 may reject changes to signed `gamedata*.pak` archives, including changes to handling, names and colours.
-
-1. Press `Ctrl+M` and confirm. A red **EDIT MODE** badge appears.
-2. If you see **Not backed up**, click **Back Up Now**. Backups go in `[game folder]/backup/`. For example, Blur’s `root.pak` is backed up to `[game folder]/backup/cache/root.pak`.
-3. Use **Replace** (`Ctrl+R`) for a file in the original format, or **Import** (`Ctrl+I`) to turn an edited picture or a folder of WAV files back into a game texture or sound bank.
-
-To replace several files at once, use **Replace from Folder** (`Ctrl+Shift+R`). Keep the same folder structure as the original so 26Viewer can match each file by its path.
-
-To undo a change, select the file and choose **Restore Original**. Selecting a file inside an archive restores just that file. Restoring the whole archive discards **all** changes made to it since the backup.
-
-## More help
-
-- **AI assistants:** Open **Tools → AI Assistant (MCP)** to copy the settings for your assistant and test the connection. Edits are disabled by default.
+- **AI assistants:** Open **Tools → AI Assistant (MCP)** to copy the settings for your assistant and test the connection.
 - **Automation:** See the [command-line examples and AI setup guide](docs/CLI.md).
 - **Development:** [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [File formats](docs/formats/) · [Roadmap](docs/ROADMAP.md)
 
