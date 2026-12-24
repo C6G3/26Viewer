@@ -27,14 +27,15 @@ namespace viewer::app {
 
 namespace {
 
-/// Every file node of the session (main mount and extra ones) whose type is an animation file.
-std::vector<const VfsNode*> animationCategoryFiles(const Session& session)
+/// Every file of the session (main mount and extra ones) with an extension that one of `decoders` reads.
+std::vector<const VfsNode*> filesFor(const Session& session, const auto& decoders)
 {
     std::vector<const VfsNode*> out;
+    if (decoders.empty()) // the usual case for a game: don't walk through its files for nothing
+        return out;
     const auto scan = [&](const VfsNode& root) {
         for (const VfsNode* node : Vfs::collectFiles(root))
-            if (const FileTypeInfo* type = session.content.fileTypes().find(extensionOf(node->name()));
-                type && type->category == FileCategory::Animation)
+            if (std::ranges::contains(decoders, extensionOf(node->name()), [](const auto& d) { return d->extension(); }))
                 out.push_back(node);
     };
     scan(session.vfs.root());
@@ -80,13 +81,13 @@ FitCache& fitCache()
 
 std::vector<const VfsNode*> animationFiles(const Session& session)
 {
-    return animationCategoryFiles(session);
+    return filesFor(session, session.content.animationDecoders());
 }
 
 std::shared_ptr<const Animation> loadAnimationAt(const Session& session, const QString& virtualPath)
 {
     const std::string wanted = toLower(virtualPath.toStdString());
-    for (const VfsNode* node : animationCategoryFiles(session))
+    for (const VfsNode* node : animationFiles(session))
         if (toLower(node->virtualPath()) == wanted)
             return loadAnimation(session, *node);
     return nullptr;
@@ -95,6 +96,9 @@ std::shared_ptr<const Animation> loadAnimationAt(const Session& session, const Q
 SkeletonMatch findSkeleton(const Session& session, const VfsNode& model, const Mesh& mesh)
 {
     SkeletonMatch match;
+    const std::vector<const VfsNode*> animations = animationFiles(session);
+    if (animations.empty())
+        return match; // nothing to play on a skeleton
     std::set<std::string> skinned; // bones the model is skinned to (all must be there)
     for (const Mesh::Part& part : mesh.parts)
         for (const std::string& bone : part.bones)
@@ -107,8 +111,7 @@ SkeletonMatch findSkeleton(const Session& session, const VfsNode& model, const M
     const std::string modelStem = stem(model.name());
 
     std::size_t bestScore = 0;
-    const std::vector<const VfsNode*> files = animationCategoryFiles(session);
-    for (const VfsNode* node : files) {
+    for (const VfsNode* node : filesFor(session, session.content.skeletonDecoders())) {
         auto data = session.vfs.read(*node);
         if (!data)
             continue;
@@ -148,7 +151,7 @@ SkeletonMatch findSkeleton(const Session& session, const VfsNode& model, const M
         return match;
 
     // An animation named like the model (fanblades.model → fanblades.cycle).
-    for (const VfsNode* node : files)
+    for (const VfsNode* node : animations)
         if (stem(node->name()) == modelStem && node != &model) {
             if (auto animation = loadAnimation(session, *node); animation && anim::fits(*match.skeleton, *animation)) {
                 match.animation = std::move(animation);

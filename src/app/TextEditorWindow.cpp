@@ -139,6 +139,7 @@ QString TextEditorWindow::open(std::shared_ptr<Session> session, const VfsNode* 
 {
     if (!session || !node || !node->isFile())
         return tr("Nothing to edit.");
+    const bool again = node == m_node; // see reload()
     if (node->size() > kEditLimit)
         return tr("%1 is too large to edit here (%2).")
             .arg(toQString(node->name()), QLocale().formattedDataSize(static_cast<qint64>(node->size())));
@@ -163,7 +164,8 @@ QString TextEditorWindow::open(std::shared_ptr<Session> session, const VfsNode* 
         m_name = toQString(node->name());
         m_view->setText(toQString(*text), decompiler->syntax(),
                         tr("%1  ·  %2: change the values, then Save").arg(toQString(node->virtualPath()),
-                                                                            toQString(decompiler->name())));
+                                                                            toQString(decompiler->name())),
+                        again);
         m_encoding->setVisible(false); // the file isn't stored as this text
         m_lineEnding->setVisible(false);
         m_hint->setText(QStringLiteral("ⓘ  ") + toQString(decompiler->editHint()));
@@ -187,7 +189,8 @@ QString TextEditorWindow::open(std::shared_ptr<Session> session, const VfsNode* 
     m_location = location;
     m_name = toQString(node->name());
     m_view->setText(toQString(doc->text), syntaxFor(node->name(), doc->text),
-                    QStringLiteral("%1  ·  %2").arg(toQString(node->virtualPath()), toQString(encodingName(doc->encoding))));
+                    QStringLiteral("%1  ·  %2").arg(toQString(node->virtualPath()), toQString(encodingName(doc->encoding))),
+                    again);
     m_encoding->setCurrentIndex(m_encoding->findData(static_cast<int>(doc->encoding)));
     m_lineEnding->setCurrentIndex(m_lineEnding->findData(static_cast<int>(doc->lineEnding)));
     m_view->editor()->document()->setModified(false);
@@ -206,6 +209,18 @@ void TextEditorWindow::rebind(std::shared_ptr<Session> session, const VfsNode* n
         statusBar()->showMessage(tr("This file is no longer open in 26Viewer — use Save Copy As to keep your text."));
     updateTitle();
     updateActions();
+}
+
+void TextEditorWindow::reload()
+{
+    if (!m_session || !m_node)
+        return;
+    if (isModified()) {
+        statusBar()->showMessage(tr("Another program has changed this file. Saving puts your text in its place."));
+        return;
+    }
+    const QString error = open(m_session, m_node, m_location);
+    statusBar()->showMessage(error.isEmpty() ? tr("The file has changed and was read again.") : error, 5000);
 }
 
 bool TextEditorWindow::isModified() const

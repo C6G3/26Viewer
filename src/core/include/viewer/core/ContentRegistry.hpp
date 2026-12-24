@@ -70,6 +70,12 @@ struct DictionaryTexture {
     std::uint32_t mipCount = 1;
 };
 
+/// A texture with its name, to be put into a dictionary.
+struct NamedTexture {
+    std::string name;
+    image::Surfaces surfaces;
+};
+
 /// A file holding several textures — a "texture dictionary" (Blur keeps a
 /// model's textures inside the model). Handled like a sound bank: list them,
 /// read one's pixels, and write a copy of the file with some replaced.
@@ -81,11 +87,36 @@ public:
     [[nodiscard]] virtual Result<std::vector<DictionaryTexture>> list(ByteSpan data) const = 0;
     /// Texture `index`'s stored pixels, unconverted (every mip level kept).
     [[nodiscard]] virtual Result<image::Surfaces> surfaces(ByteSpan data, std::size_t index) const = 0;
+    /// The pixels of all textures of list(), for when all are needed: files that are compressed as a whole
+    /// are then unpacked only once.
+    [[nodiscard]] virtual std::vector<Result<image::Surfaces>> allSurfaces(ByteSpan data) const
+    {
+        std::vector<Result<image::Surfaces>> out;
+        if (const auto textures = list(data))
+            for (std::size_t i = 0; i < textures->size(); ++i)
+                out.push_back(surfaces(data, i));
+        return out;
+    }
     /// A copy of `data` with texture `index` holding `surfaces`, which must have
     /// the texture's own size, pixel format and mip count (everything else in
     /// the file stays byte for byte as it was).
     [[nodiscard]] virtual Result<ByteBuffer> replace(ByteSpan data, std::size_t index,
                                                      const image::Surfaces& surfaces) const = 0;
+
+    /// True if this file can be written anew: textures may then change their size and
+    /// format, and be added, renamed or removed.
+    [[nodiscard]] virtual bool canRebuild(ByteSpan data) const
+    {
+        (void)data;
+        return false;
+    }
+    /// A file like `original` that holds `textures` instead of its own; without an original, a new one.
+    [[nodiscard]] virtual Result<ByteBuffer> rebuild(ByteSpan original, std::span<const NamedTexture> textures) const
+    {
+        (void)original;
+        (void)textures;
+        return std::unexpected(Error{ErrorCode::Unsupported, "this texture file can't be written anew"});
+    }
 };
 
 /// Breaks a file into a tree of labelled regions (chunk formats, headers...).
@@ -192,6 +223,12 @@ public:
     [[nodiscard]] const DrawingDecoder* findDrawingDecoder(std::string_view extension, ByteSpan data) const;
 
     [[nodiscard]] const auto& archiveFormats() const noexcept { return m_archiveFormats; }
+    [[nodiscard]] const auto& textureDictionaries() const noexcept { return m_textureDictionaries; }
+    [[nodiscard]] const auto& skeletonDecoders() const noexcept { return m_skeletonDecoders; }
+    [[nodiscard]] const auto& animationDecoders() const noexcept { return m_animationDecoders; }
+    /// Files of the game have changed: decoders forget what they kept from them.
+    void forgetGameFiles() const;
+
     /// The game's hash tool, or null if it has none.
     [[nodiscard]] const HashTool* hashTool() const noexcept { return m_hashTool.get(); }
 

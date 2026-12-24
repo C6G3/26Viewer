@@ -2,8 +2,8 @@
 
 #include "QtConvert.hpp"
 
+#include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
-
 
 #include <algorithm>
 #include <set>
@@ -22,6 +22,59 @@ namespace {
 QString tr(const char* text)
 {
     return QObject::tr(text);
+}
+
+/// An edit that failed with `error`.
+EditResult failed(EditResult::Kind kind, const Error& error)
+{
+    EditResult result;
+    result.kind = kind;
+    result.error = toQString(error.message);
+    return result;
+}
+
+/// Copies a file or folder; what is there already stays.
+Result<void> copyOnDisk(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(to.parent_path(), ec);
+    const std::uint64_t needed = std::filesystem::is_directory(from, ec) ? 0 : std::filesystem::file_size(from, ec);
+    if (const auto space = std::filesystem::space(to.parent_path(), ec); !ec && space.available < needed)
+        return fail(ErrorCode::Io, "{}",
+                    tr("There is no room for %1 on that disk.").arg(toQString(from.filename())).toStdString());
+    std::filesystem::copy(from, to, std::filesystem::copy_options::recursive, ec);
+    if (ec)
+        return fail(ErrorCode::Io, "{}",
+                    tr("Couldn't copy %1: %2")
+                        .arg(QDir::toNativeSeparators(toQString(from)), QString::fromStdString(ec.message()))
+                        .toStdString());
+    return {};
+}
+
+/// An ArchivePlan for a folder that is on the disk itself.
+Result<void> changeOnDisk(const std::filesystem::path& folder, const ArchivePlan& plan)
+{
+    for (const std::filesystem::path& source : plan.sources)
+        if (auto ok = copyOnDisk(source, folder / source.filename()); !ok)
+            return ok;
+    for (const ArchiveChange& change : plan.changes) {
+        const std::filesystem::path path = folder / sanitizeRelativePath(change.path);
+        if (change.kind == ArchiveChange::Kind::Write) {
+            if (auto ok = writeFile(path, change.data); !ok)
+                return ok;
+        } else if (change.kind == ArchiveChange::Kind::AddFolder) {
+            std::error_code ec;
+            std::filesystem::create_directories(path, ec);
+            if (ec)
+                return fail(ErrorCode::Io, "{}", tr("Couldn't make the folder: %1")
+                                                     .arg(QString::fromStdString(ec.message()))
+                                                     .toStdString());
+        } else {
+            return fail(ErrorCode::Unsupported, "{}",
+                        tr("Files on the disk are renamed and deleted in Windows Explorer.").toStdString());
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -130,6 +183,7 @@ QFuture<EditResult> startReplace(std::shared_ptr<Session> session, ReplacePlan p
     return QtConcurrent::run([session = std::move(session), plan = std::move(plan)] {
         EditResult result;
         result.kind = EditResult::Kind::Replace;
+        result.files = {Vfs::editTarget(*plan.node)};
         if (plan.backupFirst) {
             if (auto backup = ensureBackup(Vfs::editTarget(*plan.node), session->vfs.backupRoot()); !backup) {
                 result.error = toQString(backup.error().message);
@@ -191,6 +245,7 @@ QFuture<EditResult> startBatchReplace(std::shared_ptr<Session> session, BatchRep
     return QtConcurrent::run([session = std::move(session), batch = std::move(batch)] {
         EditResult result;
         result.kind = EditResult::Kind::Replace;
+        result.files = batch.targets;
         if (batch.backupFirst) {
             for (const auto& target : batch.targets) {
                 if (auto backup = ensureBackup(target, session->vfs.backupRoot()); !backup) {
@@ -270,6 +325,7 @@ QFuture<EditResult> startRestoreFile(std::shared_ptr<Session> session, const Vfs
         };
         if (!node || !restoresSingleFile(*node))
             return fail(QObject::tr("Only a file inside an archive can be restored on its own."));
+        result.files = {Vfs::editTarget(*node)};
         const std::filesystem::path backup = backupOf(*session, *node);
         auto data = session->vfs.readBackup(*node, session->content);
         if (!data)
@@ -286,6 +342,124 @@ QFuture<EditResult> startRestoreFile(std::shared_ptr<Session> session, const Vfs
                              .arg(toQString(node->name()), backupDisplayName(*session, backup));
         for (const auto& w : report->warnings)
             result.warnings << toQString(w);
+        return result;
+    });
+}
+
+// ---- Changing what archives hold ------------------------------------------------------------
+
+const VfsNode* archiveOf(const VfsNode& node) noexcept
+{
+    return node.kind() == VfsNode::Kind::Archive ? &node : node.container();
+}
+
+std::filesystem::path diskFolderOf(const Session& session, const VfsNode& node)
+{
+    for (const auto& extra : session.extras)
+        if (extra->vfs->contains(node))
+            return extra->vfs->folderOnDisk(node);
+    return session.vfs.folderOnDisk(node);
+}
+
+bool canAddTo(const Session& session, const VfsNode& node)
+{
+    return !node.isFile() && (Vfs::canChange(node) || !diskFolderOf(session, node).empty());
+}
+
+bool canRename(const VfsNode& node) noexcept
+{
+    return node.container() && node.parent() && Vfs::canChange(*node.parent());
+}
+
+QFuture<EditResult> startArchiveChange(std::shared_ptr<Session> session, ArchivePlan plan)
+{
+    return QtConcurrent::run([session = std::move(session), plan = std::move(plan)]() mutable {
+        EditResult result;
+        result.summary = plan.done;
+        if (const auto onDisk = diskFolderOf(*session, *plan.folder); !onDisk.empty()) {
+            result.files = {onDisk};
+            if (auto ok = changeOnDisk(onDisk, plan); !ok)
+                result.error = toQString(ok.error().message);
+            return result;
+        }
+        result.files = {archiveOf(*plan.folder)->diskPath()};
+        if (plan.backupFirst)
+            if (auto backup = ensureBackup(archiveOf(*plan.folder)->diskPath(), session->vfs.backupRoot()); !backup)
+                return failed(result.kind, backup.error());
+        if (!plan.sources.empty()) {
+            auto files = pack::files(plan.sources, {}, session->content);
+            if (!files)
+                return failed(result.kind, files.error());
+            std::ranges::move(*files, std::back_inserter(plan.changes));
+        }
+        auto report = session->vfs.change(*plan.folder, std::move(plan.changes));
+        if (!report)
+            return failed(result.kind, report.error());
+        for (const auto& w : report->warnings)
+            result.warnings << toQString(w);
+        return result;
+    });
+}
+
+QFuture<EditResult> startModCopy(std::filesystem::path original, std::filesystem::path copy)
+{
+    return QtConcurrent::run([original = std::move(original), copy = std::move(copy)] {
+        EditResult result;
+        result.files = {copy};
+        if (auto ok = copyOnDisk(original, copy); !ok) {
+            std::error_code ec;
+            std::filesystem::remove(copy, ec); // half a copy is worse than none
+            return failed(result.kind, ok.error());
+        }
+        std::error_code ec; // game files are often read-only
+        std::filesystem::permissions(copy, std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ec);
+        result.summary = QObject::tr("Copied %1 to %2 — change it there")
+                             .arg(toQString(original.filename()),
+                                  QDir::toNativeSeparators(toQString(copy.parent_path())));
+        return result;
+    });
+}
+
+QFuture<EditResult> startCompact(std::shared_ptr<Session> session, const VfsNode* archive, bool backupFirst)
+{
+    return QtConcurrent::run([session = std::move(session), archive, backupFirst] {
+        EditResult result;
+        result.files = {archive->diskPath()};
+        if (backupFirst)
+            if (auto backup = ensureBackup(archive->diskPath(), session->vfs.backupRoot()); !backup)
+                return failed(result.kind, backup.error());
+        const ScopedWritable writable(archive->diskPath());
+        if (!writable.status())
+            return failed(result.kind, writable.status().error());
+        auto report = archive->archive()->compact();
+        if (!report)
+            return failed(result.kind, report.error());
+        result.summary = QObject::tr("Tidied up %1: %2").arg(toQString(archive->name()), toQString(report->storage));
+        return result;
+    });
+}
+
+QFuture<EditResult> startSaveArchive(std::shared_ptr<Session> session, const VfsNode* archive,
+                                     std::filesystem::path file)
+{
+    return QtConcurrent::run([session = std::move(session), archive, file = std::move(file)] {
+        EditResult result;
+        result.kind = EditResult::Kind::SaveCopy;
+        result.summary = QObject::tr("Saved %1").arg(QDir::toNativeSeparators(toQString(file)));
+        if (!archive->isNestedArchive()) {
+            std::error_code ec;
+            if (std::filesystem::equivalent(archive->diskPath(), file, ec))
+                return failed(result.kind, {ErrorCode::Io, tr("That is the archive itself.").toStdString()});
+            std::filesystem::remove(file, ec); // the save dialog asked whether to overwrite it
+            if (auto ok = copyOnDisk(archive->diskPath(), file); !ok)
+                return failed(result.kind, ok.error());
+            return result;
+        }
+        auto data = Vfs::readWhole(*archive);
+        if (!data)
+            return failed(result.kind, data.error());
+        if (auto ok = writeFile(file, *data); !ok)
+            return failed(result.kind, ok.error());
         return result;
     });
 }

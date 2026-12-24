@@ -16,6 +16,12 @@
 //   blob           "RA" 00 00, u32 byteSize, u32 16, zero padding, data — the data
 //                  starts at the first 16-byte boundary (counted from "ARCH") that
 //                  is at least 5 bytes past the align field.
+//   boxes          one per drawn record of a render list, in the same order:
+//                  "RA" 00 00, u32 n, n x ("RA" 00 00, f32 box[6], f32 nearest,
+//                  f32 furthest it is drawn at; 8.5e37 = no limit)
+//
+// No buffer is empty in the game's own files, and it stops while loading a model that has an
+// empty one (Direct3D refuses a size of zero). They are counted, so that it can be told.
 //
 // Draws tile each index buffer from start to end. The stream's buffer number is
 // not an index into the file's buffer order, so the buffer for each number is
@@ -49,6 +55,7 @@
 #include "Physics.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -100,6 +107,7 @@ struct Element {
     float rotation[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; ///< Row vectors: p' = p * R + position
     float position[3] = {0, 0, 0};
     std::uint32_t tag = 0; ///< Render tag (0xC00000nn); physics bodies use it to name their element.
+    std::optional<std::array<float, 6>> reach{}; ///< The box around all it draws and collides with, in its own space.
 
     [[nodiscard]] bool isIdentity() const noexcept
     {
@@ -157,6 +165,13 @@ std::vector<Element> readElements(ByteSpan d)
         const auto parent = loadScalar<std::int32_t>(records, at + 84);
         e.parent = parent >= 0 && static_cast<std::size_t>(parent) < records.size() / 104 ? parent : -1;
         e.tag = loadScalar<std::uint32_t>(records, at + 100);
+        std::array<float, 6> box;
+        for (std::size_t i = 0; i < 6; ++i)
+            box[i] = loadScalar<float>(records, at + 52 + 4 * i);
+        // (an element with nothing on it has its corners swapped, at 8.5e37)
+        if (std::ranges::all_of(box, [](float f) { return std::abs(f) < 1e30f; }) && box[0] <= box[3]
+            && box[1] <= box[4] && box[2] <= box[5])
+            e.reach = box;
         if (!std::ranges::all_of(e.rotation, [](float f) { return std::isfinite(f); })
             || !std::ranges::all_of(e.position, [](float f) { return std::isfinite(f); }))
             e = Element{e.name, e.parent, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, e.tag};
@@ -171,6 +186,7 @@ struct Group {
     std::vector<Draw> lods;
     std::size_t slots = 0; ///< LOD slots, including empty ones (the part isn't drawn at those levels).
     std::optional<Stream> stream;
+    std::size_t record = 0;      ///< Where its geometry record starts in the file (0: not found).
     int element = -1;            ///< MdlDat element it belongs to (its name and placement).
     std::uint32_t material = 0;  ///< Material slot.
     std::uint32_t primitive = 1; ///< 0 triangle list, 1 triangle strip, 2 points (nothing to draw).
@@ -296,17 +312,23 @@ std::map<std::uint32_t, std::size_t> solveBuffers(const std::vector<VertexBuffer
     return mapping;
 }
 
-/// Moves a part from its element's local space into model space: its vertices
-/// are copied (other parts may share them) and transformed, p' = p * R + t.
+/// Is there an element list (what a vertex is made of, n entries) right in front of `p`?
+bool followsElementList(const Scanner& s, std::size_t p, std::uint32_t n)
+{
+    if (p < 20 * std::size_t{n})
+        return false;
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (const std::size_t q = p - 20 * (n - i); !s.isRA(q, 0) || s.u32(q + 8) != 0)
+            return false;
+    return true;
+}
+
 /// The element list in front of the vertex buffer record at `p` (n elements):
 /// where the normal and the first texture coordinates are.
 void readVertexElements(const Scanner& s, std::size_t p, std::uint32_t n, VertexBuffer& vb)
 {
-    if (p < 20 * std::size_t{n})
+    if (!followsElementList(s, p, n))
         return;
-    for (std::uint32_t i = 0; i < n; ++i)
-        if (const std::size_t q = p - 20 * (n - i); !s.isRA(q, 0) || s.u32(q + 8) != 0)
-            return;
     for (std::uint32_t i = 0; i < n; ++i) {
         const std::size_t q = p - 20 * (n - i);
         const auto type = s.u32(q + 4), usage = s.u32(q + 12), index = s.u32(q + 16);
@@ -841,6 +863,70 @@ std::size_t addCollision(ByteSpan d, const std::vector<Element>& elements, Mesh&
     return mesh.parts.size() - before;
 }
 
+/// A list of geometry records: where each one starts, and where the list ends.
+struct RecordList {
+    std::vector<std::size_t> starts;
+    std::size_t end = 0;
+};
+
+/// Reads the list whose header ("RA" 00 00, u32 count) is at `p`; empty when it is something else.
+/// A record is 0x54 bytes, a draw (20 bytes) per detail level, "RA" 00 00, u32 passes and 32 bytes
+/// for each of those.
+RecordList recordsAt(const Scanner& s, ByteSpan d, std::size_t p)
+{
+    if (p + 12 > d.size() || !s.isRA(p, 0) || !s.isRA(p + 8, 1))
+        return {};
+    const std::uint32_t count = s.u32(p + 4);
+    RecordList list{{}, p + 8};
+    while (list.starts.size() < count) {
+        const std::size_t at = list.end;
+        if (at + 0x54 > d.size() || !s.isRA(at, 1) || s.u32(at + 0x50) > 16)
+            return {};
+        const std::size_t passes = at + 0x54 + 20 * std::size_t{s.u32(at + 0x50)};
+        if (passes + 8 > d.size() || !s.isRA(passes, 0) || s.u32(passes + 4) > 16)
+            return {};
+        list.starts.push_back(at);
+        list.end = passes + 8 + 32 * std::size_t{s.u32(passes + 4)};
+    }
+    return list;
+}
+
+/// From how far away the records of a car's render lists are drawn at most (record → metres;
+/// those without a limit are left out). See "boxes" at the top.
+std::map<std::size_t, float> readDrawDistances(const Scanner& s, ByteSpan d, std::size_t arch)
+{
+    constexpr std::size_t kBox = 36;
+    static constexpr std::string_view kClass = "RenderingData::RenderListNode_Common";
+    std::map<std::size_t, float> distances;
+    for (std::size_t from = find(d, kClass, arch); from < d.size();) {
+        const std::size_t next = find(d, kClass, from + kClass.size());
+        RecordList list;
+        for (std::size_t p = find(d, "RA", from); p < next && list.starts.empty(); p = find(d, "RA", p + 2))
+            list = recordsAt(s, d, p);
+        const std::size_t count = list.starts.size();
+        const auto boxesAt = [&](std::size_t p) {
+            if (p + 8 + kBox * count > d.size() || !s.isRA(p, 0) || s.u32(p + 4) != count)
+                return false;
+            for (std::size_t i = 0; i < count; ++i)
+                if (!s.isRA(p + 8 + kBox * i, 0))
+                    return false;
+            return true;
+        };
+        for (std::size_t p = count ? find(d, "RA", list.end) : next; p < next; p = find(d, "RA", p + 2)) {
+            if (!boxesAt(p))
+                continue;
+            for (std::size_t i = 0; i < count; ++i)
+                if (const float furthest = loadScalar<float>(d, p + 8 + kBox * i + 32); furthest > 0 && furthest < 1e30f)
+                    distances[list.starts[i]] = furthest;
+            break;
+        }
+        from = next;
+    }
+    return distances;
+}
+
+/// Moves a part from its element's local space into model space: its vertices
+/// are copied (other parts may share them) and transformed, p' = p * R + t.
 void placePart(Mesh& mesh, Mesh::Part& part, const Element& e)
 {
     std::map<std::uint32_t, std::uint32_t> copies;
@@ -947,6 +1033,7 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     std::vector<VertexBuffer> vbs;
     std::vector<std::vector<std::uint16_t>> ibs;
     std::vector<Draw> candidates;
+    std::size_t emptyBuffers = 0;
     for (std::size_t p = find(d, "RA", arch); p + 4 <= d.size(); p = find(d, "RA", p)) {
         if (s.isRA(p, 0) && p + 8 <= d.size()) {
             const auto n = s.u32(p + 4);
@@ -956,9 +1043,14 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
                     vb.offsets.push_back(s.u16(p + 8 + 2 * i));
                 const std::size_t q = p + 8 + 2 * n;
                 vb.count = s.u32(q);
-                if (const auto blob = s.blobAt(q + 4); blob && vb.count && blob->size % vb.count == 0
-                                                       && vb.offsets.front() == 0
-                                                       && std::ranges::is_sorted(vb.offsets)) {
+                const auto blob = s.blobAt(q + 4);
+                if (blob && vb.count == 0 && blob->size == 0 && followsElementList(s, p, n)) {
+                    ++emptyBuffers;
+                    p = blob->start;
+                    continue;
+                }
+                if (blob && vb.count && blob->size % vb.count == 0 && vb.offsets.front() == 0
+                    && std::ranges::is_sorted(vb.offsets)) {
                     vb.stride = static_cast<std::uint32_t>(blob->size / vb.count);
                     if (vb.offsets.back() < vb.stride && vb.stride <= 256) {
                         vb.data = *blob;
@@ -973,7 +1065,13 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
                 candidates.push_back({p, s.u32(p + 4), s.u32(p + 8), s.u32(p + 12), s.u32(p + 16)});
         } else if (s.isRA(p, 1) && p + 12 <= d.size()) {
             const auto count = s.u32(p + 4);
-            if (const auto blob = s.blobAt(p + 12); blob && count && blob->size == std::size_t{count} * 2) {
+            const auto blob = s.blobAt(p + 12);
+            if (blob && count == 0 && blob->size == 0) {
+                ++emptyBuffers;
+                p = blob->start;
+                continue;
+            }
+            if (blob && count && blob->size == std::size_t{count} * 2) {
                 std::vector<std::uint16_t> indices(count);
                 for (std::uint32_t i = 0; i < count; ++i)
                     indices[i] = s.u16(blob->start + 2 * i);
@@ -1029,6 +1127,7 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
             // Before the group: "RA" 01 00, u32 material, u32 ?, u32 primitive, u32 index
             // buffer slot, u32 element (low 16 bits; the high bits are flags).
             if (const std::size_t first = g.lods.front().at; first >= 0x54 && s.isRA(first - 0x54, 1)) {
+                g.record = first - 0x54;
                 g.material = s.u32(first - 0x50);
                 g.primitive = s.u32(first - 0x48);
                 g.element = static_cast<int>(s.u32(first - 0x40) & 0xFFFF);
@@ -1046,11 +1145,13 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     // ---- 3. Triangles of every group at every level of detail ------------------------------
     Mesh mesh;
     mesh.leftHanded = true; // Direct3D
+    mesh.emptyBuffers = emptyBuffers;
     const std::vector<Element> elements = readElements(d);
     for (const Element& e : elements) {
         Mesh::Node node{e.name, e.parent};
         std::copy(std::begin(e.rotation), std::end(e.rotation), node.transform.begin());
         std::copy(std::begin(e.position), std::end(e.position), node.transform.begin() + 9);
+        node.reach = e.reach;
         mesh.nodes.push_back(std::move(node));
     }
     std::map<std::size_t, std::uint32_t> baseVertex; // vb index -> first vertex in mesh.positions
@@ -1058,6 +1159,7 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     const std::vector<std::string> shaders = readShaderNames(s, d, arch);
     const Materials materials = readMaterials(s, d, arch);
     const std::vector<MaterialValues>& materialValues = materials.sets;
+    const std::map<std::size_t, float> drawDistances = readDrawDistances(s, d, arch);
     const auto addVertexBuffer = [&](std::size_t vbIndex) -> std::optional<std::uint32_t> {
         if (const auto it = baseVertex.find(vbIndex); it != baseVertex.end())
             return it->second;
@@ -1223,6 +1325,8 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         part.material = std::format("Material {}", group.material);
         if (group.material < shaders.size())
             part.shader = shaders[group.material];
+        if (const auto distance = drawDistances.find(group.record); distance != drawDistances.end())
+            part.drawnWithin = distance->second;
         if (group.values >= 0 && static_cast<std::size_t>(group.values) < materialValues.size()) {
             part.textures = materialValues[static_cast<std::size_t>(group.values)].textures;
             part.constants = materialValues[static_cast<std::size_t>(group.values)].constants;
@@ -1274,6 +1378,10 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     const std::size_t collisionParts = addCollision(d, elements, mesh);
     mesh.notes.push_back(std::format("{} vertex buffer(s), {} index buffer(s), {} part(s), {} detail level(s)",
                                      vbs.size(), ibs.size(), mesh.parts.size(), mesh.lodCount()));
+    if (emptyBuffers)
+        mesh.notes.push_back(std::format("{} more buffer(s) with nothing in them: the game stops while loading this "
+                                         "model",
+                                         emptyBuffers));
     if (shadows)
         mesh.notes.push_back(std::format("{} shadow-hull part(s) (hidden until ticked in the parts list)", shadows));
     if (skipped)

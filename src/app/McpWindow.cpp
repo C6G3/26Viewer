@@ -1,6 +1,7 @@
 #include "McpWindow.hpp"
 
 #include "QtConvert.hpp"
+#include "Theme.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -9,7 +10,6 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
-#include <QFontDatabase>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -61,6 +61,17 @@ QString config(const char* section, bool withType, const QString& program, const
     return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented)).trimmed();
 }
 
+/// The same as a section of Codex's config.toml. Its limit for one call is a minute, less than a search through a
+/// large game takes.
+QString codexConfig(const QString& program, const QStringList& args)
+{
+    QStringList texts;
+    for (const QString& arg : args)
+        texts << quoted(arg);
+    return QStringLiteral("[mcp_servers.%1]\ncommand = %2\nargs = [%3]\ntool_timeout_sec = 600")
+        .arg(kServerName, quoted(program), texts.join(QLatin1String(", ")));
+}
+
 QLabel* wrappingLabel(QWidget* parent)
 {
     auto* label = new QLabel(parent);
@@ -80,10 +91,11 @@ McpWindow::McpWindow(QWidget* parent)
     m_status->setTextFormat(Qt::PlainText);
 
     auto* about = wrappingLabel(this);
-    about->setText(tr("Lets an AI assistant — Claude, VS Code's Copilot, Cursor and others — use 26Viewer on "
-                      "this game: browse it, read decompiled files, search them, look up names and hashes and "
-                      "inspect models. Add the server to your assistant's settings once (below); the assistant "
-                      "starts it by itself whenever it needs it, so 26Viewer doesn't have to be open."));
+    about->setText(tr("Lets an AI assistant — Claude, Codex, VS Code's Copilot, Cursor and others — use 26Viewer on "
+                      "this game: browse it, read decompiled files, search them, look up names and hashes, "
+                      "inspect models and, together with Blender, turn 3D models into mods. Add the server to "
+                      "your assistant's settings once (below); the assistant starts it by itself whenever it "
+                      "needs it, so 26Viewer doesn't have to be open."));
 
     m_allowEdits->setToolTip(tr("Also offer the tools that change game files. Even then the assistant can only "
                                 "write to an archive after backing it up, like Edit Mode."));
@@ -96,12 +108,16 @@ McpWindow::McpWindow(QWidget* parent)
 
     auto* tabs = new QTabWidget(this);
     m_code = addPage(tabs, tr("Claude Code"), m_codeHint);
+    m_codex = addPage(tabs, tr("Codex"), m_codexHint);
     m_desktop = addPage(tabs, tr("Claude Desktop"), m_desktopHint);
     m_vscode = addPage(tabs, tr("VS Code"), m_vscodeHint);
     m_other = addPage(tabs, tr("Other Apps"), m_otherHint);
     m_codeHint->setText(tr("Run this once in a terminal (Command Prompt, PowerShell…). <i>--scope user</i> makes it "
                            "available in every folder. To change it later, run <i>claude mcp remove %1</i> first.")
                             .arg(kServerName));
+    m_codexHint->setText(tr("Add this at the end of <i>config.toml</i> in the folder <i>.codex</i> of your user folder, "
+                            "then start Codex again. Making a mod is work for several assistants at once: how many may "
+                            "run is <i>max_concurrent_threads_per_session</i> under <i>[agents]</i> in the same file."));
     m_desktopHint->setText(tr("In Claude Desktop: <i>Settings ▸ Developer ▸ Edit Config</i> opens "
                               "<i>claude_desktop_config.json</i>. Put this in it (if it already has an "
                               "\"mcpServers\" section, add only the \"%1\" part to that), save, and restart "
@@ -166,7 +182,7 @@ QPlainTextEdit* McpWindow::addPage(QTabWidget* tabs, const QString& title, QLabe
     auto* text = new QPlainTextEdit(page);
     text->setReadOnly(true);
     text->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere); // long paths stay in view
-    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    text->setFont(monospaceFont());
     auto* copy = new QPushButton(tr("&Copy"), page);
     copy->setToolTip(tr("Copy to the clipboard"));
     connect(copy, &QPushButton::clicked, this, [text] { QApplication::clipboard()->setText(text->toPlainText()); });
@@ -213,11 +229,11 @@ void McpWindow::refresh()
                                    .arg(QDir::toNativeSeparators(program())));
     m_target->setText(m_session ? target() : tr("Open a game first."));
     const bool ready = found && m_session;
-    for (QPlainTextEdit* text : {m_code, m_desktop, m_vscode, m_other})
+    for (QPlainTextEdit* text : {m_code, m_codex, m_desktop, m_vscode, m_other})
         text->setEnabled(ready);
     m_test->setEnabled(ready && !m_process);
     if (!ready) {
-        for (QPlainTextEdit* text : {m_code, m_desktop, m_vscode, m_other})
+        for (QPlainTextEdit* text : {m_code, m_codex, m_desktop, m_vscode, m_other})
             text->clear();
         return;
     }
@@ -225,6 +241,7 @@ void McpWindow::refresh()
     for (const QString& a : arguments())
         line << (a.startsWith(QLatin1String("--")) || a == QLatin1String("mcp") ? a : quoted(a));
     m_code->setPlainText(QStringLiteral("claude mcp add --scope user %1 -- %2").arg(kServerName, line.join(' ')));
+    m_codex->setPlainText(codexConfig(program(), arguments()));
     m_desktop->setPlainText(config("mcpServers", false, program(), arguments()));
     m_vscode->setPlainText(config("servers", true, program(), arguments()));
     m_other->setPlainText(line.join(' '));
@@ -304,7 +321,10 @@ void McpWindow::testFinished()
     for (const QJsonValue& value : tools) {
         const QJsonObject tool = value.toObject();
         QString what = tool.value("description").toString();
-        if (const qsizetype end = what.indexOf(QLatin1String(". ")); end > 0)
+        qsizetype end = what.indexOf(QLatin1String(". "));
+        while (end > 0 && what.left(end).endsWith(QLatin1String("e.g")))
+            end = what.indexOf(QLatin1String(". "), end + 1);
+        if (end > 0)
             what = what.left(end + 1); // the first sentence
         auto* item = new QTreeWidgetItem(m_tools, {tool.value("name").toString(), what});
         item->setToolTip(1, tool.value("description").toString());

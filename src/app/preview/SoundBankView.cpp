@@ -92,8 +92,9 @@ void AudioPlayer::setClip(const AudioClip& clip)
     format.setSampleRate(static_cast<int>(m_rate));
     format.setChannelCount(m_channels);
     format.setSampleFormat(QAudioFormat::Int16);
-    const QAudioDevice device = QMediaDevices::defaultAudioOutput();
-    if (!device.isNull() && !clip.samples.empty() && m_channels > 0 && !device.isFormatSupported(format)) {
+    // (Asking for the device loads all of Qt's media support, up to a second: not for an empty clip.)
+    const QAudioDevice device = clip.samples.empty() ? QAudioDevice() : QMediaDevices::defaultAudioOutput();
+    if (!device.isNull() && m_channels > 0 && !device.isFormatSupported(format)) {
         const QAudioFormat preferred = device.preferredFormat();
         const int rate = preferred.sampleRate() > 0 ? preferred.sampleRate() : 48000;
         const int channels = std::clamp(preferred.channelCount(), 1, 2);
@@ -375,11 +376,11 @@ SoundBankView::~SoundBankView()
     m_export->waitForFinished();
 }
 
-void SoundBankView::setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<const void> keepAlive)
+void SoundBankView::setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<Session> session)
 {
     clear();
     m_bank = std::move(bank);
-    m_keepAlive = std::move(keepAlive);
+    m_session = std::move(session);
     if (!m_bank)
         return;
     const QLocale locale;
@@ -417,7 +418,7 @@ void SoundBankView::clear()
     m_list->clear();
     m_info->clear();
     m_bank.reset();
-    m_keepAlive.reset();
+    m_session.reset();
     m_playingIndex = m_pendingIndex = -1;
     m_position->setValue(0);
     m_position->setEnabled(false);
@@ -438,10 +439,10 @@ void SoundBankView::playSelected()
     m_player->stop();
     m_pendingIndex = index;
     m_info->setText(tr("Decoding %1…").arg(m_list->currentItem()->text(0)));
-    auto bank = m_bank;
-    auto keep = m_keepAlive;
     m_pendingName = m_list->currentItem()->text(0);
-    m_decode->setFuture(QtConcurrent::run([bank, keep, index] { return bank->decode(static_cast<std::size_t>(index)); }));
+    m_decode->setFuture(QtConcurrent::run([bank = m_bank, session = m_session, reading = m_session->reading, index] {
+        return bank->decode(static_cast<std::size_t>(index));
+    }));
 }
 
 void SoundBankView::updateTime()
@@ -473,10 +474,8 @@ void SoundBankView::exportSounds()
     settings.setValue("paths/lastExtractDir", dir);
     m_exportButton->setEnabled(false);
     m_info->setText(tr("Exporting %n sound(s)…", nullptr, static_cast<int>(indices.size())));
-    auto bank = m_bank;
-    auto keep = m_keepAlive;
-    const auto target = toPath(dir);
-    m_export->setFuture(QtConcurrent::run([bank, keep, indices, target]() -> QString {
+    m_export->setFuture(QtConcurrent::run([bank = m_bank, session = m_session, reading = m_session->reading, indices,
+                                           target = toPath(dir)]() -> QString {
         int written = 0;
         QStringList errors;
         // The same names Export/Import use, so edited files can be imported back.

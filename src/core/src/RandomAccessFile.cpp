@@ -29,7 +29,8 @@ Result<std::unique_ptr<RandomAccessFile>> RandomAccessFile::open(const std::file
     std::unique_ptr<RandomAccessFile> file(new RandomAccessFile());
     file->m_path = path;
 #ifdef _WIN32
-    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+    // Other programs may write to it, rename it and put another file in its place meanwhile.
+    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
     if (h == INVALID_HANDLE_VALUE)
         return fail(ErrorCode::Io, "cannot open '{}' (error {})", displayPath(path), ::GetLastError());
@@ -129,6 +130,21 @@ Result<void> writeFile(const std::filesystem::path& path, ByteSpan data)
     if (!out)
         return fail(ErrorCode::Io, "write failed for '{}'", displayPath(path));
     return {};
+}
+
+bool isBeingWritten(const std::filesystem::path& path) noexcept
+{
+#ifdef _WIN32
+    // Asking to be the only one that may write fails while somebody else does.
+    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return ::GetLastError() == ERROR_SHARING_VIOLATION;
+    ::CloseHandle(h);
+#else
+    (void)path;
+#endif
+    return false;
 }
 
 ScopedWritable::ScopedWritable(std::filesystem::path path) : m_path(std::move(path))

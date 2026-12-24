@@ -82,6 +82,12 @@ const TextureDictionaryFormat* ContentRegistry::findTextureDictionary(std::strin
     return nullptr;
 }
 
+void ContentRegistry::forgetGameFiles() const
+{
+    for (const auto& d : m_meshDecoders)
+        d->forgetGameFiles();
+}
+
 const ArchiveFormat* ContentRegistry::findArchiveFormat(const std::filesystem::path& path) const
 {
     const auto ext = extensionOf(path);

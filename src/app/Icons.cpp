@@ -1,7 +1,10 @@
 #include "Icons.hpp"
 
+#include "QtConvert.hpp"
+
 #include <QApplication>
 #include <QFileIconProvider>
+#include <QFileInfo>
 #include <QHash>
 
 namespace viewer::app::icons {
@@ -59,6 +62,12 @@ QIcon forCategory(FileCategory category)
     case FileCategory::Unknown: break;
     }
     return typeIcon(QStringLiteral("file"));
+}
+
+QIcon ofFile(const std::filesystem::path& file)
+{
+    const QFileInfo info(toQString(file));
+    return info.isFile() ? QFileIconProvider().icon(info) : QIcon();
 }
 
 QIcon appIcon()

@@ -14,10 +14,11 @@
 namespace viewer::app {
 
 /// Exposes Vfs trees to Qt views. Each QModelIndex stores a VfsNode* in its
-/// internal pointer; the trees are immutable while attached.
+/// internal pointer. When a tree changes (Vfs::update), the model is its listener
+/// and tells the views, row by row.
 /// The top-level rows are the session's mounts: the game (or archive/folder)
 /// first, then anything opened alongside it.
-class VfsModel : public QAbstractItemModel {
+class VfsModel : public QAbstractItemModel, public VfsListener {
     Q_OBJECT
 public:
     enum Column { Name, Type, Size, Packed, Modified, ColumnCount };
@@ -58,8 +59,15 @@ public:
     QStringList mimeTypes() const override;
     QMimeData* mimeData(const QModelIndexList& indexes) const override;
 
+    void aboutToInsert(const VfsNode& parent, std::size_t first, std::size_t count) override;
+    void inserted() override;
+    void aboutToRemove(const VfsNode& parent, std::size_t first, std::size_t count) override;
+    void removed() override;
+    void changed(const VfsNode& node) override;
+
 private:
     std::vector<Root> m_roots;
+    bool m_isShown = false; ///< Whether the rows that come or go are in the model.
     const ContentRegistry* m_content = nullptr;
 };
 

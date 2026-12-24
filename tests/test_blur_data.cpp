@@ -12,11 +12,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <initializer_list>
 #include <string>
+#include <utility>
 
 using namespace viewer;
 using namespace viewer::games::blur;
@@ -36,6 +39,73 @@ ByteBuffer scramble(std::string_view text)
     }
     out.push_back(std::byte{0x55}); // the last byte is never read (it becomes the 0)
     return out;
+}
+
+/// A pack from its sections (types, bases, fields, names, records, blocks, layouts, data), each with its count.
+ByteBuffer assemble(std::uint32_t version, const std::array<std::pair<ByteBuffer, std::size_t>, 8>& sections)
+{
+    test::Writer pack;
+    pack.put("KSLF");
+    pack.put(version);
+    const std::size_t header = pack.bytes.size();
+    for (int i = 0; i < 16; ++i)
+        pack.put(std::uint32_t{0});
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        pack.patch(header + 8 * i, static_cast<std::uint32_t>(pack.bytes.size()));
+        pack.patch(header + 8 * i + 4, static_cast<std::uint32_t>(sections[i].second));
+        pack.put(ByteSpan(sections[i].first));
+    }
+    return pack.bytes;
+}
+
+/// Numbers as 16-bit values, one after another.
+ByteBuffer shorts(std::initializer_list<int> values)
+{
+    test::Writer out;
+    for (int v : values)
+        out.put(static_cast<std::uint16_t>(v));
+    return out.bytes;
+}
+
+/// Three paints, two of them called "Silver", and a car with one of those and a list of two paints.
+ByteBuffer paintPack()
+{
+    const std::string names = "sz8\0Paint\0name\0Car\0paint\0spare\0"s; // at 0, 4, 10, 15, 19, 25
+    test::Writer nameBytes;
+    nameBytes.put(names);
+    const ByteBuffer types = shorts({0, 0, 0, 0, 12, 4,    // sz8
+                                     4, 1, 0, 3, 0, 4,     // Paint, 4 bytes
+                                     15, 3, 0, 3, 0, 16}); // Car, 16 bytes
+    const ByteBuffer fields = shorts({10, 0, 0, 0,         // Paint.name
+                                      10, 0, 0, 0,         // Car.name
+                                      19, 1, 4, 5,         // Car.paint: a record
+                                      25, 1, 8, 5 + 256}); // Car.spare: a list of records
+    test::Writer records, blocks, data;
+    const auto record = [&](std::uint32_t id, int type, std::uint32_t layouts, const ByteBuffer& objects,
+                            const std::string& text) {
+        const auto number = static_cast<std::uint16_t>(records.bytes.size() / 8);
+        records.put(id);
+        records.put(static_cast<std::uint16_t>(type));
+        records.put(number);
+        for (std::uint32_t v : {std::uint32_t{number}, layouts, static_cast<std::uint32_t>(objects.size()),
+                                static_cast<std::uint32_t>(text.size())})
+            blocks.put(v);
+        data.put(ByteSpan(objects));
+        data.put(text);
+    };
+    record(0x10, 1, 1, shorts({0, 0}), "Red\0"s);
+    record(0x20, 1, 1, shorts({0, 0}), "Silver\0\0"s);
+    record(0x30, 1, 1, shorts({0, 0}), "Silver\0\0"s);
+    record(0x40, 2, 2, shorts({0, 0, 2, 0, 1, 0, 2, 0, 0, 0, 1, 0}), "One\0"s); // paint: 0x30; spare: 0x10, 0x20
+    const ByteBuffer layouts = shorts({1, 1, 0, 1, 1, 0, 1, 1, 0, 2, 1, 0, 1, 2, 2});
+    return assemble(1, {{{types, 3},
+                         {{}, 0},
+                         {fields, 4},
+                         {nameBytes.bytes, names.size()},
+                         {records.bytes, 4},
+                         {blocks.bytes, 4},
+                         {layouts, 5},
+                         {data.bytes, data.bytes.size()}}});
 }
 
 /// A pack with one car: Car { name, mass, kind (enum), gears[] , tyre { grip } }.
@@ -88,44 +158,27 @@ ByteBuffer carPack(std::uint32_t version)
     else
         texts.put(carName);
 
-    test::Writer pack;
-    pack.put("KSLF");
-    pack.put(version);
-    const std::size_t sections = pack.bytes.size();
-    for (int i = 0; i < 16; ++i)
-        pack.put(std::uint32_t{0});
-    std::size_t section = 0;
-    const auto add = [&](ByteSpan bytes, std::size_t count) {
-        pack.patch(sections + 8 * section, static_cast<std::uint32_t>(pack.bytes.size()));
-        pack.patch(sections + 8 * section + 4, static_cast<std::uint32_t>(count));
-        pack.put(bytes);
-        ++section;
-    };
-    add(types.bytes, 5);
-    add({}, 0); // bases
-    add(fields.bytes, 8);
     const ByteBuffer nameBytes = version == 2 ? scramble(names.substr(0, names.size() - 1))
                                               : ByteBuffer(reinterpret_cast<const std::byte*>(names.data()),
                                                            reinterpret_cast<const std::byte*>(names.data()) + names.size());
-    add(nameBytes, nameBytes.size());
     test::Writer records;
     records.put(std::uint32_t{0x12345678});
     records.put(std::uint16_t{2});
     records.put(std::uint16_t{0});
-    add(records.bytes, 1);
     test::Writer blocks;
     for (std::uint32_t v : {0u, 2u, static_cast<std::uint32_t>(objects.bytes.size()), static_cast<std::uint32_t>(texts.bytes.size())})
         blocks.put(v);
-    add(blocks.bytes, 1);
-    test::Writer layouts;
-    for (int v : {2, 1, 0, 0, 3, 0})
-        layouts.put(static_cast<std::uint16_t>(v));
-    add(layouts.bytes, 2);
     test::Writer data;
     data.put(objects.bytes);
     data.put(texts.bytes);
-    add(data.bytes, data.bytes.size());
-    return pack.bytes;
+    return assemble(version, {{{types.bytes, 5},
+                               {{}, 0},
+                               {fields.bytes, 8},
+                               {nameBytes, nameBytes.size()},
+                               {records.bytes, 1},
+                               {blocks.bytes, 1},
+                               {shorts({2, 1, 0, 0, 3, 0}), 2},
+                               {data.bytes, data.bytes.size()}}});
 }
 
 } // namespace
@@ -175,6 +228,37 @@ std::string replaced(std::string text, std::string_view from, std::string_view t
 }
 
 } // namespace
+
+TEST_CASE("Blur data tables: records that share a name are told apart by their number")
+{
+    const ByteBuffer data = paintPack();
+    const FlaskDecompiler decompiler;
+    const auto decompiled = decompiler.decompile(data);
+    REQUIRE(decompiled);
+    const std::string& text = *decompiled;
+    INFO(text);
+    CHECK(text.find("Paint \"Silver\" {  // record 0x00000020") != std::string::npos);
+    CHECK(text.find("    paint = -> Paint \"Silver\" #00000030\n") != std::string::npos);
+    CHECK(text.find("    spare = [-> Paint \"Red\", -> Paint \"Silver\" #00000020]\n") != std::string::npos);
+    CHECK(decompiler.recompile(data, text, {}).value() == data);
+
+    const auto painted = [&](std::string_view paint) {
+        return decompiler.recompile(data, replaced(text, "paint = -> Paint \"Silver\" #00000030", paint), {});
+    };
+    for (std::string_view same : {"paint = -> Paint #00000020", "paint = -> Paint \"Silver\" #00000020"})
+        CHECK(decompiler.decompile(painted(same).value()).value()
+              == replaced(text, "\"Silver\" #00000030", "\"Silver\" #00000020"));
+    for (std::string_view red : {"paint = -> Paint \"Red\"", "paint = -> Paint \"Red\" #00000010"})
+        CHECK(decompiler.decompile(painted(red).value()).value()
+              == replaced(text, "\"Silver\" #00000030", "\"Red\""));
+
+    // The name alone could mean two paints, and a number has to belong to the name in front of it.
+    const auto unclear = painted("paint = -> Paint \"Silver\"");
+    REQUIRE_FALSE(unclear);
+    INFO(unclear.error().message);
+    CHECK(unclear.error().message.find("#00000020, #00000030") != std::string::npos);
+    CHECK_FALSE(painted("paint = -> Paint \"Red\" #00000020"));
+}
 
 TEST_CASE("Blur data tables: edited values are written back")
 {

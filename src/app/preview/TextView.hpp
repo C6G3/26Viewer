@@ -69,8 +69,9 @@ class TextView : public QWidget {
 public:
     explicit TextView(QWidget* parent = nullptr);
 
-    /// Shows `text`. `info` describes it (encoding, line endings) in the bar.
-    void setText(const QString& text, TextSyntax syntax, const QString& info);
+    /// Shows `text`. `info` describes it (encoding, line endings) in the bar. With `keepView`, the cursor and the
+    /// lines in sight stay where they are: the same file, read again.
+    void setText(const QString& text, TextSyntax syntax, const QString& info, bool keepView = false);
     void clear();
     [[nodiscard]] QString text() const;
     [[nodiscard]] CodeEditor* editor() const noexcept { return m_editor; }

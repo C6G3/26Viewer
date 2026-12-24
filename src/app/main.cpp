@@ -26,7 +26,9 @@ struct Options {
     QString animation; ///< Virtual path of an animation to pose the model with ("path@frame").
     QString camera;    ///< --camera: "yaw,pitch,zoom[,x,y,z]".
     QString dialog;    ///< --dialog: a window or menu to picture instead (goto, recent, settings).
+    QString settings;  ///< --settings: the folder of another settings file.
     int tab = -1;
+    int wait = 0; ///< --wait: milliseconds before the screenshot, to change files on the disk meanwhile.
     bool editMode = false;
 };
 
@@ -62,9 +64,17 @@ Options parseArguments(const QApplication& app)
                                                       "optionally @frame)."),
                                        QStringLiteral("path"));
     const QCommandLineOption dialog(QStringLiteral("dialog"),
-                                    QStringLiteral("Screenshot of a dialog or menu instead: goto, recent, settings, hashes or mcp."),
+                                    QStringLiteral("Screenshot of a dialog or menu instead: goto, recent, settings, "
+                                                   "games, hashes or mcp."),
                                     QStringLiteral("name"));
-    parser.addOptions({select, tab, theme, screenshot, editMode, animation, camera, dialog});
+    const QCommandLineOption settings(QStringLiteral("settings"),
+                                      QStringLiteral("Keep the settings of this run in another folder (automation)."),
+                                      QStringLiteral("folder"));
+    const QCommandLineOption wait(QStringLiteral("wait"),
+                                  QStringLiteral("Wait this many milliseconds before the screenshot (to see what the window "
+                                                 "makes of changes on the disk)."),
+                                  QStringLiteral("ms"));
+    parser.addOptions({select, tab, theme, screenshot, editMode, animation, camera, dialog, settings, wait});
     parser.process(app);
 
     Options o;
@@ -76,23 +86,31 @@ Options parseArguments(const QApplication& app)
     o.animation = parser.value(animation);
     o.camera = parser.value(camera);
     o.dialog = parser.value(dialog).toLower();
+    o.settings = parser.value(settings);
+    o.wait = parser.value(wait).toInt();
     const QStringList tabs{"preview", "structure", "hex", "properties", "edit", "textures", "animations"};
     o.tab = tabs.indexOf(parser.value(tab).toLower());
     return o;
+}
+
+/// Saves a picture of `target` and quits, a moment after nothing is being read for it any more.
+void capture(QWidget* target, const QString& file, int wait = 0)
+{
+    QTimer::singleShot(400 + wait, target, [target, file] {
+        const auto* pane = target->findChild<viewer::app::PreviewPane*>();
+        if (pane && pane->isReading())
+            return capture(target, file);
+        target->grab().save(file);
+        QApplication::quit();
+    });
 }
 
 /// --screenshot: once loaded, grab the main window — or, when --select names
 /// a file, its preview window once the file has loaded — and quit.
 void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
 {
-    auto capture = [file = o.screenshot](QWidget* target) {
-        QTimer::singleShot(400, target, [target, file] {
-            target->grab().save(file);
-            QApplication::quit();
-        });
-    };
     constexpr int kEditTab = 4, kTexturesTab = 5, kAnimationsTab = 6;
-    QObject::connect(&window, &viewer::app::MainWindow::sessionChanged, &window, [&window, o, capture] {
+    QObject::connect(&window, &viewer::app::MainWindow::sessionChanged, &window, [&window, o] {
         if (!o.dialog.isEmpty()) { // the dialog (or menu) itself, once it is up
             if (!o.select.isEmpty())
                 window.selectPath(o.select, /*openFile=*/false);
@@ -114,18 +132,18 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
         }
         auto opened = std::make_shared<bool>(false);
         QObject::connect(&window, &viewer::app::MainWindow::previewOpened, &window,
-                         [&window, o, capture, opened](viewer::app::PreviewWindow* preview) {
+                         [&window, o, opened](viewer::app::PreviewWindow* preview) {
                              *opened = true;
                              preview->resize(1100, 800);
                              auto* pane = preview->pane();
                              QObject::connect(pane, &viewer::app::PreviewPane::previewReady, preview,
-                                              [&window, pane, preview, o, capture] {
+                                              [&window, pane, preview, o] {
                                                   if (o.tab == kEditTab) { // the text editor's picture instead
                                                       QObject::connect(&window, &viewer::app::MainWindow::editorOpened,
                                                                        &window,
-                                                                       [capture](QWidget* editor) {
+                                                                       [o](QWidget* editor) {
                                                                            editor->resize(1100, 800);
-                                                                           capture(editor);
+                                                                           capture(editor, o.screenshot, o.wait);
                                                                        },
                                                                        Qt::SingleShotConnection);
                                                       emit pane->editRequested();
@@ -135,7 +153,8 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
                                                       preview->showTextures();
                                                       if (viewer::app::TextureBrowser* b = preview->textureBrowser()) {
                                                           b->resize(1100, 720);
-                                                          QTimer::singleShot(1500, b, [b, capture] { capture(b); });
+                                                          QObject::connect(b, &viewer::app::TextureBrowser::loaded, b,
+                                                                           [b, o] { capture(b, o.screenshot); });
                                                       }
                                                       return;
                                                   }
@@ -157,13 +176,13 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
                                                       pane->showAnimation(at > 0 ? o.animation.left(at) : o.animation,
                                                                           at > 0 ? o.animation.mid(at + 1).toFloat() : 0.0f);
                                                   }
-                                                  capture(preview);
+                                                  capture(preview, o.screenshot, o.wait);
                                               },
                                               Qt::SingleShotConnection);
                          },
                          Qt::SingleShotConnection);
         if (o.select.isEmpty() || !window.selectPath(o.select) || !*opened)
-            capture(&window); // nothing selected, or a folder: the main window is the picture
+            capture(&window, o.screenshot, o.wait); // nothing selected, or a folder: the main window is the picture
     });
 }
 
@@ -182,6 +201,8 @@ int main(int argc, char* argv[])
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.svg"))); // all windows and dialogs
 
     const Options options = parseArguments(app);
+    if (!options.settings.isEmpty())
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, options.settings);
 
     viewer::GameRegistry games;
     viewer::registerBuiltinGames(games);

@@ -17,10 +17,12 @@ add_library(viewer_core STATIC
     include/viewer/core/Font.hpp
     include/viewer/core/Game.hpp
     include/viewer/core/GameRegistry.hpp
+    include/viewer/core/Gltf.hpp
     include/viewer/core/Hash.hpp
     include/viewer/core/Image.hpp
     include/viewer/core/Json.hpp
     include/viewer/core/Mesh.hpp
+    include/viewer/core/Pack.hpp
     include/viewer/core/RandomAccessFile.hpp
     include/viewer/core/Text.hpp
     include/viewer/core/TextEdit.hpp
@@ -28,6 +30,8 @@ add_library(viewer_core STATIC
     src/Animation.cpp
     src/Archive.cpp
     src/Audio.cpp
+    src/Bc7.cpp
+    src/Bc7.hpp
     src/ByteSource.cpp
     src/Bytes.cpp
     src/Compression.cpp
@@ -35,15 +39,20 @@ add_library(viewer_core STATIC
     src/FileTypes.cpp
     src/Font.cpp
     src/GameRegistry.cpp
+    src/Gltf.cpp
     src/Hash.cpp
     src/Image.cpp
     src/ImageEncode.cpp
     src/Json.cpp
     src/Mesh.cpp
+    src/Pack.cpp
+    src/Png.cpp
     src/RandomAccessFile.cpp
     src/Text.cpp
     src/TextEdit.cpp
     src/Vfs.cpp
+    src/VfsBuilder.hpp
+    src/VfsUpdate.cpp
 )
 add_library(viewer::core ALIAS viewer_core)
 

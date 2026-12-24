@@ -5,6 +5,7 @@
 
 #include "TestUtil.hpp"
 
+#include "McpServer.hpp"
 #include "PakArchive.hpp"
 #include "viewer/core/Compression.hpp"
 #include "viewer/core/ContentRegistry.hpp"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -24,55 +26,61 @@ using viewer::games::blur::PakArchive;
 
 namespace {
 
-enum class Storage { Stored, Zlib, Chunked, ChunkedWithStoredTail };
+/// How all files of an archive are stored: the low byte of its flags.
+enum class Storage : std::uint16_t { Stored = 1, Zlib = 2, Chunked = 4 };
 
 struct FileSpec {
     std::string name;
     ByteBuffer data;
-    Storage storage;
 };
 
 constexpr std::array<std::uint8_t, 14> kKey{'V', 'X', 'o', '4', '0', 'j', '3', '@', '$', '%', '\\', '%', '`', 'x'};
 constexpr std::uint32_t kAlign = 0x100;
 constexpr std::uint32_t kChunk = 64; // small chunks so tests exercise several
+constexpr std::uint32_t kPlain = 0xFFFFFFFF;
+constexpr std::uint64_t kMarch2010 = 1'269'986'242'652'460; // microseconds since 1970
 
-ByteBuffer encode(const FileSpec& f, int version)
+/// Bytes that don't get smaller when they are packed.
+ByteBuffer noise(std::size_t size, std::uint32_t seed)
+{
+    ByteBuffer out(size);
+    for (std::byte& b : out) {
+        seed = seed * 1664525 + 1013904223;
+        b = static_cast<std::byte>(seed >> 24);
+    }
+    return out;
+}
+
+ByteBuffer encode(ByteSpan data, Storage storage, int version)
 {
     test::Writer w;
-    if (version == 1) {
-        const auto z = test::deflate(f.data, true);
-        w.put<std::uint32_t>(static_cast<std::uint32_t>(z.size()));
+    if (storage == Storage::Stored)
+        return ByteBuffer(data.begin(), data.end());
+    if (storage == Storage::Zlib) {
+        const auto z = test::deflate(data, true);
+        if (version == 1)
+            w.put<std::uint32_t>(static_cast<std::uint32_t>(z.size()));
         w.put(z);
         return w.bytes;
     }
-    switch (f.storage) {
-    case Storage::Stored: return f.data;
-    case Storage::Zlib: return test::deflate(f.data, true);
-    case Storage::Chunked:
-    case Storage::ChunkedWithStoredTail: {
-        w.put<std::uint32_t>(kChunk);
-        std::size_t pos = 0;
-        while (pos < f.data.size()) {
-            const std::size_t n = std::min<std::size_t>(kChunk, f.data.size() - pos);
-            const ByteSpan piece(f.data.data() + pos, n);
-            const bool last = pos + n == f.data.size();
-            if (last && f.storage == Storage::ChunkedWithStoredTail) {
-                w.put<std::uint32_t>(static_cast<std::uint32_t>(n)); // stored: zsize == size
-                w.put(piece);
-            } else {
-                const auto z = test::deflate(piece, false);
-                w.put<std::uint32_t>(static_cast<std::uint32_t>(z.size()));
-                w.put(z);
-            }
-            pos += n;
+    w.put<std::uint32_t>(kChunk);
+    for (std::size_t pos = 0; pos < data.size(); pos += kChunk) {
+        const ByteSpan piece = data.subspan(pos, std::min<std::size_t>(kChunk, data.size() - pos));
+        auto z = test::deflate(piece, false);
+        if (z.size() < kChunk) {
+            w.put<std::uint32_t>(static_cast<std::uint32_t>(z.size()));
+        } else {
+            w.put<std::uint32_t>(kPlain);
+            z.assign(piece.begin(), piece.end());
+            z.resize(kChunk);
         }
-        return w.bytes;
+        w.put(z);
     }
-    }
-    return {};
+    return w.bytes;
 }
 
-ByteBuffer buildPak(const std::vector<FileSpec>& files, int version, std::uint32_t stride)
+ByteBuffer buildPak(const std::vector<FileSpec>& files, Storage storage, std::uint32_t stride, int version = 2,
+                    std::uint64_t time = kMarch2010)
 {
     // Name table: "" then "\dir" then each "\dir\name".
     test::Writer names;
@@ -93,7 +101,7 @@ ByteBuffer buildPak(const std::vector<FileSpec>& files, int version, std::uint32
     pak.put<std::uint32_t>(kAlign);
     pak.put<std::uint32_t>(version == 1 ? 0x28 : 0x20);
     pak.padTo(0x40);
-    pak.patch<std::uint16_t>(version == 1 ? 0x24 : 0x10, 0x0004);
+    pak.patch<std::uint16_t>(version == 1 ? 0x24 : 0x10, static_cast<std::uint16_t>(storage));
     pak.patch<std::uint32_t>(0x38, static_cast<std::uint32_t>(names.bytes.size()));
     pak.bytes.resize(0x3C);
     pak.put(names.bytes);
@@ -103,7 +111,7 @@ ByteBuffer buildPak(const std::vector<FileSpec>& files, int version, std::uint32
     const std::uint64_t tableOffset = pak.bytes.size();
     std::vector<ByteBuffer> blobs;
     for (const auto& f : files)
-        blobs.push_back(encode(f, version));
+        blobs.push_back(encode(f.data, storage, version));
 
     // Data offsets (in alignment units) after the table.
     std::uint64_t cursor = (tableOffset + 8 + std::uint64_t{count} * stride + kAlign - 1) / kAlign * kAlign;
@@ -121,7 +129,7 @@ ByteBuffer buildPak(const std::vector<FileSpec>& files, int version, std::uint32
         pak.put<std::uint32_t>(nameOff);
         pak.put<std::uint32_t>(dirOffset);
         pak.put<std::uint32_t>(size);
-        pak.put<std::uint64_t>(129169728000000000ULL);
+        pak.put<std::uint64_t>(time);
         pak.put<std::int64_t>(offset);
         if (version >= 2) {
             pak.put<std::uint32_t>(0xDEADBEEF);
@@ -145,16 +153,12 @@ ByteBuffer buildPak(const std::vector<FileSpec>& files, int version, std::uint32
 
 std::vector<FileSpec> sampleFiles()
 {
-    std::vector<FileSpec> files{
-        {"stored.bin", test::sampleData(300, 1), Storage::Stored},
-        {"zlib.txt", test::sampleData(5000, 2), Storage::Zlib},
-        {"chunked.model", test::sampleData(1000, 3), Storage::Chunked},
-        {"tail.texture", test::sampleData(64 + 4, 4), Storage::ChunkedWithStoredTail},
+    return {
+        {"engine.baf", test::sampleData(300, 1)},
+        {"notes.txt", test::sampleData(5000, 2)},
+        {"car.model", test::sampleData(1000, 3)},
+        {"noise.texture", noise(3 * kChunk + 4, 4)},
     };
-    // A last chunk of bytes that are not valid deflate, stored verbatim.
-    auto& tail = files.back().data;
-    std::fill(tail.end() - 4, tail.end(), std::byte{0xFF});
-    return files;
 }
 
 std::string property(const PropertyList& props, std::string_view name)
@@ -190,56 +194,90 @@ void checkArchive(const ByteBuffer& bytes, const std::vector<FileSpec>& files, c
 
 } // namespace
 
-TEST_CASE("Blur PAK v2 with 40-byte entries: stored, zlib and chunked data")
+TEST_CASE("Blur PAK v2: plain, zlib and chunked archives")
 {
     const auto files = sampleFiles();
-    checkArchive(buildPak(files, 2, 40), files, "v2_40.pak");
-}
-
-TEST_CASE("Blur PAK v2 with 64-byte entries")
-{
-    const auto files = sampleFiles();
-    checkArchive(buildPak(files, 2, 64), files, "v2_64.pak");
+    for (const Storage storage : {Storage::Stored, Storage::Zlib, Storage::Chunked})
+        for (const std::uint32_t stride : {40u, 64u})
+            DYNAMIC_SECTION("flags " << static_cast<int>(storage) << ", stride " << stride)
+            {
+                checkArchive(buildPak(files, storage, stride), files, "v2.pak");
+            }
 }
 
 TEST_CASE("Blur PAK v1 (size-prefixed zlib)")
 {
-    std::vector<FileSpec> files{{"shader.fxb", test::sampleData(4000, 9), Storage::Zlib}};
-    checkArchive(buildPak(files, 1, 32), files, "v1.pak");
+    std::vector<FileSpec> files{{"shader.fxb", test::sampleData(4000, 9)}};
+    checkArchive(buildPak(files, Storage::Zlib, 32, 1), files, "v1.pak");
+}
+
+TEST_CASE("The dates in a Blur PAK")
+{
+    using namespace std::chrono;
+    const auto day = [](const ArchiveEntry& entry) { return year_month_day(floor<days>(entry.modified.value())); };
+    // As the game writes them, and as older versions of 26Viewer wrote them when they replaced a file.
+    for (const std::uint64_t time : {kMarch2010, std::uint64_t{129'144'160'000'000'000}}) {
+        test::TempFile file("dates.pak", buildPak(sampleFiles(), Storage::Chunked, 40, 2, time));
+        CHECK(day(PakArchive::open(file.path).value()->entries()[0]).year() == 2010y);
+        CHECK(day(PakArchive::open(file.path).value()->entries()[0]).month() == March);
+        REQUIRE(PakArchive::open(file.path).value()->replace(1, test::sampleData(50, 1)));
+        const auto now = system_clock::now();
+        const auto changed = PakArchive::open(file.path).value()->entries()[1].modified.value();
+        CHECK((changed <= now && now - changed < 1min));
+    }
 }
 
 TEST_CASE("Replacing entries keeps names, encodings and the other files intact")
 {
-    for (const std::uint32_t stride : {40u, 64u}) {
-        DYNAMIC_SECTION("stride " << stride)
-        {
-            auto files = sampleFiles();
-            test::TempFile file("replace_" + std::to_string(stride) + ".pak", buildPak(files, 2, stride));
+    for (const Storage storage : {Storage::Stored, Storage::Zlib, Storage::Chunked}) {
+        for (const std::uint32_t stride : {40u, 64u}) {
+            DYNAMIC_SECTION("flags " << static_cast<int>(storage) << ", stride " << stride)
+            {
+                auto files = sampleFiles();
+                test::TempFile file("replace.pak", buildPak(files, storage, stride));
+                for (std::size_t i = 0; i < files.size(); ++i) {
+                    files[i].data = i == 3 ? noise(150'000, 5) : test::sampleData(200 + 700 * i, static_cast<unsigned>(50 + i));
+                    REQUIRE(PakArchive::open(file.path).value()->replace(i, files[i].data));
+                }
 
-            for (std::size_t i = 0; i < files.size(); ++i) {
                 auto pak = PakArchive::open(file.path);
                 REQUIRE(pak);
-                const auto replacement = test::sampleData(200 + 700 * i, static_cast<unsigned>(50 + i));
-                auto report = (*pak)->replace(i, replacement);
-                REQUIRE(report);
-                files[i].data = replacement;
+                REQUIRE((*pak)->entries().size() == files.size());
+                for (std::size_t i = 0; i < files.size(); ++i) {
+                    INFO(files[i].name);
+                    CHECK((*pak)->entries()[i].path == "dir/" + files[i].name);
+                    auto data = (*pak)->read(i);
+                    REQUIRE(data);
+                    CHECK(*data == files[i].data);
+                }
             }
-
-            auto pak = PakArchive::open(file.path);
-            REQUIRE(pak);
-            REQUIRE((*pak)->entries().size() == files.size());
-            for (std::size_t i = 0; i < files.size(); ++i) {
-                INFO(files[i].name);
-                CHECK((*pak)->entries()[i].path == "dir/" + files[i].name);
-                auto data = (*pak)->read(i);
-                REQUIRE(data);
-                CHECK(*data == files[i].data);
-            }
-            // Original encodings are preserved.
-            CHECK((*pak)->describeEntry(0)[0].value.starts_with("Stored"));
-            CHECK((*pak)->describeEntry(1)[0].value.starts_with("zlib"));
-            CHECK((*pak)->describeEntry(2)[0].value.starts_with("Chunked"));
         }
+    }
+}
+
+TEST_CASE("No chunk is larger than the game's buffer for it")
+{
+    test::TempFile file("chunks.pak", buildPak(sampleFiles(), Storage::Chunked, 40));
+    // The game reads every packed chunk into 64 KiB of memory. Noise only grows when it is packed.
+    for (const std::size_t size : {std::size_t{65536}, std::size_t{65535}, std::size_t{65520}, std::size_t{200'003}}) {
+        INFO(size);
+        const auto data = noise(size, 6);
+        REQUIRE(PakArchive::open(file.path).value()->replace(0, data));
+        auto pak = PakArchive::open(file.path).value();
+        CHECK(pak->read(0).value() == data);
+
+        const auto place = std::stoull(property(pak->describeEntry(0), "Data offset"), nullptr, 16);
+        const auto stored = pak->entries()[0].packedSize;
+        const ByteBuffer raw = readFile(file.path).value();
+        CHECK(loadScalar<std::uint32_t>(raw, place) == 0x10000);
+        std::uint64_t at = 4;
+        while (at < stored) {
+            const auto packed = loadScalar<std::uint32_t>(raw, place + at);
+            const std::uint32_t length = packed == kPlain ? 0x10000 : packed;
+            CHECK(length <= 0x10000);
+            at += 4 + std::uint64_t{length};
+        }
+        CHECK(at == stored);
     }
 }
 
@@ -251,7 +289,7 @@ TEST_CASE("One file of a changed archive is restored from the archive's backup")
     fs::remove_all(game, ec);
     const fs::path archive = game / "cache" / "data.pak";
     auto files = sampleFiles();
-    REQUIRE(writeFile(archive, buildPak(files, 2, 40)));
+    REQUIRE(writeFile(archive, buildPak(files, Storage::Chunked, 40)));
 
     ContentRegistry content;
     content.addArchiveFormat(std::make_shared<viewer::games::blur::PakFormat>());
@@ -298,6 +336,30 @@ TEST_CASE("One file of a changed archive is restored from the archive's backup")
     fs::remove_all(game, ec);
 }
 
+TEST_CASE("MCP server: an archive is backed up by its own path or by a file in it")
+{
+    namespace fs = std::filesystem;
+    const fs::path game = fs::temp_directory_path() / "26viewer_test_backup_archive";
+    for (const char* path : {"cache/data.pak", "data.pak", "data.pak/dir", "cache/data.pak/dir/notes.txt"}) {
+        INFO(path);
+        std::error_code ec;
+        fs::remove_all(game, ec);
+        const ByteBuffer pak = buildPak(sampleFiles(), Storage::Chunked, 40);
+        REQUIRE(writeFile(game / "cache" / "data.pak", pak));
+        {
+            mcp::Server server({game, true, "1"});
+            const auto answer = server.handle(std::format(
+                R"({{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"backup","arguments":{{"path":"{}"}}}}}})",
+                path));
+            REQUIRE(answer);
+            INFO(*answer);
+            CHECK(answer->find("backed up to") != std::string::npos);
+        }
+        CHECK(readFile(game / "backup" / "cache" / "data.pak").value() == pak);
+        fs::remove_all(game, ec);
+    }
+}
+
 TEST_CASE("Blur name and content hashes")
 {
     // Values taken from the shipped lut_rampak.pak.
@@ -320,7 +382,7 @@ TEST_CASE("Blur name and content hashes")
 TEST_CASE("Replacing writes Blur's content hash, also for files over 32 KiB")
 {
     auto files = sampleFiles();
-    test::TempFile file("replace_hash.pak", buildPak(files, 2, 40));
+    test::TempFile file("replace_hash.pak", buildPak(files, Storage::Chunked, 40));
     const auto replacement = test::sampleData(100000, 77);
     std::string nameHashBefore;
     {
@@ -340,9 +402,8 @@ TEST_CASE("Replacing writes Blur's content hash, also for files over 32 KiB")
 
 TEST_CASE("Replacing in a v1 archive")
 {
-    std::vector<FileSpec> files{{"a.fxb", test::sampleData(4000, 9), Storage::Zlib},
-                                {"b.fxb", test::sampleData(100, 10), Storage::Zlib}};
-    test::TempFile file("replace_v1.pak", buildPak(files, 1, 32));
+    std::vector<FileSpec> files{{"a.fxb", test::sampleData(4000, 9)}, {"b.fxb", test::sampleData(100, 10)}};
+    test::TempFile file("replace_v1.pak", buildPak(files, Storage::Zlib, 32, 1));
     {
         auto pak = PakArchive::open(file.path);
         REQUIRE(pak);
@@ -356,7 +417,13 @@ TEST_CASE("Replacing in a v1 archive")
 
 TEST_CASE("Corrupt PAK files are rejected with an error")
 {
-    auto bytes = buildPak(sampleFiles(), 2, 40);
+    auto bytes = buildPak(sampleFiles(), Storage::Chunked, 40);
+    SECTION("an unknown way of storing files")
+    {
+        bytes[0x10] = std::byte{8};
+        test::TempFile file("unknown_flags.pak", bytes);
+        CHECK_FALSE(PakArchive::open(file.path));
+    }
     SECTION("bad magic")
     {
         bytes[0] = std::byte{'X'};

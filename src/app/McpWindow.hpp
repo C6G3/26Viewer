@@ -18,7 +18,7 @@ class QTreeWidget;
 
 namespace viewer::app {
 
-/// Tools ▸ AI Assistant (MCP)…: how to connect an AI assistant (Claude Code,
+/// Tools ▸ AI Assistant (MCP)…: how to connect an AI assistant (Claude Code, Codex,
 /// Claude Desktop, VS Code…) to 26viewer-cli's MCP server for the open game —
 /// ready-made settings to copy, and a test that starts the server the way an
 /// assistant would. The app never changes another program's settings itself.
@@ -48,10 +48,12 @@ private:
     QLabel* m_target;
     QCheckBox* m_allowEdits;
     QLabel* m_codeHint = nullptr;
+    QLabel* m_codexHint = nullptr;
     QLabel* m_desktopHint = nullptr;
     QLabel* m_vscodeHint = nullptr;
     QLabel* m_otherHint = nullptr;
     QPlainTextEdit* m_code;
+    QPlainTextEdit* m_codex;
     QPlainTextEdit* m_desktop;
     QPlainTextEdit* m_vscode;
     QPlainTextEdit* m_other;

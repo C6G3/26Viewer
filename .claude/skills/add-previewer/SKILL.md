@@ -28,11 +28,20 @@ Pick the lightest option that works:
 2. Heavy work (decode, parse) goes in `loadPreview()` (worker thread) and its result into
    `PreviewResult`; `applyResult()` (UI thread) only hands results to widgets.
 3. Add it to the Preview stack or as a new tab in `PreviewPane`'s constructor; keep the
-   tab-selection logic in `applyResult()` consistent (`Tab` enum, `m_preferredTab`).
-4. Theming: never hard-code colours. Read `palette()` at paint time, rebuild cached
-   brushes/pixmaps on `QEvent::PaletteChange` (see `ImageCanvas::changeEvent`).
+   tab-selection logic in `applyResult()` consistent (`Tab` enum, `m_preferredTab`). One that takes long to
+   make (video, sound, OpenGL) is made when a file needs it, like `m_video` and `modelView()`.
+4. Theming: never hard-code colours. Read `palette()` at paint time. Use what is there:
+   `makeToggle()`, `Checkerboard`, `monospaceFont()`.
 5. Icons: `icons::theme(QIcon::ThemeIcon::…, fallback)` or an SVG in `resources/icons/`.
 6. Verify with screenshots in both themes (`build-and-run` skill, `--tab` option).
+7. Look at the time: Properties ▸ "Opened in", for the biggest file you can find, the first one after
+   starting the app and the ones after it.
+
+## Keep it quick
+
+Every file somebody clicks goes through this code. Read `docs/ARCHITECTURE.md`, "Opening a file quickly", before you
+add a step. Above all: never open other files of the game to find out whether they matter (once, looking for a
+skeleton read all 24,000 animations of GTA V for every model, 14 seconds each time).
 
 ## Limits
 

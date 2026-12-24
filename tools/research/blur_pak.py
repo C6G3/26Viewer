@@ -22,6 +22,7 @@ def parse(path):
     magic, version, align = struct.unpack_from("<4sII", hdr, 0)
     if magic != b"2KAP":
         raise ValueError("not a Blur PAK")
+    kind = struct.unpack_from("<H", hdr, 0x10 if version >= 2 else 0x24)[0] & 0xFF  # how all files are stored
     names_off, names_size = 0x3C, struct.unpack_from("<I", hdr, 0x38)[0]
     if names_size == 0:  # size stored at the first alignment boundary instead
         f.seek(align)
@@ -37,11 +38,11 @@ def parse(path):
     entries = []
     for _ in range(count):
         raw = f.read(stride)
-        name_hash, name_off, parent, size, filetime, offset = struct.unpack_from("<IIIIQq", raw, 0)
+        name_hash, name_off, parent, size, time, offset = struct.unpack_from("<IIIIQq", raw, 0)
         content_hash, stored = struct.unpack_from("<II", raw, 32) if version >= 2 else (None, None)
         name = names[name_off:names.index(b"\0", name_off)].decode("latin1")
         if offset != -1:  # -1 marks directory records
-            entries.append((name, size, offset * align, stored, name_hash, content_hash))
+            entries.append((name, size, offset * align, stored, name_hash, content_hash, kind))
     return f, version, entries
 
 
@@ -56,33 +57,26 @@ def content_hash(data):
 
 
 def read(f, version, entry):
-    name, size, pos, stored = entry[:4]
+    size, pos, stored, kind = *entry[1:4], entry[6]
     f.seek(pos)
     if version < 2:
         z = struct.unpack("<I", f.read(4))[0]
         return zlib.decompress(f.read(z))
     raw = f.read(stored)
-    if stored == size:
+    if kind == 1:
         return raw
-    if raw[0] == 0x78 and (raw[0] << 8 | raw[1]) % 31 == 0:
+    if kind == 2:
         return zlib.decompress(raw)
-    # Chunked raw deflate: u32 chunkSize, u32 zsize, data, then u32 zsize, data ...
-    chunk, z = struct.unpack_from("<II", raw, 0)
-    p, out = 8, bytearray()
-    while True:
-        want = min(chunk, size - len(out))
-        block = raw[p:p + z]
-        p += z
-        try:
-            out += zlib.decompress(block, -15)
-        except zlib.error:
-            if z != want:
-                raise
-            out += block  # genuinely stored chunk
-        if len(out) >= size:
-            return bytes(out)
+    # 4, chunked raw deflate: u32 chunkSize, u32 zsize, data, then u32 zsize, data ...
+    chunk = struct.unpack_from("<I", raw, 0)[0]
+    p, out = 4, bytearray()
+    while len(out) < size:
         z = struct.unpack_from("<I", raw, p)[0]
-        p += 4
+        plain = z == 0xFFFFFFFF  # this chunk stands there as it is
+        block = raw[p + 4:p + 4 + (chunk if plain else z)]
+        p += 4 + len(block)
+        out += block if plain else zlib.decompress(block, -15)
+    return bytes(out[:size])
 
 
 def main():

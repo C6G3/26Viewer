@@ -29,6 +29,8 @@ class QTreeWidgetItem;
 
 namespace viewer::app {
 
+class TextureFileList;
+
 /// OpenGL canvas for a Mesh: orbit (left drag), pan (right/middle drag),
 /// zoom (wheel), double-click to reset. Lit from the camera, so every side
 /// you look at is readable; colours follow the palette (dark mode).
@@ -42,7 +44,8 @@ public:
     explicit ModelCanvas(QWidget* parent = nullptr);
     ~ModelCanvas() override;
 
-    void setMesh(std::shared_ptr<const Mesh> mesh);
+    /// With `keepView`, the camera stays where it is: the same model, read again.
+    void setMesh(std::shared_ptr<const Mesh> mesh, bool keepView = false);
     void setLod(int lod);
     /// One flag per Mesh part.
     void setVisibleParts(std::vector<bool> visible);
@@ -66,9 +69,9 @@ public:
         std::array<int, 4> bone{-1, -1, -1, -1};
         std::array<float, 4> weight{0, 0, 0, 0};
     };
-    /// Per Mesh vertex (empty: nothing moves).
+    /// Per Mesh vertex (empty: nothing moves). Counts from the next bone matrices on.
     void setSkinning(std::vector<Influence> influences);
-    /// Skinning matrices (Skeleton bones) the vertices are posed with.
+    /// Skinning matrices (Skeleton bones) the vertices are posed with; empty: at rest.
     void setBoneMatrices(std::vector<Matrix43> matrices);
 
 protected:
@@ -86,10 +89,13 @@ private:
     };
 
     void upload();
-    /// The model's textures on the GPU (one per Mesh texture; 0 when it has no pixels).
+    /// The wireframe's lines for the detail level shown, each edge once: of all parts, or only of the helpers
+    /// (collision is always outlined). Takes a moment for a big model, so it waits until lines are drawn.
+    void makeEdges(bool ofAll);
+    /// The model's textures on the GPU (one per Mesh texture; 0 when it has no pixels or no part is coloured with it).
     void uploadTextures();
     void uploadImage(std::size_t texture, const Image& image);
-    /// A texture's stored DXT pixels, every level as it is; false if not DXT.
+    /// A texture's stored DXT or BC7 pixels, every level as it is; false if it's another format or the driver can't.
     bool uploadCompressed(std::size_t texture, const image::Surfaces& surfaces);
     void setTextureSampling();
     void releaseTextures();
@@ -126,7 +132,9 @@ private:
     QOpenGLBuffer m_triangles{QOpenGLBuffer::IndexBuffer};
     QOpenGLBuffer m_edges{QOpenGLBuffer::IndexBuffer};
     QOpenGLBuffer m_gridLines{QOpenGLBuffer::VertexBuffer};
-    std::vector<std::vector<EdgeRange>> m_edgeRanges; ///< [part][lod] into m_edges
+    std::vector<EdgeRange> m_edgeRanges; ///< Per part, into m_edges.
+    int m_edgeLod = -1;                  ///< The detail level m_edges is made for; -1: not yet.
+    bool m_edgesOfAll = false;
     std::vector<float> m_gridData; ///< Minor lines first, then major (x, y, z, 0, 1, 0 per point).
     int m_gridMinorPoints = 0;
     int m_gridMajorPoints = 0;
@@ -145,13 +153,15 @@ private:
     QPoint m_lastMouse;
 };
 
-/// Model preview: a parts tree (tick parts on/off) beside the 3D canvas, and
-/// display options (solid, wireframe, grid, shadow, level of detail) on top.
+/// Model preview: a parts tree (tick parts on/off) beside the 3D canvas,
+/// display options (solid, wireframe, grid, shadow, level of detail) on top,
+/// and the texture packs the model uses in the bottom right corner.
 class ModelView : public QWidget {
     Q_OBJECT
 public:
     explicit ModelView(QWidget* parent = nullptr);
-    void setMesh(std::shared_ptr<const Mesh> mesh);
+    /// With `keepView`, camera, detail level and hidden parts stay as they are: the same model, read again.
+    void setMesh(std::shared_ptr<const Mesh> mesh, bool keepView = false);
     void clear();
     /// The skeleton the model is posed with (null: none; the animation bar hides).
     void setSkeleton(std::shared_ptr<const Skeleton> skeleton, const QString& source);
@@ -165,6 +175,8 @@ public:
 signals:
     /// "Animation…": choose an animation for the skeleton.
     void animationRequested();
+    /// Another file of the game should be opened: a texture pack of the model, by its path.
+    void fileRequested(const QString& path);
 
 private:
     void buildTree();
@@ -197,6 +209,7 @@ private:
     QCheckBox* m_materials;
     QToolButton* m_paint;
     QComboBox* m_lod;
+    TextureFileList* m_textureFiles;
     std::vector<QTreeWidgetItem*> m_partItems; ///< Per Mesh part.
     bool m_updatingTree = false;
 

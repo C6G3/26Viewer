@@ -5,6 +5,7 @@
 
 #include "viewer/core/Audio.hpp"
 #include "viewer/core/Mesh.hpp"
+#include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <QCoreApplication>
@@ -18,6 +19,7 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <set>
 
 namespace viewer::app {
 
@@ -188,7 +190,7 @@ Result<int> exportOne(const Session& session, const ExtractItem& item, const std
     // Decompiled → .txt (e.g. Blur's audio entities)
     if (const TextDecompiler* decompiler = session.content.findDecompiler(ext, *data)) {
         if (auto text = decompiler->decompileWith(*data, session.vfs.decompileContext(node))) {
-            if (auto ok = writeFile(outputDir / withExtension(relative, ".txt"), asBytes(*text)); !ok)
+            if (auto ok = writeFile(textPath(node, outputDir / relative), asBytes(*text)); !ok)
                 return std::unexpected(ok.error());
             return 1;
         }
@@ -546,6 +548,101 @@ Result<image::Surfaces> fitPicture(const Picture& picture, const DictionaryTextu
     return image::encodeSurfaces(img, t.format, t.mipCount);
 }
 
+/// `picture` as a texture of its own size, for files that are written anew. `old` is the texture it replaces.
+Result<image::Surfaces> freeTexture(const Picture& picture, const DictionaryTexture* old, const QString& name,
+                                    QStringList& notes)
+{
+    const std::uint32_t w = picture.image.width, h = picture.image.height;
+    if (old && (old->width != w || old->height != h))
+        notes << tr("%1: %2×%3 → %4×%5").arg(name).arg(old->width).arg(old->height).arg(w).arg(h);
+    if (!std::has_single_bit(w) || !std::has_single_bit(h))
+        notes << tr("%1: %2×%3 isn't a power of two (512, 1024, 2048…); the game may not show it correctly.")
+                     .arg(name)
+                     .arg(w)
+                     .arg(h);
+    if (picture.dds && picture.dds->layers == 1) {
+        if (picture.dds->mipCount == 1 && std::max(w, h) > 64)
+            notes << tr("%1: the .dds has no smaller copies (mip-maps), so it will flicker in the distance.").arg(name);
+        return *picture.dds;
+    }
+    return pack::texture(picture.image, old ? pack::formatInPlaceOf(old->format, picture.image)
+                                            : pack::usualFormat(picture.image));
+}
+
+/// The textures of a file that can be written anew, with their pixels.
+Result<std::vector<NamedTexture>> takeOut(const LoadedDictionary& d)
+{
+    std::vector<NamedTexture> all;
+    for (auto& surfaces : d.format->allSurfaces(d.data)) {
+        if (!surfaces)
+            return std::unexpected(surfaces.error());
+        all.push_back({d.textures[all.size()].name, std::move(*surfaces)});
+    }
+    return all;
+}
+
+/// loadDictionary() and takeOut() for a change that needs the file to be written anew.
+Result<std::pair<LoadedDictionary, std::vector<NamedTexture>>> openForRebuild(const Session& session, const VfsNode& node)
+{
+    auto d = loadDictionary(session, node);
+    if (!d)
+        return std::unexpected(d.error());
+    if (!d->format->canRebuild(d->data))
+        return fail(ErrorCode::Unsupported, "{}",
+                    tr("The textures of %1 can be replaced, but not renamed, added or removed.")
+                        .arg(toQString(node.name()))
+                        .toStdString());
+    auto textures = takeOut(*d);
+    if (!textures)
+        return std::unexpected(textures.error());
+    return std::pair(std::move(*d), std::move(*textures));
+}
+
+/// planDictionaryImport() for files that can be written anew.
+Result<DictionaryImport> importFreely(const LoadedDictionary& d, const std::vector<std::filesystem::path>& pictures)
+{
+    auto textures = takeOut(d);
+    if (!textures)
+        return std::unexpected(textures.error());
+    DictionaryImport result;
+    std::set<std::string> done; // lower-case names
+    for (const std::filesystem::path& path : pictures) {
+        const QString file = toQString(path.filename());
+        const std::string name = toQString(path.stem()).toStdString();
+        if (!done.insert(toLower(name)).second) {
+            result.failed << tr("%1: another picture for this texture was used").arg(file);
+            continue;
+        }
+        const auto there = std::ranges::find_if(*textures, [&](const NamedTexture& t) { return toLower(t.name) == toLower(name); });
+        const std::size_t index = static_cast<std::size_t>(there - textures->begin());
+        const DictionaryTexture* old = index < d.textures.size() ? &d.textures[index] : nullptr;
+        auto picture = loadPicture(path);
+        auto surfaces = picture ? freeTexture(*picture, old, toQString(name), result.notes)
+                                : Result<image::Surfaces>(std::unexpected(picture.error()));
+        if (!surfaces) {
+            result.failed << QStringLiteral("%1: %2").arg(file, toQString(surfaces.error().message));
+            continue;
+        }
+        if (there != textures->end()) {
+            there->surfaces = std::move(*surfaces);
+            ++result.replaced;
+        } else {
+            textures->push_back({name, std::move(*surfaces)});
+            ++result.added;
+        }
+    }
+    result.kept = static_cast<int>(d.textures.size()) - result.replaced;
+    if (result.replaced + result.added == 0)
+        return fail(ErrorCode::NotFound, "{}",
+                    result.failed.isEmpty() ? tr("There are no pictures.").toStdString()
+                                            : result.failed.join(QStringLiteral("\n")).toStdString());
+    auto data = d.format->rebuild(d.data, *textures);
+    if (!data)
+        return std::unexpected(data.error());
+    result.data = std::move(*data);
+    return result;
+}
+
 } // namespace
 
 Result<DictionaryImport> planDictionaryReplace(const Session& session, const VfsNode& node, std::size_t index,
@@ -557,10 +654,22 @@ Result<DictionaryImport> planDictionaryReplace(const Session& session, const Vfs
     if (index >= d->textures.size())
         return fail(ErrorCode::NotFound, "no texture #{} in {}", index + 1, node.name());
     DictionaryImport result;
-    auto surfaces = fitPicture(picture, d->textures[index], result.notes);
+    const DictionaryTexture& old = d->textures[index];
+    const bool free = d->format->canRebuild(d->data);
+    auto surfaces = free ? freeTexture(picture, &old, toQString(old.name), result.notes)
+                         : fitPicture(picture, old, result.notes);
     if (!surfaces)
         return std::unexpected(surfaces.error());
-    auto data = d->format->replace(d->data, index, *surfaces);
+    Result<ByteBuffer> data;
+    if (free) {
+        auto textures = takeOut(*d);
+        if (!textures)
+            return std::unexpected(textures.error());
+        (*textures)[index].surfaces = std::move(*surfaces);
+        data = d->format->rebuild(d->data, *textures);
+    } else {
+        data = d->format->replace(d->data, index, *surfaces);
+    }
     if (!data)
         return std::unexpected(data.error());
     result.data = std::move(*data);
@@ -588,6 +697,8 @@ Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsN
     auto d = loadDictionary(session, node);
     if (!d)
         return std::unexpected(d.error());
+    if (d->format->canRebuild(d->data))
+        return importFreely(*d, pictures);
     std::map<std::string, std::size_t> byName; // lower-case texture name -> index
     for (std::size_t i = 0; i < d->textures.size(); ++i)
         byName.try_emplace(lower(d->textures[i].name), i);
@@ -631,6 +742,53 @@ Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsN
                     tr("No picture is named after a texture of %1 (e.g. %2.png).")
                         .arg(toQString(node.name()), toQString(d->textures.front().name))
                         .toStdString());
+    return result;
+}
+
+Result<DictionaryImport> planDictionaryRename(const Session& session, const VfsNode& node, std::size_t index,
+                                              const std::string& name)
+{
+    auto open = openForRebuild(session, node);
+    if (!open)
+        return std::unexpected(open.error());
+    auto& [d, textures] = *open;
+    if (index >= textures.size())
+        return fail(ErrorCode::NotFound, "no texture #{} in {}", index + 1, node.name());
+    for (std::size_t i = 0; i < textures.size(); ++i)
+        if (i != index && toLower(textures[i].name) == toLower(name))
+            return fail(ErrorCode::InvalidFormat, "{}",
+                        tr("There is a texture called %1 already.").arg(toQString(name)).toStdString());
+    textures[index].name = name;
+    auto data = d.format->rebuild(d.data, textures);
+    if (!data)
+        return std::unexpected(data.error());
+    DictionaryImport result;
+    result.data = std::move(*data);
+    result.kept = static_cast<int>(textures.size());
+    return result;
+}
+
+Result<DictionaryImport> planDictionaryRemove(const Session& session, const VfsNode& node,
+                                              const std::vector<int>& indices)
+{
+    auto open = openForRebuild(session, node);
+    if (!open)
+        return std::unexpected(open.error());
+    auto& [d, textures] = *open;
+    std::vector<NamedTexture> kept;
+    for (std::size_t i = 0; i < textures.size(); ++i)
+        if (!std::ranges::contains(indices, static_cast<int>(i)))
+            kept.push_back(std::move(textures[i]));
+    if (kept.empty())
+        return fail(ErrorCode::InvalidFormat, "{}",
+                    tr("A texture file needs at least one texture. Delete the whole file instead.").toStdString());
+    auto data = d.format->rebuild(d.data, kept);
+    if (!data)
+        return std::unexpected(data.error());
+    DictionaryImport result;
+    result.data = std::move(*data);
+    result.removed = static_cast<int>(textures.size() - kept.size());
+    result.kept = static_cast<int>(kept.size());
     return result;
 }
 

@@ -50,6 +50,9 @@ Result<ByteBuffer> readFile(const std::filesystem::path& path, std::uint64_t lim
 /// Writes a buffer to disk, creating parent directories as needed.
 Result<void> writeFile(const std::filesystem::path& path, ByteSpan data);
 
+/// Whether another program has this file open to write to it. Only known on Windows, elsewhere always false.
+[[nodiscard]] bool isBeingWritten(const std::filesystem::path& path) noexcept;
+
 /// Makes a file writable for the lifetime of the object, then restores its
 /// read-only flag. Game installs often mark their archives read-only.
 class ScopedWritable {

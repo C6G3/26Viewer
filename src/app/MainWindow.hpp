@@ -10,8 +10,10 @@
 #include <QPointer>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 
 class QAbstractItemView;
 class QAction;
@@ -27,8 +29,8 @@ class QTreeView;
 namespace viewer::app {
 
 class BusyOverlay;
-
 class FolderView;
+class FolderWatcher;
 class PreviewWindow;
 class TextEditorWindow;
 class ThemeManager;
@@ -79,7 +81,7 @@ public:
     /// Automation runs (--screenshot) pass false so they don't overwrite the
     /// user's remembered session.
     void setRememberSession(bool remember) noexcept { m_rememberSession = remember; }
-    /// Automation (--screenshot --dialog): opens "goto", "recent" or "settings".
+    /// Automation (--screenshot --dialog): opens "goto", "recent", "settings", "games"...
     void showForScreenshot(const QString& name);
     /// Automation (--screenshot): preview windows are rendered off-screen too.
     void setOffscreen(bool offscreen) noexcept { m_offscreen = offscreen; }
@@ -121,6 +123,13 @@ private:
     void startLoad(const QString& message, std::function<LoadResult()> job);
     void onLoadFinished();
     void setSession(std::shared_ptr<Session> session);
+    /// What is open, how many files and how large, in the status bar. With `onlyIfShown`, not in place of
+    /// something else.
+    void showSummary(bool onlyIfShown = false);
+    /// What is known about files that are called like archives but don't open as one, and the button for it.
+    [[nodiscard]] QStringList unreadableArchives() const;
+    void updateUnreadable();
+    void showUnreadable();
     QWidget* buildPlaceholder();
 
     // Browsing: tree (folders/archives) → folder list → preview windows
@@ -176,7 +185,11 @@ private:
     /// The textures of `node` that `files` are named after; no files: the
     /// pictures in a folder the user picks.
     void importTextures(const VfsNode* node, QWidget* dialogParent, const QStringList& files);
+    /// Renames or removes textures of the file shown in `window`; `note` is shown when asking.
+    void changeTextures(PreviewWindow* window, const QString& note,
+                        std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change);
     /// Shows the outcome of a texture dictionary change and asks to write it.
+    /// Without a `source` it is the user's own change to the file.
     void confirmDictionaryImport(const VfsNode* node, Result<DictionaryImport> result, const QString& source,
                                  QWidget* parent);
     /// Turns Edit Mode on if it's off (the user confirms); false if it stays off.
@@ -197,10 +210,10 @@ private:
     bool confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent);
     /// Why `file` can't replace `node` (empty if it can).
     [[nodiscard]] QString replaceRefusal(const VfsNode* node, const QString& file) const;
+    /// Runs an edit in the background with `message` in the status bar; `select` is shown afterwards.
+    void startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job);
     void restoreOriginal();
     void onEditFinished();
-    /// Re-mounts the session (with its extra mounts) and then selects `location`.
-    void reloadSession(const QString& location);
     [[nodiscard]] const VfsNode* nodeAt(const QAbstractItemView* view, const QPoint& pos) const;
     /// The file node a drag at `pos` in `view` would replace; `reason` explains a refusal.
     const VfsNode* dropTarget(const QAbstractItemView* view, const QPoint& pos, const QMimeData* mime,
@@ -214,6 +227,70 @@ private:
     void updateBackupBanner();
     /// Backs up `node`'s archive (or loose file) in the background.
     void backupNode(const VfsNode* node);
+
+    // Changing what archives hold (MainWindowArchives.cpp)
+    struct ArchiveActions {
+        QAction* addFiles = nullptr;
+        QAction* addFolder = nullptr;
+        QAction* newFolder = nullptr;
+        QAction* newArchive = nullptr;
+        QAction* rename = nullptr;
+        QAction* remove = nullptr;
+        QAction* copyToMods = nullptr;
+        QAction* tidyUp = nullptr;
+        QAction* saveArchive = nullptr;
+    };
+    void buildArchiveActions();
+    void addArchiveActions(QMenu* menu, bool onlyEnabled) const;
+    void updateArchiveActions(bool busy, const std::vector<const VfsNode*>& nodes);
+    /// The selected folder or archive, else the open one, if files can be put into it.
+    [[nodiscard]] const VfsNode* addTarget() const;
+    /// Asks for files (or a folder) to add.
+    void addFiles(bool folder);
+    void addToFolder(const VfsNode* folder, const QStringList& paths);
+    void makeNew(bool archive);
+    void renameSelected();
+    void deleteSelected();
+    void tidyUpArchive();
+    void saveArchive();
+    /// Where the copy of the game's own archive around `node` goes; empty when there is no such place.
+    [[nodiscard]] std::filesystem::path modCopyOf(const VfsNode& node) const;
+    /// Shows `node` in the copy of its archive, which is made first when there is none. The text of the
+    /// editor window that `asked` for it goes into the copy from then on.
+    void goToModCopy(const VfsNode* node, QWidget* asked = nullptr);
+    /// True if the archive around `node` may be changed where it is. For a game's own archive the user
+    /// decides, and may go to a copy instead (false).
+    bool settleOriginal(const VfsNode* node, QWidget* parent);
+    /// Asks before a change in the archive around `node`. The value says whether to back it up first; nothing
+    /// means the user cancelled.
+    [[nodiscard]] std::optional<bool> confirmArchiveChange(const VfsNode* node, const QString& title,
+                                                           const QString& question, const QString& verb);
+    /// The archive (or a folder in it) that files dropped at `pos` in `view` go into; null when they open instead.
+    [[nodiscard]] const VfsNode* dropFolder(const QAbstractItemView* view, const QPoint& pos) const;
+
+    // Keeping up with the disk (MainWindowRefresh.cpp)
+    struct RefreshJob;
+    void buildRefresh();
+    /// Tells the FolderWatcher what is open now.
+    void watchFolders();
+    /// The session is another one: nothing that was noted for a refresh means anything any more.
+    void forgetRefresh();
+    /// Looks on the disk what is different at `node` and in it, and tells the user how it went.
+    void refresh(const VfsNode* node);
+    /// The same for what an edit has `written`, without a word; then shows `select`. The text in `savedIn` is what
+    /// is in the file now.
+    void refreshAfterEdit(const std::vector<std::filesystem::path>& written, const QString& select,
+                          TextEditorWindow* savedIn);
+    /// Some program changed files in the open folders.
+    void onFilesChanged();
+    /// Notes a node, or a place on the disk, for the next refresh.
+    void lookAt(const VfsNode* node, bool deep, bool force);
+    void lookAtDisk(const std::filesystem::path& place, bool force);
+    void startRefresh();
+    void applyRefresh();
+    /// The tree has changed: brings the folder list, the preview windows and the text editors along.
+    void followTree(const RefreshJob& job, const VfsUpdate& done, const std::vector<const VfsNode*>& openFolders,
+                    const std::map<const PreviewWindow*, const Archive*>& archives);
 
     void showTreeContextMenu(const QPoint& pos);
     void showListContextMenu(const QPoint& globalPos);
@@ -239,6 +316,9 @@ private:
         std::vector<std::filesystem::path> extras;
     };
     std::optional<Reopen> m_reopen; ///< What to reopen after a restore closed the session.
+    std::filesystem::path m_openAfterEdit; ///< Opened alongside once the running edit is done.
+    std::set<std::filesystem::path> m_changeableOriginals; ///< The game's own archives the user decided to change.
+    QStringList m_shownWarnings; ///< About archives opened alongside: each is shown once, not after every edit.
 
     VfsModel* m_model;
     VfsFilterModel* m_treeFilter; ///< Folders and archives only.
@@ -254,7 +334,16 @@ private:
     QProgressBar* m_progress;
     BusyOverlay* m_busy = nullptr; ///< "Opening Blur…" popup over the window while a game or archive opens.
     QToolButton* m_cancel;
+    QToolButton* m_unreadable = nullptr; ///< In the status bar: how many archives don't open.
     QFutureWatcher<MountResult>* m_mountWatcher;
+
+    FolderWatcher* m_folderWatcher = nullptr;
+    QFutureWatcher<std::shared_ptr<RefreshJob>>* m_refreshWatcher = nullptr;
+    std::shared_ptr<RefreshJob> m_nextRefresh;          ///< Noted so far.
+    std::shared_ptr<RefreshJob> m_found;                ///< Waits until the tree may change.
+    std::vector<std::unique_ptr<VfsNode>> m_goneNodes;  ///< Left the tree with the last refresh.
+    bool m_changingTree = false;                        ///< What the views say meanwhile means nothing.
+    QString m_summary;                                  ///< See showSummary().
 
     QAction* m_openGameAction = nullptr;
     QAction* m_openArchiveAction = nullptr;
@@ -268,11 +357,14 @@ private:
     QAction* m_replaceAction = nullptr;
     QAction* m_replaceFolderAction = nullptr;
     QAction* m_restoreAction = nullptr;
+    ArchiveActions m_archiveActions;
     QAction* m_editTextAction = nullptr;
     QAction* m_reopenAction = nullptr;
     QMenu* m_recentMenu = nullptr;
     QAction* m_editModeAction = nullptr;
     QAction* m_backAction = nullptr;
+    QAction* m_refreshAction = nullptr;
+    QAction* m_autoRefreshAction = nullptr;
     QAction* m_openAction = nullptr;
     QAction* m_propertiesAction = nullptr;
     QLabel* m_editModeBadge = nullptr;

@@ -31,6 +31,10 @@ public:
     void setSession(std::shared_ptr<Session> session);
     /// Shows `node` (from the current session); `properties` opens the Properties tab.
     void showNode(const VfsNode* node, bool properties = false);
+    /// The file was written anew: shows what is in it now, at the same place (see PreviewPane::reload).
+    void reload();
+    /// The file is gone. The window waits for it to come back.
+    void showGone();
     [[nodiscard]] const VfsNode* node() const;
     /// Where the file lives (see MainWindow::selectPath); survives a reload.
     void setLocation(const QString& location) { m_location = location; }
@@ -38,8 +42,8 @@ public:
     [[nodiscard]] PreviewPane* pane() const noexcept { return m_pane; }
     /// The open Textures window for this file, if any.
     [[nodiscard]] TextureBrowser* textureBrowser() const;
-    /// Opens (or brings forward) the Textures window for this file.
-    void showTextures();
+    /// Opens (or brings forward) the Textures window for this file, at texture `index` if one is given.
+    void showTextures(int index = -1);
 
     /// Enables Replace (Edit Mode).
     void setEditMode(bool on);
@@ -65,11 +69,17 @@ signals:
     /// From the Textures window: replace texture `index` / import a folder.
     void replaceTextureRequested(int index, const QString& file);
     void importTexturesRequested(const QStringList& files);
+    void renameTextureRequested(int index, const QString& name);
+    void removeTexturesRequested(const QList<int>& indices);
     /// The Export… / Import… buttons.
     void exportRequested();
     void importRequested();
     /// The Hashes… button: the game's names <-> numbers window.
     void hashesRequested();
+    /// F5: look whether the file has changed.
+    void refreshRequested();
+    /// Another file that this one uses was clicked: open it.
+    void fileRequested(const VfsNode* node);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -79,6 +89,8 @@ protected:
 
 private:
     void updateTitle();
+    /// Which buttons make sense for the file, and the open Textures window.
+    void followNode();
     [[nodiscard]] QString droppedFile(const QMimeData* mime) const;
 
     PreviewPane* m_pane;

@@ -30,6 +30,9 @@ struct ArchiveEntry {
     std::uint64_t size = 0;       ///< Uncompressed size in bytes.
     std::uint64_t packedSize = 0; ///< Size as stored in the archive.
     std::optional<std::chrono::system_clock::time_point> modified;
+    /// Another number once the file is written anew: from where it lies in the archive and, if there is one,
+    /// its checksum.
+    std::uint64_t stamp = 0;
 };
 
 /// Outcome of replacing a file's contents on disk.
@@ -38,6 +41,20 @@ struct ReplaceReport {
     std::uint64_t storedSize = 0;  ///< Bytes written for the entry.
     std::filesystem::path backup;  ///< Existing backup of the original file (empty if none).
     std::vector<std::string> warnings;
+};
+
+/// One change to what an archive holds (see Archive::change).
+struct ArchiveChange {
+    enum class Kind {
+        Write,     ///< Puts a file at `path`, in the place of one that is there. Makes the folders it needs.
+        AddFolder, ///< Makes an empty folder.
+        Remove,    ///< Takes out a file, or a folder with everything in it.
+        Rename,    ///< Gives the file or folder at `path` the name `name`.
+    };
+    Kind kind = Kind::Write;
+    std::string path; ///< Inside the archive, with forward slashes.
+    std::string name; ///< Rename: the new name, without a path.
+    ByteBuffer data;  ///< Write: the file's contents.
 };
 
 /// An opened archive. Implementations must allow read() from several threads
@@ -58,6 +75,13 @@ public:
     /// entries stored uncompressed. The source must not outlive the archive.
     [[nodiscard]] virtual Result<std::shared_ptr<const ByteSource>> openEntry(std::size_t index) const;
 
+    /// Folders with nothing in them, for formats that keep those.
+    [[nodiscard]] virtual std::span<const std::string> emptyFolders() const noexcept { return {}; }
+
+    /// The archive stored as entry `index`, opened in place: some formats hold
+    /// archives in archives (GTA V's .rpf). Null for an ordinary file.
+    [[nodiscard]] virtual Result<std::unique_ptr<Archive>> openNested(std::size_t /*index*/) const { return nullptr; }
+
     /// Format-specific details about one entry (compression, hashes, ...).
     [[nodiscard]] virtual PropertyList describeEntry(std::size_t /*index*/) const { return {}; }
     /// Format-specific details about the archive as a whole.
@@ -74,6 +98,27 @@ public:
     {
         return fail(ErrorCode::Unsupported, "{} archives cannot be modified yet", formatName());
     }
+
+    /// True if this format implements change(): files and folders can be added,
+    /// renamed and taken out.
+    [[nodiscard]] virtual bool canChange() const noexcept { return false; }
+
+    /// Makes all of `changes` in the archive file on disk, or none when one of
+    /// them can't be made. As with replace(), re-open the archive afterwards.
+    [[nodiscard]] virtual Result<ReplaceReport> change(std::span<const ArchiveChange> /*changes*/) const
+    {
+        return fail(ErrorCode::Unsupported, "files can't be added to or removed from {} archives yet", formatName());
+    }
+
+    /// Bytes that changes left unused in the archive file, and writing it anew without them.
+    [[nodiscard]] virtual std::uint64_t wastedBytes() const { return 0; }
+    [[nodiscard]] virtual Result<ReplaceReport> compact() const
+    {
+        return fail(ErrorCode::Unsupported, "{} archives can't be tidied up", formatName());
+    }
+
+    /// Why this archive had better not be changed (it is the game's own, say), or nothing.
+    [[nodiscard]] virtual std::string changeWarning() const { return {}; }
 };
 
 /// Recognises and opens one archive format. Registered by game modules (or
@@ -88,6 +133,8 @@ public:
     /// Cheap check on the first bytes of a file (up to 4 KiB are provided).
     [[nodiscard]] virtual bool probe(ByteSpan header, const std::filesystem::path& path) const = 0;
     [[nodiscard]] virtual Result<std::unique_ptr<Archive>> open(const std::filesystem::path& path) const = 0;
+    /// The file of an archive with nothing in it, when this format can make new ones.
+    [[nodiscard]] virtual std::optional<ByteBuffer> emptyArchive() const { return std::nullopt; }
 };
 
 /// Turns "\\Models\\a.model" or "/x//y" into "Models/a.model" / "x/y".

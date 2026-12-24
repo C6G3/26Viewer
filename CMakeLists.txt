@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(26Viewer
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Modular game archive viewer"
     LANGUAGES CXX)
 
@@ -20,7 +20,7 @@ option(VIEWER_BUILD_TESTS "Build unit tests"                 ON)
 
 # Which game modules get compiled in. Each name maps to src/games/<name>.
 # Example: cmake --preset release -DVIEWER_GAMES="blur"
-set(VIEWER_GAMES "blur" CACHE STRING "Semicolon-separated list of game modules to build")
+set(VIEWER_GAMES "blur;gta5" CACHE STRING "Semicolon-separated list of game modules to build")
 
 # ---- Dependencies ----------------------------------------------------------
 find_package(ZLIB REQUIRED)
@@ -37,6 +37,25 @@ endif()
 
 if(VIEWER_BUILD_APP)
     add_subdirectory(src/app)
+endif()
+
+# ---- Packaging -------------------------------------------------------------
+# `cmake --build --preset release --target installer` writes the Windows
+# installer and a zip to VIEWER_PACKAGE_DIR (cmake/Package.cmake,
+# packaging/26Viewer.nsi). The installer needs NSIS:
+#   pacman -S mingw-w64-ucrt-x86_64-nsis
+if(WIN32 AND VIEWER_BUILD_APP AND VIEWER_BUILD_CLI)
+    set(VIEWER_PACKAGE_DIR "${PROJECT_SOURCE_DIR}/dist" CACHE PATH "Where the installer and zip are written")
+    find_program(VIEWER_MAKENSIS makensis)
+    add_custom_target(installer
+        COMMAND "${CMAKE_COMMAND}"
+                "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DOUT_DIR=${VIEWER_PACKAGE_DIR}" "-DVERSION=${PROJECT_VERSION}"
+                "-DMAKENSIS=${VIEWER_MAKENSIS}" "-DNSI=${PROJECT_SOURCE_DIR}/packaging/26Viewer.nsi"
+                "-DICON=${CMAKE_BINARY_DIR}/src/app/app.ico" "-DLICENSE=${PROJECT_SOURCE_DIR}/LICENSE"
+                -P "${PROJECT_SOURCE_DIR}/cmake/Package.cmake"
+        COMMENT "Packaging the installer and zip"
+        USES_TERMINAL VERBATIM)
+    add_dependencies(installer viewer_app viewer_cli)
 endif()
 
 if(VIEWER_BUILD_TESTS)

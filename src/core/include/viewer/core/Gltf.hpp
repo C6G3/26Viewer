@@ -1,0 +1,26 @@
+#pragma once
+
+#include "viewer/core/Mesh.hpp"
+
+namespace viewer::mesh {
+
+struct GlbOptions {
+    /// Also write the lower detail levels, the shadow hull and the collision
+    /// shapes, under root nodes of their own ("LOD1", "Shadow", "Collision").
+    bool everything = false;
+};
+
+/// The model as a binary glTF 2.0 file (.glb), which Blender and most 3D
+/// programs open without an add-on. Unlike .obj it keeps how the model is built:
+/// the tree of named nodes with the place (pivot) of each, every part's material
+/// ("vehicle_paint_0", with its effect, textures and settings as extras, which
+/// Blender shows as custom properties), both sets of texture coordinates, and
+/// the colour textures. The model faces +z with y up, as glTF asks for; Blender
+/// turns that into facing -y with z up.
+///
+/// Bone weights aren't written (the model is in its rest pose), and vertex
+/// colours go into an attribute called "_COLOR": games keep baked light and
+/// masks in them, which other programs would multiply into the colour.
+[[nodiscard]] Result<ByteBuffer> toGlb(const Mesh& mesh, const GlbOptions& options = {});
+
+} // namespace viewer::mesh

@@ -33,8 +33,9 @@ struct SkeletonMatch {
 /// Finds the skeleton for `mesh` (opened from `model`): the game's skeleton
 /// file holding every bone the model is skinned to (or, for a rigid model,
 /// the most of its parts' names; one with the model's own name first). A
-/// model without one is posed by its own parts when it has several. Runs on a
-/// worker thread (reads files through the session).
+/// model without one is posed by its own parts when it has several. None in a
+/// session without animations we can read. Runs on a worker thread (reads
+/// files through the session).
 [[nodiscard]] SkeletonMatch findSkeleton(const Session& session, const VfsNode& model, const Mesh& mesh);
 
 /// Every file in the session an animation decoder may read (by file type).

@@ -151,6 +151,8 @@ MainWindow::MainWindow(const GameRegistry& games, ThemeManager& theme, QWidget* 
 
 MainWindow::~MainWindow()
 {
+    // Windows such as the assistant's go after this, and closing one moves the focus.
+    disconnect(qApp, nullptr, this, nullptr);
     for (PreviewWindow* w : previewWindows()) // top-level windows without a parent
         delete w;
     for (TextEditorWindow* w : editorWindows())
@@ -159,6 +161,7 @@ MainWindow::~MainWindow()
     m_mountWatcher->waitForFinished();
     m_extractWatcher->waitForFinished();
     m_editWatcher->waitForFinished();
+    m_refreshWatcher->waitForFinished();
 }
 
 // ---- Construction ------------------------------------------------------------------------
@@ -248,6 +251,7 @@ void MainWindow::buildActions()
     m_restoreAction->setStatusTip(
         tr("Put back the original from the backup: one file inside an archive, or a whole archive / loose file"));
     connect(m_restoreAction, &QAction::triggered, this, &MainWindow::restoreOriginal);
+    buildArchiveActions();
 
     m_editTextAction = new QAction(icons::theme(TI::DocumentProperties, QStyle::SP_FileDialogDetailedView),
                                    tr("&Edit Text…"), this);
@@ -261,7 +265,7 @@ void MainWindow::buildActions()
     m_editModeAction = new QAction(icons::editMode(), tr("Edit &Mode"), this);
     m_editModeAction->setCheckable(true);
     m_editModeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
-    m_editModeAction->setStatusTip(tr("Unlock replacing and restoring game files"));
+    m_editModeAction->setStatusTip(tr("Unlock changing game files: replace, add, rename, delete, restore"));
     connect(m_editModeAction, &QAction::triggered, this, [this](bool on) { setEditMode(on); });
 
     m_openAction = new QAction(icons::theme(TI::DocumentOpen, QStyle::SP_DialogOpenButton), tr("&Open"), this);
@@ -284,6 +288,7 @@ void MainWindow::buildActions()
     m_backAction->setShortcuts({QKeySequence(Qt::Key_Backspace), QKeySequence(QKeySequence::Back)});
     m_backAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     connect(m_backAction, &QAction::triggered, this, &MainWindow::goBack);
+    buildRefresh();
 
     m_reopenAction = new QAction(tr("Reopen Last Game at &Startup"), this);
     m_reopenAction->setCheckable(true);
@@ -317,6 +322,7 @@ void MainWindow::buildActions()
     edit->addAction(m_importAction);
     edit->addAction(m_editTextAction);
     edit->addAction(m_restoreAction);
+    addArchiveActions(edit, /*onlyEnabled=*/false);
     edit->addSeparator();
     edit->addAction(m_copyPathAction);
     edit->addAction(m_revealAction);
@@ -355,6 +361,9 @@ void MainWindow::buildActions()
     view->addAction(goTo);
     view->addAction(m_backAction);
     view->addAction(m_propertiesAction);
+    view->addSeparator();
+    view->addAction(m_refreshAction);
+    view->addAction(m_autoRefreshAction);
     view->addSeparator();
     QAction* expand = view->addAction(tr("&Expand All"));
     connect(expand, &QAction::triggered, this, [this] { m_tree->expandAll(); });
@@ -475,6 +484,8 @@ void MainWindow::buildUi()
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tree, &QTreeView::customContextMenuRequested, this, &MainWindow::showTreeContextMenu);
     connect(m_tree->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& index) {
+        if (m_changingTree) // it moves on when its row goes; see followTree
+            return;
         // A folder opens in the list; a file shows its folder with the file selected.
         const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index));
         const VfsNode* folder = node && node->isFile() ? node->parent() : node;
@@ -516,6 +527,7 @@ void MainWindow::buildUi()
     connect(m_folderView->banner(), &BackupBanner::backupRequested, this,
             [this] { backupNode(m_folderView->folder()); });
     m_folderView->addAction(m_backAction);
+    m_folderView->addHeaderButton(m_refreshAction);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
     splitter->setObjectName("mainSplitter");
@@ -546,6 +558,16 @@ void MainWindow::buildUi()
     statusBar()->addPermanentWidget(m_progress);
     statusBar()->addPermanentWidget(m_cancel);
     m_statusLabel->setText(tr("Ready"));
+
+    // Archives that don't open: there to be looked up, no reason to interrupt anybody at every start.
+    m_unreadable = new QToolButton(this);
+    m_unreadable->setIcon(icons::theme(QIcon::ThemeIcon::DialogWarning, QStyle::SP_MessageBoxWarning));
+    m_unreadable->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_unreadable->setToolTip(tr("Show which ones, and where they are"));
+    m_unreadable->setAutoRaise(true);
+    m_unreadable->hide();
+    connect(m_unreadable, &QToolButton::clicked, this, &MainWindow::showUnreadable);
+    statusBar()->addPermanentWidget(m_unreadable);
 
     // Always-visible reminder while files can be modified.
     m_editModeBadge = new QLabel(tr("EDIT MODE"), this);
@@ -748,6 +770,8 @@ void MainWindow::onMountFinished()
         rememberSession();
         std::error_code ec;
         addRecent(std::filesystem::is_directory(extra.source, ec) ? "folder" : "archive", {}, extra.source);
+        updateUnreadable();
+        watchFolders();
     }
     updateActions();
 }
@@ -773,6 +797,8 @@ void MainWindow::closeMount(const VfsNode* top)
         navigateTo(&m_session->vfs.root());
     m_model->removeRoot(m_model->rootRow(top));
     m_session->extras.erase(it);
+    watchFolders();
+    updateUnreadable();
     rememberSession();
     updateActions();
 }
@@ -795,7 +821,8 @@ void MainWindow::onLoadFinished()
     m_busy->stop();
     QApplication::restoreOverrideCursor();
     m_progress->hide();
-    const LoadResult result = m_loadWatcher->result();
+    // Taken out of the future, which would keep the session (and its open files) alive after it is closed.
+    const LoadResult result = m_loadWatcher->future().takeResult();
     if (!result.session) {
         m_statusLabel->setText(tr("Open failed"));
         QMessageBox::warning(this, appName(), tr("Could not open the file:\n%1").arg(result.error));
@@ -804,12 +831,47 @@ void MainWindow::onLoadFinished()
     }
     setSession(result.session);
     QStringList lines = result.warnings;
-    for (const auto& w : result.session->report.warnings)
-        lines << toQString(w.message);
+    lines.removeIf([this](const QString& line) { return m_shownWarnings.contains(line); });
+    m_shownWarnings << lines;
     if (!lines.isEmpty()) {
         QMessageBox::warning(this, appName(),
                              tr("Some archives could not be opened:\n\n%1").arg(lines.mid(0, 15).join('\n')));
     }
+}
+
+QStringList MainWindow::unreadableArchives() const
+{
+    QStringList lines;
+    const auto add = [&](const Vfs& vfs) {
+        for (const std::string& why : vfs.unreadableArchives())
+            lines << toQString(why);
+    };
+    if (m_session) {
+        add(m_session->vfs);
+        for (const auto& extra : m_session->extras)
+            add(*extra->vfs);
+    }
+    return lines;
+}
+
+void MainWindow::updateUnreadable()
+{
+    const auto count = static_cast<int>(unreadableArchives().size());
+    m_unreadable->setText(tr("%n archive(s) can't be opened", nullptr, count));
+    m_unreadable->setVisible(count > 0);
+}
+
+void MainWindow::showUnreadable()
+{
+    constexpr qsizetype kMost = 25;
+    const QStringList lines = unreadableArchives();
+    QString text = lines.mid(0, kMost).join(QStringLiteral("\n\n"));
+    if (lines.size() > kMost)
+        text += tr("\n\n… and %n more", nullptr, static_cast<int>(lines.size() - kMost));
+    QMessageBox::information(this, appName(),
+                             tr("These files are called like archives, but can't be opened as one. They are shown as "
+                                "plain files; nothing else is affected.\n\n%1")
+                                 .arg(text));
 }
 
 void MainWindow::setSession(std::shared_ptr<Session> session)
@@ -822,6 +884,8 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         w->rebind(nullptr, nullptr);
     m_model->setRoots({}, nullptr);
     m_session = std::move(session);
+    forgetRefresh();
+    watchFolders();
     if (m_hashWindow)
         m_hashWindow->setSession(m_session);
     if (m_hashesAction)
@@ -849,11 +913,7 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         m_tree->expand(m_treeFilter->index(0, 0)); // the game's top level
         m_tree->setCurrentIndex(m_treeFilter->index(0, 0));
         setWindowTitle(QStringLiteral("%1 — %2").arg(m_session->title(), appName()));
-        const VfsNode& root = m_session->vfs.root();
-        m_statusLabel->setText(tr("%1  ·  %n archive(s)", nullptr, static_cast<int>(m_session->report.archives))
-                                   .arg(m_session->title())
-                               + tr("  ·  %n file(s)", nullptr, static_cast<int>(root.fileCount()))
-                               + QStringLiteral("  ·  %1").arg(sizeText(root.size())));
+        showSummary();
         rememberSession();
         if (!m_pendingSelect.isEmpty()) {
             selectPath(m_pendingSelect, /*openFile=*/false);
@@ -864,9 +924,21 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         setWindowTitle(appName());
         m_statusLabel->setText(tr("Ready"));
     }
+    updateUnreadable();
     updateBackupBanner();
     updateActions();
     emit sessionChanged();
+}
+
+void MainWindow::showSummary(bool onlyIfShown)
+{
+    if (!m_session || (onlyIfShown && m_statusLabel->text() != m_summary))
+        return;
+    const Vfs& vfs = m_session->vfs;
+    m_summary = tr("%1  ·  %n archive(s)", nullptr, static_cast<int>(vfs.archiveCount())).arg(m_session->title())
+                + tr("  ·  %n file(s)", nullptr, static_cast<int>(vfs.root().fileCount()))
+                + QStringLiteral("  ·  %1").arg(sizeText(vfs.root().size()));
+    m_statusLabel->setText(m_summary);
 }
 
 QString MainWindow::locationOf(const VfsNode* node) const
@@ -905,6 +977,8 @@ void MainWindow::showForScreenshot(const QString& name)
         m_recentMenu->popup(mapToGlobal(QPoint(40, 40)));
     } else if (name == "settings") {
         showSettings();
+    } else if (name == "games") {
+        chooseGame();
     } else if (name == "hashes") {
         showHashes();
         m_hashWindow->search(QStringLiteral("Viper ACR"));
@@ -1138,11 +1212,25 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
     });
     connect(w, &PreviewWindow::importRequested, this, [this, w] { importNode(w->node(), w); });
     connect(w, &PreviewWindow::hashesRequested, this, &MainWindow::showHashes);
+    connect(w, &PreviewWindow::fileRequested, this, [this](const VfsNode* n) { openPreview(n); });
+    connect(w, &PreviewWindow::refreshRequested, this, [this, w] { refresh(w->node() ? w->node() : m_folderView->folder()); });
     connect(w, &PreviewWindow::replaceSoundRequested, this, [this, w](int index) { replaceSound(w, index); });
     connect(w, &PreviewWindow::replaceTextureRequested, this,
             [this, w](int index, const QString& file) { replaceTexture(w, index, file); });
     connect(w, &PreviewWindow::importTexturesRequested, this, [this, w](const QStringList& files) {
         importTextures(w->node(), w->textureBrowser() ? static_cast<QWidget*>(w->textureBrowser()) : w, files);
+    });
+    connect(w, &PreviewWindow::renameTextureRequested, this, [this, w](int index, const QString& name) {
+        changeTextures(w, tr("A texture gets the name %1").arg(name),
+                       [index, name = name.toStdString()](const Session& session, const VfsNode& file) {
+                           return planDictionaryRename(session, file, static_cast<std::size_t>(index), name);
+                       });
+    });
+    connect(w, &PreviewWindow::removeTexturesRequested, this, [this, w](const QList<int>& indices) {
+        changeTextures(w, {}, [indices = std::vector<int>(indices.begin(), indices.end())](const Session& session,
+                                                                                           const VfsNode& file) {
+            return planDictionaryRemove(session, file, indices);
+        });
     });
 
     updateBackupBanner();
@@ -1376,12 +1464,6 @@ bool MainWindow::reopenLastSession()
     return true;
 }
 
-void MainWindow::reloadSession(const QString& location)
-{
-    if (m_session)
-        openSource(m_session->game, m_session->source, m_session->extraSources(), location);
-}
-
 // ---- Edit Mode & backups ----------------------------------------------------------------------
 
 void MainWindow::setEditMode(bool on, bool confirm)
@@ -1435,12 +1517,8 @@ void MainWindow::backupNode(const VfsNode* node)
     m_folderView->banner()->setInProgress(true);
     for (PreviewWindow* w : previewWindows())
         w->setBackupInProgress(true);
-    m_statusLabel->setText(tr("Backing up %1…").arg(toQString(target.filename())));
-    m_progress->setRange(0, 0);
-    m_progress->show();
-    QApplication::setOverrideCursor(Qt::BusyCursor);
-    m_editWatcher->setFuture(startBackup(target, m_session->vfs.backupRoot()));
-    updateActions();
+    startEdit(tr("Backing up %1…").arg(toQString(target.filename())), {},
+              startBackup(target, m_session->vfs.backupRoot()));
 }
 
 // ---- Replacing assets -------------------------------------------------------------------------
@@ -1476,6 +1554,9 @@ void MainWindow::replaceFromFolder()
 
     BatchReplace batch = planBatchReplace(*target, toPath(folder));
     const QString shownFolder = QDir::toNativeSeparators(folder).toHtmlEscaped();
+    for (const auto& item : batch.items)
+        if (!settleOriginal(item.node, this)) // asked once per archive
+            return;
     if (batch.items.empty()) {
         QMessageBox::information(
             this, tr("Replace from Folder"),
@@ -1535,13 +1616,8 @@ void MainWindow::replaceFromFolder()
     else if (box.clickedButton() != replace)
         return;
 
-    m_pendingSelect = locationOf(target);
-    m_statusLabel->setText(tr("Replacing %n file(s)…", nullptr, static_cast<int>(batch.items.size())));
-    m_progress->setRange(0, 0);
-    m_progress->show();
-    QApplication::setOverrideCursor(Qt::BusyCursor);
-    m_editWatcher->setFuture(startBatchReplace(m_session, std::move(batch)));
-    updateActions();
+    const QString message = tr("Replacing %n file(s)…", nullptr, static_cast<int>(batch.items.size()));
+    startEdit(message, locationOf(target), startBatchReplace(m_session, std::move(batch)));
 }
 
 void MainWindow::replaceWithDialog(const VfsNode* node, QWidget* dialogParent)
@@ -1577,6 +1653,8 @@ bool MainWindow::confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialo
 {
     const VfsNode* node = plan.node;
     QWidget* parent = dialogParent ? dialogParent : this;
+    if (!settleOriginal(node, parent))
+        return false;
     const QString title = edited ? tr("Save") : tr("Replace");
     const QLocale locale;
     const QString where = node->archive() ? tr("inside <b>%1</b>").arg(toQString(node->archive()->path().filename()))
@@ -1627,14 +1705,8 @@ bool MainWindow::confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialo
         return false;
 
     // After the reload: select it again (open preview windows follow on their own).
-    m_pendingSelect = locationOf(node);
-    m_statusLabel->setText(edited ? tr("Saving %1…").arg(toQString(node->name()))
-                                  : tr("Replacing %1…").arg(toQString(node->name())));
-    m_progress->setRange(0, 0);
-    m_progress->show();
-    QApplication::setOverrideCursor(Qt::BusyCursor);
-    m_editWatcher->setFuture(startReplace(m_session, std::move(plan)));
-    updateActions();
+    startEdit((edited ? tr("Saving %1…") : tr("Replacing %1…")).arg(toQString(node->name())), locationOf(node),
+              startReplace(m_session, std::move(plan)));
     return true;
 }
 
@@ -1657,13 +1729,7 @@ void MainWindow::restoreOriginal()
                                       .arg(toQString(node->name()), backup, toQString(target.filename())))
             != QMessageBox::Yes)
             return;
-        m_pendingSelect = locationOf(node);
-        m_statusLabel->setText(tr("Restoring %1…").arg(toQString(node->name())));
-        m_progress->setRange(0, 0);
-        m_progress->show();
-        QApplication::setOverrideCursor(Qt::BusyCursor);
-        m_editWatcher->setFuture(startRestoreFile(m_session, node));
-        updateActions();
+        startEdit(tr("Restoring %1…").arg(toQString(node->name())), locationOf(node), startRestoreFile(m_session, node));
         return;
     }
 
@@ -1681,14 +1747,7 @@ void MainWindow::restoreOriginal()
     const std::filesystem::path backupRoot = m_session->vfs.backupRoot();
     const QString reselect = locationOf(node);
     setSession(nullptr);
-    m_pendingSelect = reselect;
-
-    m_statusLabel->setText(tr("Restoring %1…").arg(name));
-    m_progress->setRange(0, 0);
-    m_progress->show();
-    QApplication::setOverrideCursor(Qt::BusyCursor);
-    m_editWatcher->setFuture(startRestore(target, backupRoot));
-    updateActions();
+    startEdit(tr("Restoring %1…").arg(name), reselect, startRestore(target, backupRoot));
 }
 
 void MainWindow::onEditFinished()
@@ -1696,16 +1755,26 @@ void MainWindow::onEditFinished()
     QApplication::restoreOverrideCursor();
     m_progress->hide();
     const EditResult result = m_editWatcher->result();
+    QTimer::singleShot(0, this, &MainWindow::startRefresh); // changes on the disk had to wait for the edit
 
-    if (result.kind == EditResult::Kind::Backup) { // nothing changed in the archive: no reload
+    // Nothing changed in the archive: no reload.
+    if (result.kind == EditResult::Kind::Backup || result.kind == EditResult::Kind::SaveCopy) {
         m_folderView->banner()->setInProgress(false);
         for (PreviewWindow* w : previewWindows())
             w->setBackupInProgress(false);
+        m_statusLabel->setText(result.error.isEmpty() ? result.summary : tr("Failed"));
         if (!result.error.isEmpty())
-            QMessageBox::warning(this, tr("Back Up"), result.error);
-        else
-            statusBar()->showMessage(result.summary, 15000);
+            QMessageBox::warning(this, result.kind == EditResult::Kind::Backup ? tr("Back Up") : tr("Save Archive As"),
+                                 result.error);
         updateBackupBanner();
+        updateActions();
+        return;
+    }
+    // A copy of the game's own archive, for a session that doesn't show the game's folder.
+    if (const auto copy = std::exchange(m_openAfterEdit, {}); !copy.empty() && result.error.isEmpty()) {
+        m_pendingSelect.clear();
+        m_statusLabel->setText(result.summary);
+        openArchive(copy);
         updateActions();
         return;
     }
@@ -1714,10 +1783,11 @@ void MainWindow::onEditFinished()
         QMessageBox::warning(m_savingEditor ? static_cast<QWidget*>(m_savingEditor) : this, appName(), result.error);
         m_statusLabel->setText(tr("Edit failed"));
     }
-    if (TextEditorWindow* editor = std::exchange(m_savingEditor, nullptr))
+    TextEditorWindow* editor = std::exchange(m_savingEditor, nullptr);
+    if (editor)
         editor->saveFinished(result.error.isEmpty());
-    if (result.unchanged) { // nothing was written: no reload
-        statusBar()->showMessage(result.summary, 15000);
+    if (result.unchanged) { // nothing was written
+        m_statusLabel->setText(result.summary);
         m_pendingSelect.clear();
         updateActions();
         return;
@@ -1725,13 +1795,13 @@ void MainWindow::onEditFinished()
     if (m_reopen) { // a restore closed the session: open it again
         const auto [game, source, extras] = *std::exchange(m_reopen, std::nullopt);
         openSource(game, source, extras, std::exchange(m_pendingSelect, QString()));
-    } else if (result.error.isEmpty()) {
-        reloadSession(m_pendingSelect); // show the new contents
+    } else { // show what is there now, also when only half of it worked
+        refreshAfterEdit(result.files, std::exchange(m_pendingSelect, QString()), editor);
     }
     if (result.error.isEmpty()) {
         statusBar()->showMessage(result.summary, 15000);
         if (!result.warnings.isEmpty())
-            QMessageBox::information(this, tr("Replaced — please note"), result.warnings.join(QStringLiteral("\n\n")));
+            QMessageBox::information(this, tr("Done — please note"), result.warnings.join(QStringLiteral("\n\n")));
     }
     updateActions();
 }
@@ -1781,34 +1851,45 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     if (!view)
         return QMainWindow::eventFilter(watched, event);
 
-    // Over the list or tree, a single dropped file either replaces the item under the
-    // cursor (matching type), is refused with a reason (other type), or —
-    // over empty space / folders — opens like a drop anywhere else.
-    const auto isFileDrag = [](const QMimeData* mime) {
-        return mime && mime->hasUrls() && mime->urls().size() == 1 && mime->urls().front().isLocalFile();
+    // Over the list or tree, a dropped file replaces the item under the cursor (matching type). In Edit
+    // Mode other files go into the archive around it (see dropFolder). Else a single file is refused with
+    // a reason (another type), or — over empty space / folders — opens like a drop anywhere else.
+    const auto filesIn = [](const QMimeData* mime) {
+        QStringList files;
+        if (mime && mime->hasUrls())
+            for (const QUrl& url : mime->urls())
+                if (url.isLocalFile())
+                    files << url.toLocalFile();
+        return files;
     };
 
     switch (event->type()) {
     case QEvent::DragEnter:
     case QEvent::DragMove: {
         auto* drag = static_cast<QDragMoveEvent*>(event);
-        if (!isFileDrag(drag->mimeData()))
-            return false;
+        const QStringList files = filesIn(drag->mimeData());
         QString reason;
         const QPoint pos = drag->position().toPoint();
-        if (const VfsNode* node = dropTarget(view, pos, drag->mimeData(), &reason)) {
-            drag->acceptProposedAction();
-            // Highlight the row that would be replaced (selection only, no navigation).
+        const VfsNode* node = dropTarget(view, pos, drag->mimeData(), &reason);
+        const VfsNode* folder = node || files.isEmpty() ? nullptr : dropFolder(view, pos);
+        if (!folder && files.size() != 1)
+            return false;
+        if (node || (folder && folder == nodeAt(view, pos))) // highlight the row (selection only, no navigation)
             view->selectionModel()->select(view->indexAt(pos),
                                            QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        if (node) {
+            drag->acceptProposedAction();
             statusBar()->showMessage(tr("Drop to replace %1").arg(toQString(node->name())));
+        } else if (folder) {
+            drag->acceptProposedAction();
+            statusBar()->showMessage(tr("Drop to add to %1").arg(toQString(folder->name())));
         } else if (!reason.isEmpty()) {
             drag->setDropAction(Qt::IgnoreAction); // "not allowed" cursor
             drag->accept();
             statusBar()->showMessage(reason);
         } else {
             drag->acceptProposedAction();
-            statusBar()->showMessage(tr("Drop to open %1").arg(drag->mimeData()->urls().front().fileName()));
+            statusBar()->showMessage(tr("Drop to open %1").arg(QFileInfo(files.front()).fileName()));
         }
         return true;
     }
@@ -1817,16 +1898,21 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         return false;
     case QEvent::Drop: {
         auto* drop = static_cast<QDropEvent*>(event);
-        if (!isFileDrag(drop->mimeData()))
+        const QStringList files = filesIn(drop->mimeData());
+        QString reason;
+        const QPoint pos = drop->position().toPoint();
+        const VfsNode* node = dropTarget(view, pos, drop->mimeData(), &reason);
+        const VfsNode* folder = node || files.isEmpty() ? nullptr : dropFolder(view, pos);
+        if (!folder && files.size() != 1)
             return false;
         statusBar()->clearMessage();
-        QString reason;
-        const QString file = drop->mimeData()->urls().front().toLocalFile();
-        const VfsNode* node = dropTarget(view, drop->position().toPoint(), drop->mimeData(), &reason);
+        const QString file = files.front();
         drop->acceptProposedAction();
         // Act after the drop completes so Explorer isn't blocked by our dialogs.
         if (node)
             QTimer::singleShot(0, this, [this, node, file] { replaceNode(node, file); });
+        else if (folder)
+            QTimer::singleShot(0, this, [this, folder, files] { addToFolder(folder, files); });
         else if (reason.isEmpty())
             QTimer::singleShot(0, this, [this, file] { openPath(file); });
         else
@@ -1856,6 +1942,8 @@ std::vector<const VfsNode*> MainWindow::selectedNodes() const
 
 void MainWindow::updateActions()
 {
+    if (m_changingTree)
+        return;
     const bool loading = m_loadWatcher->isRunning();
     const bool extracting = m_extractWatcher->isRunning();
     const bool editing = m_editWatcher->isRunning();
@@ -1882,8 +1970,10 @@ void MainWindow::updateActions()
     m_revealAction->setEnabled(single && !single->diskPath().empty());
     m_openAction->setEnabled(single != nullptr);
     m_propertiesAction->setEnabled(single != nullptr);
+    updateArchiveActions(busy, nodes);
     const VfsNode* folder = m_folderView->folder();
     m_backAction->setEnabled(folder && !m_model->isRoot(folder));
+    m_refreshAction->setEnabled(folder != nullptr);
 }
 
 void MainWindow::showTreeContextMenu(const QPoint& pos)
@@ -1899,9 +1989,11 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
         menu.addAction(m_replaceFolderAction);
     if (m_restoreAction->isEnabled())
         menu.addAction(m_restoreAction);
+    addArchiveActions(&menu, /*onlyEnabled=*/true);
     menu.addSeparator();
     menu.addAction(m_copyPathAction);
     menu.addAction(m_revealAction);
+    menu.addAction(m_refreshAction);
     menu.addSeparator();
     menu.addAction(m_propertiesAction);
     // Archives and folders opened alongside the game can be closed again.
@@ -1943,9 +2035,12 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
         menu.addAction(m_importAction);
     if (m_restoreAction->isEnabled())
         menu.addAction(m_restoreAction);
+    addArchiveActions(&menu, /*onlyEnabled=*/true);
     menu.addSeparator();
     menu.addAction(m_copyPathAction);
     menu.addAction(m_revealAction);
+    if (nodes.empty())
+        menu.addAction(m_refreshAction);
     menu.addSeparator();
     menu.addAction(m_propertiesAction);
     menu.exec(globalPos);
@@ -2235,7 +2330,7 @@ void MainWindow::importTextures(const VfsNode* node, QWidget* dialogParent, cons
         for (const QString& file : files)
             pictures.push_back(toPath(file));
         source = files.size() == 1 ? QFileInfo(files.front()).fileName()
-                                   : tr("%n dropped picture(s)", nullptr, static_cast<int>(files.size()));
+                                   : tr("%n picture(s)", nullptr, static_cast<int>(files.size()));
     }
     auto session = m_session;
     auto result = runBusy<Result<DictionaryImport>>(parent, tr("Converting pictures for %1…").arg(toQString(node->name())),
@@ -2243,6 +2338,21 @@ void MainWindow::importTextures(const VfsNode* node, QWidget* dialogParent, cons
                                                         return planDictionaryImport(*session, *node, pictures);
                                                     });
     confirmDictionaryImport(node, std::move(result), source, parent);
+}
+
+void MainWindow::changeTextures(PreviewWindow* window, const QString& note,
+                                std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change)
+{
+    const VfsNode* node = window ? window->node() : nullptr;
+    if (!m_session || !node || m_editWatcher->isRunning() || m_loadWatcher->isRunning() || !ensureEditMode())
+        return;
+    QWidget* parent = window->textureBrowser() ? static_cast<QWidget*>(window->textureBrowser()) : window;
+    auto result = runBusy<Result<DictionaryImport>>(
+        parent, tr("Changing %1…").arg(toQString(node->name())),
+        [session = m_session, node, change = std::move(change)] { return change(*session, *node); });
+    if (result && !note.isEmpty())
+        result->notes.prepend(note);
+    confirmDictionaryImport(node, std::move(result), {}, parent);
 }
 
 void MainWindow::confirmDictionaryImport(const VfsNode* node, Result<DictionaryImport> result, const QString& source,
@@ -2257,8 +2367,14 @@ void MainWindow::confirmDictionaryImport(const VfsNode* node, Result<DictionaryI
         QMessageBox::warning(parent, tr("Textures"), toQString(plan.error().message));
         return;
     }
-    plan->notes << tr("%n texture(s) replaced", nullptr, result->replaced)
-                << tr("%n texture(s) stay as they were", nullptr, result->kept);
+    if (result->replaced > 0)
+        plan->notes << tr("%n texture(s) replaced", nullptr, result->replaced);
+    if (result->added > 0)
+        plan->notes << tr("%n texture(s) added", nullptr, result->added);
+    if (result->removed > 0)
+        plan->notes << tr("%n texture(s) removed", nullptr, result->removed);
+    if (result->replaced + result->added + result->removed > 0)
+        plan->notes << tr("%n texture(s) stay as they were", nullptr, result->kept);
     plan->notes << result->notes.mid(0, 8);
     QStringList problems;
     if (!result->unmatched.isEmpty())
@@ -2269,7 +2385,7 @@ void MainWindow::confirmDictionaryImport(const VfsNode* node, Result<DictionaryI
         problems << tr("%n picture(s) couldn't be used: %1", nullptr, static_cast<int>(result->failed.size()))
                         .arg(result->failed.mid(0, 3).join(QStringLiteral("; ")));
     plan->warning = problems.join(QStringLiteral(" "));
-    confirmAndReplace(std::move(*plan), /*edited=*/false, parent);
+    confirmAndReplace(std::move(*plan), /*edited=*/source.isEmpty() || result->added > 0, parent);
 }
 
 void MainWindow::replaceSound(PreviewWindow* window, int index)

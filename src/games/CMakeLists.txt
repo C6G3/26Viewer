@@ -1,8 +1,11 @@
 # Builds each selected game module, then `viewer_games`, which bundles them
 # behind a single registerBuiltinGames() entry point (see cmake/Games.cmake).
 
+# Code that several games of one engine use (built only when one of them asks for it).
+add_subdirectory(shared/rage EXCLUDE_FROM_ALL)
+
 foreach(game IN LISTS VIEWER_GAMES)
-    add_subdirectory(${game})
+    add_subdirectory("${VIEWER_GAME_DIR_${game}}" "${CMAKE_CURRENT_BINARY_DIR}/${game}")
 endforeach()
 
 add_library(viewer_games STATIC

@@ -62,6 +62,8 @@ class SkeletonDecoder {
 public:
     virtual ~SkeletonDecoder() = default;
     [[nodiscard]] virtual std::string_view name() const noexcept = 0;
+    /// The extension of the files it reads. Those with another one needn't be opened when a whole game is searched.
+    [[nodiscard]] virtual std::string_view extension() const noexcept = 0;
     [[nodiscard]] virtual bool canDecode(std::string_view extension, ByteSpan data) const = 0;
     [[nodiscard]] virtual Result<Skeleton> decode(ByteSpan data) const = 0;
 };
@@ -71,6 +73,8 @@ class AnimationDecoder {
 public:
     virtual ~AnimationDecoder() = default;
     [[nodiscard]] virtual std::string_view name() const noexcept = 0;
+    /// As for skeletons.
+    [[nodiscard]] virtual std::string_view extension() const noexcept = 0;
     [[nodiscard]] virtual bool canDecode(std::string_view extension, ByteSpan data) const = 0;
     [[nodiscard]] virtual Result<Animation> decode(ByteSpan data) const = 0;
 };

@@ -2,6 +2,7 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QFontDatabase>
 #include <QMenu>
 #include <QSettings>
 #include <QStyle>
@@ -15,6 +16,21 @@ namespace {
 constexpr auto kSettingsKey = "appearance/theme";
 
 } // namespace
+
+QFont monospaceFont()
+{
+    static const QFont font = [] {
+        QFont found = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        for (const char* family : {"Cascadia Mono", "Consolas"})
+            if (QFontDatabase::hasFamily(QLatin1String(family))) {
+                found.setFamily(QLatin1String(family));
+                break;
+            }
+        found.setStyleHint(QFont::Monospace);
+        return found;
+    }();
+    return font;
+}
 
 ThemeManager::ThemeManager(QObject* parent) : QObject(parent)
 {

@@ -4,6 +4,7 @@
 #   dist/<preset>/26Viewer.exe, 26viewer-cli.exe
 #                 Qt6*.dll + every MinGW/MSYS2 DLL they need
 #                 platforms/ styles/ imageformats/ iconengines/ multimedia/ (FFmpeg) ...
+#                 licenses/, what all these are under (Licences.cmake)
 #
 # Inputs (set by install(CODE) in src/app/CMakeLists.txt):
 #   VIEWER_WINDEPLOYQT   path to windeployqt6.exe
@@ -61,3 +62,6 @@ foreach(_dll IN LISTS _unresolved)
         message(WARNING "Deploy: unresolved dependency ${_dll}")
     endif()
 endforeach()
+
+# 3. The licences of all of them.
+include("${CMAKE_CURRENT_LIST_DIR}/Licences.cmake")

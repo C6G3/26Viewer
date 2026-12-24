@@ -30,9 +30,9 @@
     },
     {
       "name": "release",
-      "displayName": "Release (MinGW UCRT64)",
+      "displayName": "Release (MinGW UCRT64), with the games that are ready",
       "inherits": "mingw-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "VIEWER_GAMES": "blur;gta5" }
     }
   ],
   "buildPresets": [

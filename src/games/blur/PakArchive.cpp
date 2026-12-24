@@ -5,29 +5,30 @@
 //   0x00  char[4]  magic "2KAP"
 //   0x04  u32      version (1 or 2)
 //   0x08  u32      alignment (0x800) — data offsets are stored in these units
-//   0x10  u16      flags (v2)         0x24 in v1
+//   0x10  u16      flags (v2)         0x24 in v1. The low byte says how all files are stored: 1, 2 or 4
 //   0x38  u32      name table size; when 0 the size lives at `alignment`
 //   ....  name table, XOR-obfuscated with a 14-byte key, NUL-separated strings
 //   align file table: u32 count, u32 tableBytes, then `count` fixed-size
 //         entries (stride = tableBytes / count: 32, 40 or 64 bytes), sorted
 //         by name hash
 //
-// Entry: u32 nameHash, u32 nameOffset, u32 parentNameOffset, u32 size,
-//        u64 FILETIME, i64 offset (alignment units, -1 = directory),
+// Entry: u32 nameHash, u32 nameOffset, u32 parent (offset of the folder's own
+//        entry in this table, -1 for the top one), u32 size, u64 microseconds
+//        since 1970, i64 offset (alignment units, -1 = directory),
 //        [v2] u32 contentHash, u32 storedSize, [stride 64] u32 flags + 20-byte
 //        SHA-1 of the stored bytes
 //
 // Both hashes were recovered from Blur.exe (name lookup at 0xCB6720, archive
 // self-check at 0xCB7340) and verified against every shipped entry.
 //
-// Data storage, one of:
-//   * stored            storedSize == size
-//   * zlib              RFC 1950 stream (gamedata*.pak)
-//   * chunked deflate   u32 chunkSize, u32 zsize, raw deflate; then repeated
-//                       u32 zsize + raw deflate until `size` bytes are produced
-//                       (a chunk whose zsize equals its output size may still
-//                       be compressed — try inflating before treating it as stored)
-//   * v1                u32 zsize prefix followed by a zlib stream
+// Data storage, the same for the whole archive:
+//   1 stored            as it is (root_streaming.pak)
+//   2 zlib              RFC 1950 stream (gamedata*.pak); in v1 after a u32 with its size
+//   4 chunked deflate   u32 chunkSize (0x10000), then for every chunk u32 zsize and
+//                       zsize bytes of raw deflate. The game reads them into a buffer of
+//                       0x10000 bytes, so none may be larger; a chunk that doesn't get
+//                       smaller has zsize 0xFFFFFFFF and stands there as it is, the last
+//                       one filled up to the full chunk size
 //
 // See docs/formats/blur.md for the full write-up.
 
@@ -39,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <format>
 #include <fstream>
 
@@ -49,6 +51,26 @@ namespace {
 constexpr std::uint32_t kMagic = 0x50414B32;       // "2KAP" little endian
 constexpr std::uint32_t kMagicXbox = 0x3250414B;   // "PAK2" (Xbox 360, big endian + XMemCompress)
 constexpr std::array<std::uint8_t, 14> kNameKey{'V', 'X', 'o', '4', '0', 'j', '3', '@', '$', '%', '\\', '%', '`', 'x'};
+constexpr std::uint32_t kChunk = 0x10000;
+constexpr std::uint32_t kPlainChunk = 0xFFFFFFFF; ///< In place of a chunk's packed size.
+
+/// Blur counts microseconds since 1970. Before 26Viewer knew that, it wrote Windows file times, which are
+/// larger than any date of that kind.
+std::optional<std::chrono::system_clock::time_point> fromPakTime(std::uint64_t time) noexcept
+{
+    constexpr std::uint64_t kYear2200 = 7'258'118'400'000'000;
+    if (time == 0 || time > kYear2200)
+        return fromFileTime(time);
+    return std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::microseconds(time)));
+}
+
+std::uint64_t pakTimeNow() noexcept
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+}
 
 std::string hex(std::uint64_t v, int width = 8)
 {
@@ -109,6 +131,11 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
     if (!std::has_single_bit(pak->m_alignment) || pak->m_alignment < 16 || pak->m_alignment > (1u << 20))
         return fail(ErrorCode::InvalidFormat, "{}: invalid alignment {}", name, pak->m_alignment);
     pak->m_flags = loadScalar<std::uint16_t>(h, pak->m_version >= 2 ? 0x10 : 0x24);
+    pak->m_storage = static_cast<Storage>(pak->m_flags & 0xFF);
+    const bool known = pak->m_storage == Storage::Zlib
+                       || (pak->m_version >= 2 && (pak->m_storage == Storage::Stored || pak->m_storage == Storage::ChunkedDeflate));
+    if (!known)
+        return fail(ErrorCode::Unsupported, "{}: its files are stored in an unknown way (flags {})", name, hex(pak->m_flags, 4));
 
     // --- Name table -------------------------------------------------------------
     std::uint64_t namesOffset = 0x3C;
@@ -159,7 +186,7 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         const ByteSpan e = ByteSpan(*table).subspan(static_cast<std::size_t>(i) * stride, stride);
         const auto nameOffset = loadScalar<std::uint32_t>(e, 4);
         const auto size = loadScalar<std::uint32_t>(e, 12);
-        const auto fileTime = loadScalar<std::uint64_t>(e, 16);
+        const auto time = loadScalar<std::uint64_t>(e, 16);
         const auto offset = loadScalar<std::int64_t>(e, 24);
 
         if (offset == -1) { // directory record — the VFS derives folders from paths
@@ -196,7 +223,8 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         entry.path = normalizeArchivePath(cstringAt(*names, nameOffset));
         entry.size = size;
         entry.packedSize = packed;
-        entry.modified = fromFileTime(fileTime);
+        entry.modified = fromPakTime(time);
+        entry.stamp = slot.dataOffset ^ std::uint64_t{slot.hash} << 32;
         if (entry.path.empty())
             entry.path = std::format("unnamed_{:05}", i);
 
@@ -206,88 +234,59 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
     return pak;
 }
 
-Result<PakArchive::Storage> PakArchive::detectStorage(const Slot& slot, std::uint64_t size) const
-{
-    if (m_version < 2)
-        return Storage::Zlib;
-    if (slot.storedSize == size)
-        return Storage::Stored;
-    auto head = m_file->read(slot.dataOffset, std::min<std::size_t>(slot.storedSize, 2));
-    if (!head)
-        return std::unexpected(head.error());
-    return compression::looksLikeZlib(*head) ? Storage::Zlib : Storage::ChunkedDeflate;
-}
-
 Result<ByteBuffer> PakArchive::read(std::size_t index) const
 {
     if (index >= m_entries.size())
         return fail(ErrorCode::NotFound, "entry {} out of range", index);
-    const ArchiveEntry& entry = m_entries[index];
     const Slot& slot = m_slots[index];
-    const auto size = static_cast<std::size_t>(entry.size);
+    const auto size = static_cast<std::size_t>(m_entries[index].size);
     if (size == 0)
         return ByteBuffer{};
-
-    if (m_version < 2) {
-        auto raw = m_file->read(slot.dataOffset + 4, slot.storedSize);
-        if (!raw)
-            return std::unexpected(raw.error());
-        if (slot.storedSize == size && !compression::looksLikeZlib(*raw))
-            return raw;
-        return compression::inflateZlib(*raw, size);
-    }
-
-    auto raw = m_file->read(slot.dataOffset, slot.storedSize);
+    auto raw = m_file->read(slot.dataOffset + (m_version < 2 ? 4 : 0), slot.storedSize);
     if (!raw)
         return std::unexpected(raw.error());
-    if (slot.storedSize == size)
-        return raw;
-    if (compression::looksLikeZlib(*raw))
-        return compression::inflateZlib(*raw, size);
-    return readChunked(*raw, size);
+    switch (m_storage) {
+    case Storage::Zlib: return compression::inflateZlib(*raw, size);
+    case Storage::ChunkedDeflate: return readChunked(*raw, size);
+    case Storage::Stored: break;
+    }
+    if (raw->size() != size)
+        return fail(ErrorCode::InvalidFormat, "{} bytes are stored, not {}", raw->size(), size);
+    return raw;
 }
 
 Result<std::shared_ptr<const ByteSource>> PakArchive::openEntry(std::size_t index) const
 {
     if (index >= m_entries.size())
         return fail(ErrorCode::NotFound, "entry {} out of range", index);
-    const Slot& slot = m_slots[index];
-    if (m_version >= 2 && slot.storedSize == m_entries[index].size)
-        return fileSliceSource(*m_file, slot.dataOffset, slot.storedSize);
+    if (m_storage == Storage::Stored)
+        return fileSliceSource(*m_file, m_slots[index].dataOffset, m_slots[index].storedSize);
     return Archive::openEntry(index);
 }
 
 Result<ByteBuffer> PakArchive::readChunked(ByteSpan raw, std::size_t size) const
 {
     BinaryReader r(raw);
-    auto chunkSize = r.read<std::uint32_t>();
-    auto zsize = r.read<std::uint32_t>();
-    if (!chunkSize || !zsize)
+    const auto chunkSize = r.read<std::uint32_t>();
+    if (!chunkSize)
         return fail(ErrorCode::InvalidFormat, "truncated chunk header");
     if (*chunkSize == 0 || *chunkSize > (16u << 20))
         return fail(ErrorCode::InvalidFormat, "implausible chunk size {}", *chunkSize);
 
     ByteBuffer out;
     out.reserve(size);
-    std::uint32_t z = *zsize;
-    for (;;) {
+    while (out.size() < size) {
         const std::size_t want = std::min<std::size_t>(*chunkSize, size - out.size());
-        auto block = r.readBytes(z);
+        const auto packed = r.read<std::uint32_t>();
+        if (!packed)
+            return std::unexpected(packed.error());
+        const auto block = r.readBytes(*packed == kPlainChunk ? *chunkSize : *packed);
         if (!block)
             return std::unexpected(block.error());
-        // A compressed chunk can coincidentally be exactly `want` bytes long,
-        // so always try to inflate first; only fall back to a stored copy.
-        if (auto ok = compression::inflateRawAppend(*block, want, out); !ok) {
-            if (z != want)
-                return std::unexpected(ok.error());
-            out.insert(out.end(), block->begin(), block->end());
-        }
-        if (out.size() >= size)
-            break;
-        auto next = r.read<std::uint32_t>();
-        if (!next)
-            return std::unexpected(next.error());
-        z = *next;
+        if (*packed == kPlainChunk)
+            out.insert(out.end(), block->begin(), block->begin() + static_cast<std::ptrdiff_t>(want));
+        else if (auto ok = compression::inflateRawAppend(*block, want, out); !ok)
+            return std::unexpected(ok.error());
     }
     return out;
 }
@@ -336,54 +335,45 @@ std::uint32_t PakArchive::contentHash(ByteSpan data) noexcept
     return sum;
 }
 
-Result<ByteBuffer> PakArchive::encodeLike(const Slot& slot, std::uint64_t originalSize, ByteSpan data,
-                                          std::string& storageName) const
+Result<ByteBuffer> PakArchive::encode(ByteSpan data) const
 {
-    if (m_version < 2) {
+    if (m_storage == Storage::Stored)
+        return ByteBuffer(data.begin(), data.end());
+    if (m_storage == Storage::Zlib) {
         auto z = compression::deflateZlib(data);
-        if (!z)
-            return std::unexpected(z.error());
+        if (!z || m_version >= 2)
+            return z;
         ByteBuffer out;
         appendU32(out, static_cast<std::uint32_t>(z->size()));
         out.insert(out.end(), z->begin(), z->end());
-        storageName = "zlib (size-prefixed, v1)";
         return out;
     }
-
-    auto storage = detectStorage(slot, originalSize);
-    if (!storage)
-        return std::unexpected(storage.error());
-    switch (*storage) {
-    case Storage::Stored:
-        storageName = "stored";
-        return ByteBuffer(data.begin(), data.end());
-    case Storage::Zlib:
-        storageName = "zlib";
-        return compression::deflateZlib(data);
-    case Storage::ChunkedDeflate: {
-        // Keep the original chunk size (always 64 KiB in shipped archives).
-        auto head = m_file->read(slot.dataOffset, 4);
-        if (!head)
-            return std::unexpected(head.error());
-        const auto chunk = std::max<std::uint32_t>(1, loadScalar<std::uint32_t>(*head, 0));
-        ByteBuffer out;
-        appendU32(out, chunk);
-        for (std::size_t pos = 0; pos < data.size(); pos += chunk) {
-            const ByteSpan piece = data.subspan(pos, std::min<std::size_t>(chunk, data.size() - pos));
-            const std::size_t sizeAt = out.size();
-            appendU32(out, 0); // zsize, patched below
-            // Always deflate (never store) so readers can't mistake the chunk type.
-            if (auto ok = compression::deflateRawAppend(piece, out); !ok)
-                return std::unexpected(ok.error());
-            const auto z = static_cast<std::uint32_t>(out.size() - sizeAt - 4);
-            for (int i = 0; i < 4; ++i)
-                out[sizeAt + static_cast<std::size_t>(i)] = static_cast<std::byte>(z >> (8 * i));
+    ByteBuffer out;
+    appendU32(out, kChunk);
+    for (std::size_t pos = 0; pos < data.size(); pos += kChunk) {
+        const ByteSpan piece = data.subspan(pos, std::min<std::size_t>(kChunk, data.size() - pos));
+        ByteBuffer packed;
+        if (auto ok = compression::deflateRawAppend(piece, packed); !ok)
+            return std::unexpected(ok.error());
+        const bool plain = packed.size() >= kChunk; // the game has no room for more
+        if (plain) {
+            packed.assign(piece.begin(), piece.end());
+            packed.resize(kChunk);
         }
-        storageName = "chunked raw deflate";
-        return out;
+        appendU32(out, plain ? kPlainChunk : static_cast<std::uint32_t>(packed.size()));
+        out.insert(out.end(), packed.begin(), packed.end());
     }
+    return out;
+}
+
+std::string PakArchive::storageName() const
+{
+    switch (m_storage) {
+    case Storage::Stored: return "plain data";
+    case Storage::Zlib: return "zlib";
+    case Storage::ChunkedDeflate: return "deflate in blocks of 64 KiB";
     }
-    return fail(ErrorCode::Unsupported, "unknown storage");
+    return "unknown";
 }
 
 Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) const
@@ -395,7 +385,8 @@ Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) cons
 
     const Slot& slot = m_slots[index];
     ReplaceReport report;
-    auto blob = encodeLike(slot, m_entries[index].size, data, report.storage);
+    report.storage = storageName();
+    auto blob = encode(data);
     if (!blob)
         return std::unexpected(blob.error());
 
@@ -425,7 +416,7 @@ Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) cons
     //    The name (and so the name hash and sort order) is unchanged.
     const std::uint64_t e = slot.entryOffset;
     bool ok = writeAt(f, e + 12, static_cast<std::uint32_t>(data.size()))
-              && writeAt(f, e + 16, toFileTime(std::chrono::system_clock::now()))
+              && writeAt(f, e + 16, pakTimeNow())
               && writeAt(f, e + 24, static_cast<std::int64_t>(dataPos / align));
     if (m_version >= 2) {
         ok = ok && writeAt(f, e + 32, contentHash(data))
@@ -447,8 +438,8 @@ Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) cons
     std::error_code ec;
     if (std::filesystem::exists(sig, ec))
         report.warnings.push_back(std::format(
-            "{} is signed ({}). The game may refuse modified signed archives unless signature checks are "
-            "disabled (e.g. by a mod loader).",
+            "{} is signed ({}). Blur 1.2 checks that signature and does not open a changed copy, so put the "
+            "original back before playing.",
             u8name(path), u8name(sig)));
     return report;
 }
@@ -460,15 +451,7 @@ PropertyList PakArchive::describeEntry(std::size_t index) const
     const Slot& slot = m_slots[index];
     PropertyList props;
 
-    std::string storage = "unknown";
-    if (auto s = detectStorage(slot, m_entries[index].size)) {
-        switch (*s) {
-        case Storage::Stored: storage = "Stored (uncompressed)"; break;
-        case Storage::Zlib: storage = m_version < 2 ? "zlib (size-prefixed, v1)" : "zlib"; break;
-        case Storage::ChunkedDeflate: storage = "Chunked raw deflate (64 KiB blocks)"; break;
-        }
-    }
-    props.push_back({"Storage", storage});
+    props.push_back({"Storage", storageName()});
     props.push_back({"Data offset", hex(slot.dataOffset, 10)});
     props.push_back({"Stored size", std::format("{} bytes", m_entries[index].packedSize)});
     if (m_version >= 2)

@@ -31,11 +31,11 @@ All integers little-endian.
 | 0x04 | u32 | version: 1 (`shaders-speed.pak`) or 2 |
 | 0x08 | u32 | alignment, 0x800 — data offsets are stored in these units |
 | 0x0C | u32 | header size? (0x20 in v2, 0x28 in v1) 🟡 |
-| 0x10 | u16 | v2 flags: `0x0004` boot/root/lut, `0x0102` gamedata, `0x0001` streaming 🟡 |
+| 0x10 | u16 | v2 flags ✅. The low byte says how **all** files of the archive are stored: 1 plain (streaming), 2 zlib (gamedata), 4 in chunks (boot, root, lut). `0x0100`: entries of 64 bytes, for a signed archive |
 | 0x12 | u16 | path separator `\` |
-| 0x1C | u64 | FILETIME of the build |
-| 0x24 | u32 | v2: file table offset − alignment · v1: flags (u16) + separator |
-| 0x28 | u32 | v2: aligned size of the file table 🟡 |
+| 0x1C | u64 | when it was made, in microseconds since 1970 ✅ |
+| 0x24 | u32 | v2: size of the name table with its size field, rounded up to the alignment (the file table starts there) ✅ · v1: flags (u16) + separator |
+| 0x28 | u32 | v2: size of the file table with its two counts, rounded up to the alignment ✅ |
 | 0x38 | u32 | name table size; **if 0**, read it as u32 at `alignment` instead |
 
 ### Name table
@@ -61,17 +61,17 @@ binary-searches them):
 |---|---|---|
 | 0 | u32 | **name hash** (see below) ✅ |
 | 4 | u32 | name offset into the name table |
-| 8 | u32 | parent directory's name offset (`0xFFFFFFFF` for root) |
+| 8 | u32 | where the entry of the folder around it starts, counted from the first entry; `0xFFFFFFFF` for the top folder ✅ |
 | 12 | u32 | uncompressed size |
-| 16 | u64 | FILETIME |
+| 16 | u64 | microseconds since 1970 ✅ (0 for folders) |
 | 24 | i64 | data offset in alignment units; **−1 = directory record** |
 | 32 | u32 | v2: **content hash** (see below) ✅ |
 | 36 | u32 | v2: stored size |
 | 40 | u32 | stride 64 only: flags/zero 🟡 |
 | 44 | u8[20] | stride 64 only: **SHA-1 of the stored (compressed) bytes** ✅ |
 
-(Earlier versions of this document started each entry 4 bytes too late, which
-made the name hash look like the *last* field of the previous entry.)
+Every folder has an entry, also the top one, which is called `\`. The game goes through them
+when it lists a folder (`0x00CB37A0`); a file is found by its hash alone.
 
 ### Hashes ✅
 
@@ -96,14 +96,19 @@ Python: `name_hash()` / `content_hash()` in `tools/research/blur_pak.py`
 (`verify` checks both). C++: `PakArchive::nameHash()` / `contentHash()`.
 
 `gamedata.pak` / `gamedata_boot.pak` (the stride-64 archives) ship with
-128-byte `.sig` files, most likely RSA-1024 signatures over the table.
+128-byte `.sig` files ✅: RSA-1024 signatures (PSS padding, SHA-1, 8 bytes of salt)
+over the entries of the file table (`count × 64` bytes, without the two counts in
+front of them). Every entry holds the SHA-1 of its file, so the signature covers
+the content too: one changed number breaks it. Checked with the public key that
+stands in `Blur.exe`: both signatures fit the untouched archives. No other archive
+has one.
 
-### Writing (replace) ✅ (format) / 🟡 (game acceptance)
+### Writing (replace) ✅ (format, `root.pak` in the game) / 🟡 (signed archives in the game)
 
 `PakArchive::replace` keeps every other byte intact:
 
-1. Encode the new data the way the original entry was stored (stored / zlib /
-   64 KiB chunked raw deflate — every chunk deflated / v1 size-prefixed zlib).
+1. Encode the new data the way the archive stores its files (plain / zlib /
+   64 KiB chunked raw deflate / v1 size-prefixed zlib).
 2. Append it at the next `alignment` boundary at the end of the file (the old
    data stays, unused).
 3. Patch only that entry: size, FILETIME, offset, stored size, content hash,
@@ -112,27 +117,39 @@ Python: `name_hash()` / `content_hash()` in `tools/research/blur_pak.py`
 
 The record is patched last, so an interrupted write leaves the archive
 pointing at the old data. Both hashes are written exactly as the game
-computes them; whether the game accepts modified **signed** archives
-(`gamedata*.pak`) has **not been tested in-game yet**.
+computes them.
 
-### Data encodings
+Whether the game accepts a changed archive:
 
-Chosen per entry; detection order used by the reader:
+- `root.pak` (models, menu pictures; no signature): **yes**. Tried with a car model
+  edited in Blender, a whole new car in the place of another, its menu picture and a
+  maker's badge, written with `replace`.
+- `gamedata*.pak` (handling, names, paint colours, hinges, texts; signed): **no, as far as
+  the program can be read**. `Blur.exe` 1.2 checks the signature and refuses a changed
+  archive; [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) reports the same.
+  Not tried by us. `replace` keeps the archive itself right, but nobody can sign it again.
+  Other builds may differ.
 
-1. **v1**: `u32 zsize` followed by a zlib stream.
-2. **Stored**: `storedSize == size` (e.g. every file in `root_streaming.pak`).
-3. **zlib** (RFC 1950): first two bytes form a valid zlib header (`gamedata*.pak`).
-4. **Chunked raw deflate** (`boot`, `root`, `lut_rampak`):
+A new archive with files of any kind can be written as well: `tools/make_pak.py` of the plugin project
+[BlurAddOns](https://github.com/C6G3/BlurAddOns) packs add-ons that way, and the game reads them.
+
+### Data encodings ✅
+
+The low byte of the flags decides for the whole archive (the game makes one of three readers, `0x00CB7F36`):
+
+- **1, plain**: as it is (`root_streaming.pak`).
+- **2, zlib** (RFC 1950; `gamedata*.pak`). v1: after a `u32` with its size.
+- **4, chunked raw deflate** (`boot`, `root`, `lut_rampak`):
    ```
    u32 chunkSize (0x10000)
    u32 zsize0, deflate[zsize0]
    u32 zsize1, deflate[zsize1]
    ...                       until `size` bytes are produced
    ```
-   Each chunk inflates to `min(chunkSize, remaining)`. **Gotcha:** a chunk whose
-   `zsize` equals its output size can still be compressed (seen in
-   `skies/hfd_hemisunset18.texture`), so always try to inflate first and only
-   copy verbatim if inflation fails.
+   Each chunk inflates to `min(chunkSize, remaining)`. A `zsize` of `0xFFFFFFFF` marks a chunk that
+   isn't packed: `chunkSize` bytes follow as they are, the last chunk filled up. No shipped file has one, but
+   the game writes and reads them (`0x00CB9910`, `0x00CB9A20`). It reads a packed chunk into a buffer of
+   64 KiB, so **`zsize` must never be more than `0x10000`**: use the marker for data that only grows.
 
 ## Chunk files ✅ (container) / 🟡 (contents)
 
@@ -249,6 +266,30 @@ the float-history decoder; type 3 stays PCM), patches rate / frames / channels a
 offset / size fields, and lays the data out the same way. All 193 banks in the game's
 archives rebuild byte for byte when nothing is replaced.
 
+### How a car gets its sound ✅ (read in the exe; a new one was heard in the game with BlurAddOns, 24 December 2026)
+
+`AmaxVehicle.vehicleAudioEntity` → `AudioEntityProxy` → `AudioEntityDef` (its wiring: which graphs, with which inputs)
+→ `AudioObject` records that each name a graph in `audio/dat`. A car has three: `<sound>_engine.dat`,
+`<sound>_exhaust.dat` and `<sound>_controller.dat` (no sounds of its own; works out revs and throttle), and a smaller
+set with `_AI` for the cars of others.
+
+The wiring (`AudioEntityDef`) has lists of graphs, of instances of them, and of their inputs and outputs, and then
+connections. When the game loads it, it writes a number into every entry of these lists, and a connection finds its two
+ends by the numbers of what it points at. So whoever writes such a record has to let the connections point at the entries
+of the lists themselves. With copies that have the same values, nothing is connected, the game doesn't complain, and the
+car is silent. The game compiles all wirings once (0x549AE0) and then lets go of the records.
+
+- `audio/DatBankLists.wbl` is text, one line per graph: `Dodge_V10_engine.dat,Dodge_V10.baf,…,;`, or `…,nil,;` when it
+  needs no bank. A graph that isn't listed finds none of its sounds. Read at 0x537930, line by line at 0x537660; the list
+  of all sounds is made at 0x5492A0, after the data packs.
+- The engine is a dozen loops at steady revs, for pull, idle and overrun. `RPMInput` is rpm / 10,000. A curve per loop
+  gives its speed, another its volume; parameter 3 of a looping sound is a volume in decibels.
+- Whenever a loop starts over, the game fades it in again: sample *n* plays at `1 − 0.9025^(⌊n / 64⌋ + 1)` of its volume
+  (27 ms until it is nearly full). In a short loop that is heard as a beat; the game's own loops last a second and more.
+- `AudioGarageID` picks one of 42 engines from the one file all cars share in the garage. `AudioRPMLimit` seems to be the
+  factor between the engine's revs and those of its sound: `limiterRPM` times it lies 0 to 10 % above the sound's highest
+  loop in every car that has another value than 1.
+
 ## `.model` geometry 🟡
 
 Chunk file `CPModel { Header, MdlDat { Header, StrTab, … }, Models, Element, Constr, Render { Header, Scene } }`.
@@ -274,6 +315,14 @@ Chunk file `CPModel { Header, MdlDat { Header, StrTab, … }, Models, Element, C
 - Vertex element 0 is the position: 3 floats (12/16 bytes) or 4 halves (8 bytes).
   Buffers with only a position are shadow hulls (`veh_Shadow.fx`).
 - 1,539 of 1,543 models decode; the other 4 contain no geometry.
+- **A buffer is never empty** ✅: none of the 1,543 models has a vertex or index buffer with 0 entries. The
+  game creates one Direct3D 9 buffer per record; Direct3D refuses a size of zero, the game then marks the
+  whole package as failed (`0x6ea2a0`) and crashes at `0x724e6a` when the car is to be shown (seen with
+  the first Chiron: 3 empty vertex buffers, three crash dumps, the same place each time). `Mesh::emptyBuffers`
+  counts them, `check_model` reports them.
+- Sizes aren't limited by the game's own maximum: starts, counts and vertex ranges of draws are read and
+  handed to `DrawIndexedPrimitive` as 32-bit numbers (`0x6edc80`). Indices are 16-bit, so at most 65,535
+  vertices can be reached per drawn part: one material on one object, all its detail levels together.
 - Positions are left-handed (Direct3D: x right, y up, z forward), so viewers mirror x.
   Triangles (strip order, odd ones flipped) agree with their stored normals in this
   space, so a viewer that mirrors an axis must also reverse each triangle's corners.
@@ -304,8 +353,16 @@ holds texture copies (one size each). Facts checked over every model:
 - **Draw ranges**: start, count, min index, vertex count — min/count are exactly the
   indices used. Unused level: count 0, min 0x7FFFFFFF, vertex count 0. Index buffers are
   always 16-bit; strip or list per part (the geometry record's primitive).
-- **Bounds**: render list `bounds_a[i]` is the box around static part i's vertices
-  (99.4 %; the rest are larger), then draw distance min/max.
+- **Bounds**: render list `bounds_a[i]` (`RA00`, 8 floats) is the box around static part i's
+  vertices (99.4 %; the rest are larger), then the nearest and the furthest distance in
+  metres at which it is drawn (±8.507e37: no limit). In the 81 cars nothing has a nearest
+  one; the furthest is open for 3,576 parts, 20 m for 1,530, 10 m for 1,403, 50 m for 1,312.
+  Boxes add up: a render list's is the union of its parts', a `CullNode`'s the union of its
+  lists', the root's the union of its nodes'. A car has a node for every group of `Models`
+  (`Model0`…; only the first and the shadow's draw something) and an empty one named
+  `Static`. A box that is too small should make things vanish while they are still in view.
+  A lamp's light trail starts in the middle of its render list box (reported by Blur Map
+  Builder).
 - **Buffers stored with record version 0** (two old models, e.g. `bluefencing.model`) hold
   their bytes directly after the count (stride × count, or 2/4 × count for indices)
   instead of in an aligned blob.
@@ -328,6 +385,19 @@ holds texture copies (one size each). Facts checked over every model:
 
   A shared list of vertex declarations (same element records, with stream and offset)
   sits at the start of the Scene stream too. Checked over all 1,745 models.
+- **What a car's corners carry** ✅ (7,821 parts of the 81 cars). Position, normal, up to
+  two texture coordinates (texcoord 0 and 1), and as 4 bytes each:
+
+  | Element | Which parts | Meaning |
+  |---|---|---|
+  | texcoord 2 | that crumple | how far the corner gives way at full damage: x, y, z = byte / 127.5 − 1 metres (at most 21 cm); `7F 7F 7F 00`: not at all |
+  | texcoord 3 | the same | its normal then |
+  | texcoord 4 (type 0x0A) | that bend | bend point A, bend point B, B's share × 254, 0 |
+  | colour (usage 9, type 0x0B) | all but the shadow | baked daylight: how open the spot is (106 = fully), then the mean direction it comes from as 127 − 92·y, 127 + 92·z, 127 − 92·x |
+
+  The bend points' numbers mean the same in every car: front bumper 0–2, rear bumper 3–5,
+  bonnet 6–8, boot 9–11, left wing 12–14, right wing 15–17. The colour's first byte also
+  dims the mirror image.
 - **Materials.** `RA00`, u32 count, then per material an empty `RA00` and `RA00`, u32
   length, the effect name (`veh_Paint_a_b_c.fx`, `veh_Glass_c_h.fx`…). A draw group's
   material number (in the `RA01` record before its draws) indexes this list. The letters
@@ -385,12 +455,13 @@ holds texture copies (one size each). Facts checked over every model:
 
 Over all 1,744 models (1,695 `CPModel`, 49 older `Model` roots): `Render/Render/Scene` is
 99.4 % of the bytes (1.0 GB) and is read for vertex and index buffers, draws, streams,
-materials and their values, the texture table and the textures. Still unread there: the
-second vertex stream (tangents / binormals), the damage offsets in texcoords 2/3, and the
-animated data a DATA_INDEX points at (vehicle lighting, wheel spin). Elsewhere: `Coll`
-(4.8 MB) ✅, `MdlDat/Element` (1.2 MB) ✅, `StrTab` ✅, `Models` (0.4 MB, damage bones:
-placement read, links not), `MdlDat/Header` (40 bytes: u32 1, u32 ?, u32 elements, u32 0,
-f32 bounds[6]), `Constr` (always empty), and both `Header` chunks (4 bytes, always 0).
+materials and their values, the texture table and the textures. The viewer doesn't read the
+second vertex stream (tangents / binormals), the damage data in texcoords 2 to 4 (known, see
+above) and the animated data a DATA_INDEX points at (vehicle lighting, wheel spin).
+Elsewhere: `Coll` (4.8 MB) ✅, `MdlDat/Element` (1.2 MB) ✅, `StrTab` ✅, `Models` (0.4 MB,
+groups of elements) ✅, `MdlDat/Header` (40 bytes: u32 1, u32 groups, u32 elements, u32 0,
+f32 bounds[6]: the union of the groups') ✅, `Constr` (always empty), and both `Header`
+chunks (4 bytes, always 0).
 
 ### Names, hierarchy and placement (`MdlDat`)
 
@@ -405,7 +476,14 @@ f32 bounds[6]), `Constr` (always empty), and both `Header` chunks (4 bytes, alwa
 - Each draw group is preceded (0x54 bytes before its first draw) by
   `"RA" 01 00, u32 material, u32 ?, u32 ?, u32 ?, u32 element` — the element's low 16 bits
   name the part (high bits are flags). Matches 14,983 of 14,994 groups across all models.
-- `Models` (100-byte records: rotation, position, bounds, links) holds the damage-bone set.
+- An element's bounds are the box around everything it draws, at any distance, and its
+  collision hull, in its own space (cars: 4,711 of 4,715 within 2 mm). `DefaultElement` has
+  none (±8.507e37) unless it has a hull.
+- `Models`: the groups, 100-byte records — f32 rotation[9], f32 position[3], f32 bounds[6],
+  u32 name, u32 index, u32 elements, u32 first element, i32 parent, i32 first child, i32
+  next sibling. A car's: `DefaultModel` (what is drawn), one per bend point (holding only
+  that element, at the same place), `m_CollisionMesh` (the hulls around the whole car) and
+  `m_ShadowCaster`. Bounds: the union of the elements' boxes, each at its place.
 
 ### Skinning ✅
 
@@ -740,6 +818,11 @@ chains stop at the last level 4 pixels across, so a texture can hold fewer level
 its record says (the byte size tells). The loader also knows record types 2–4 (and
 10/0x14/0x1E in version 2); no game pack uses them.
 
+Pictures of the cars (`ui_frontend.bpr`): the car's record in `amax.bin` names its menu
+picture (`UiIconName`; 512 × 512 DXT5, 2 levels, premultiplied alpha), its maker's record
+the badge (`UiTexture`, `man_…`; 128 × 128 or 256 × 128, straight alpha). The bosses' cars
+have pictures of their own in the pack, but their records name the stock car's.
+
 ## `.ipf` — vector UI layouts ✅
 
 Icon sheets, HUD parts, the countdown, and each track's minimap (`ui/data/ipf/`, 75; the
@@ -819,6 +902,11 @@ with Ghidra's emulator.)
 * Record ids are shared by all tables: `finalracebook.bin` points at the
   `AmaxVehicle` records of `amax.bin`, which point at `RP_CarDynamics` in
   `racingphysics.bin` (`dynamics`).
+* Record names are not unique: 2,439 references in `gamedata/xt/*.bin` lead to a
+  record whose name others of its type share (most are `Particle_Event`; four of the
+  55 linkable paints are "Metallic Silver"). The text writes such a reference with the
+  number (`-> VEH_PaintJob "Metallic Silver" #929ad6ae`); the number alone is enough
+  when compiling, the name alone is refused.
 * Scrambling (version 2), for the names and for each block's texts:
   `key = 0xCC; for i < n-1: c = key - (in[i] ^ 0xB3); out[i] = c; key += c - i`;
   the last byte becomes 0.

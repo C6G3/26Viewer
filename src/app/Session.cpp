@@ -2,6 +2,8 @@
 
 #include "QtConvert.hpp"
 
+#include <atomic>
+
 namespace viewer::app {
 
 QString Session::title() const
@@ -9,6 +11,14 @@ QString Session::title() const
     if (game)
         return toQString(game->info().title);
     return toQString(source.filename());
+}
+
+bool Session::isBeingRead() const noexcept
+{
+    if (reading.use_count() > 1)
+        return true;
+    std::atomic_thread_fence(std::memory_order_acquire); // what the jobs did is done
+    return false;
 }
 
 std::vector<std::filesystem::path> Session::extraSources() const
@@ -29,6 +39,7 @@ std::unique_ptr<Session> openGameSession(const Game& game, const std::filesystem
 
     MountOptions options;
     options.ignoredDirectories = game.ignoredDirectories();
+    options.loadOrder = [&game](std::string_view path) { return game.loadOrder(path); };
     session->report = session->vfs.mountDirectory(directory, session->content, options);
     return session;
 }

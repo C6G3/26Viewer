@@ -3,8 +3,23 @@
 # through the same core and game modules as the app. No Qt.
 
 add_library(viewer_mcp STATIC
+    Guides.cpp
+    Guides.hpp
     McpServer.cpp
     McpServer.hpp
+    ModelTools.cpp
+    ModelTools.hpp
+    PictureTools.cpp
+    PictureTools.hpp
+    Place.cpp
+    Place.hpp
+    Tables.cpp
+    Tables.hpp
+    Team.cpp
+    Team.hpp
+    TextEdits.cpp
+    TextEdits.hpp
+    Words.hpp
 )
 add_library(viewer::mcp ALIAS viewer_mcp)
 

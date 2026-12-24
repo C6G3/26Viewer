@@ -19,7 +19,8 @@ struct Surfaces;
 namespace viewer::app {
 
 /// Zoomable image canvas: mouse wheel zooms around the cursor, drag pans,
-/// transparent pixels sit on a palette-aware checkerboard.
+/// see-through pixels lie on the window's background, or on the checkerboard
+/// when that is switched on.
 class ImageCanvas : public QGraphicsView {
     Q_OBJECT
 public:
@@ -39,13 +40,9 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
     void resizeEvent(QResizeEvent* event) override;
-    void changeEvent(QEvent* event) override;
 
 private:
-    void rebuildChecker();
-
     QGraphicsPixmapItem* m_item = nullptr;
-    QPixmap m_checker;
     bool m_fitMode = true;
 };
 
@@ -57,8 +54,9 @@ class ImageView : public QWidget {
 public:
     explicit ImageView(QWidget* parent = nullptr);
 
-    /// `name` (the file's) suggests the PNG file name.
-    void setImage(const QImage& image, const QString& info, const QString& name = {});
+    /// `name` (the file's) suggests the PNG file name. With `keepView`, zoom and place stay as they are: the same
+    /// file, read again.
+    void setImage(const QImage& image, const QString& info, const QString& name = {}, bool keepView = false);
     /// Offers the texture's stored mip levels and layers (call after
     /// setImage; each is decoded when picked).
     void setSurfaces(std::shared_ptr<const image::Surfaces> surfaces);

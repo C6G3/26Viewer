@@ -1,11 +1,11 @@
 #include "HashWindow.hpp"
 
 #include "QtConvert.hpp"
+#include "Theme.hpp"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -89,7 +89,7 @@ void HashWindow::lookup()
     QApplication::setOverrideCursor(Qt::WaitCursor);
     const auto matches = tool->lookup(query, m_session->vfs.hashToolContext());
     QApplication::restoreOverrideCursor();
-    const QFont fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    const QFont fixed = monospaceFont();
     for (const HashMatch& m : matches) {
         auto* item = new QTreeWidgetItem(m_results, {toQString(m.kind), toQString(m.value), toQString(m.note)});
         item->setFont(1, fixed);

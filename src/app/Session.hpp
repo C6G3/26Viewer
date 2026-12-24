@@ -36,7 +36,11 @@ struct Session {
     Vfs vfs;
     MountReport report;
     std::vector<std::shared_ptr<Extra>> extras;
+    /// Every job in the background holds a copy of this for as long as it reads the trees.
+    std::shared_ptr<const char> reading = std::make_shared<const char>();
 
+    /// Whether a job holds one: the trees have to stay as they are then (see MainWindow::applyRefresh).
+    [[nodiscard]] bool isBeingRead() const noexcept;
     [[nodiscard]] QString title() const;
     /// Sources of the extra mounts, in order (to remount them after a reload).
     [[nodiscard]] std::vector<std::filesystem::path> extraSources() const;

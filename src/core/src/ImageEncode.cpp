@@ -440,6 +440,7 @@ Result<ByteBuffer> writeDds(const Surfaces& s)
     case PixelFormat::BC3:
     case PixelFormat::BC4:
     case PixelFormat::BC5: pf[0] = FOURCC, pf[1] = toD3DFormat(s.format); break;
+    case PixelFormat::BC7: pf[0] = FOURCC, pf[1] = 0x30315844; break; // "DX10": says more below
     case PixelFormat::A8R8G8B8: pf[0] = RGB | ALPHAPIXELS, pf[2] = 32, pf[3] = 0xFF0000, pf[4] = 0xFF00, pf[5] = 0xFF; break;
     case PixelFormat::X8R8G8B8: pf[0] = RGB, pf[2] = 32, pf[3] = 0xFF0000, pf[4] = 0xFF00, pf[5] = 0xFF; break;
     case PixelFormat::A8B8G8R8: pf[0] = RGB | ALPHAPIXELS, pf[2] = 32, pf[3] = 0xFF, pf[4] = 0xFF00, pf[5] = 0xFF0000; break;
@@ -498,9 +499,15 @@ Result<ByteBuffer> writeDds(const Surfaces& s)
     header[27] = caps;
     header[28] = caps2;
 
-    ByteBuffer out(sizeof(header) + expected);
+    ByteBuffer out(sizeof(header));
     std::memcpy(out.data(), header.data(), sizeof(header));
-    std::memcpy(out.data() + sizeof(header), s.data.data(), expected);
+    if (s.format == PixelFormat::BC7) {
+        // DXGI format, a 2D texture, its flags (4: cube map), how many, how alpha is meant.
+        const std::array<std::uint32_t, 5> more{98, 3, s.layers == 6 ? 4u : 0u, 1, 0};
+        const auto bytes = std::as_bytes(std::span(more));
+        out.insert(out.end(), bytes.begin(), bytes.end());
+    }
+    out.insert(out.end(), s.data.begin(), s.data.begin() + static_cast<std::ptrdiff_t>(expected));
     return out;
 }
 

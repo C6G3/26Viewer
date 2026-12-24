@@ -1,5 +1,6 @@
 #include "viewer/core/Json.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -241,10 +242,35 @@ private:
     std::size_t m_at = 0;
 };
 
+/// How many bytes the UTF-8 character at the start of `s` has, or 0 when there is none.
+std::size_t utf8Length(std::string_view s) noexcept
+{
+    const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(s[i]); };
+    const std::size_t length = byte(0) < 0x80                      ? 1
+                               : byte(0) >= 0xC2 && byte(0) < 0xE0 ? 2
+                               : byte(0) >= 0xE0 && byte(0) < 0xF0 ? 3
+                               : byte(0) >= 0xF0 && byte(0) < 0xF5 ? 4
+                                                                   : 0;
+    if (length > s.size())
+        return 0;
+    for (std::size_t i = 1; i < length; ++i)
+        if ((byte(i) & 0xC0) != 0x80)
+            return 0;
+    return length;
+}
+
 void writeString(std::string& out, std::string_view s)
 {
     out.push_back('"');
-    for (const char c : s) {
+    for (std::size_t i = 0; i < s.size();) {
+        // Names out of game files can hold any bytes, but JSON is always UTF-8.
+        const std::size_t length = utf8Length(s.substr(i));
+        if (length != 1) {
+            out += length == 0 ? "\xEF\xBF\xBD" : s.substr(i, length);
+            i += std::max<std::size_t>(length, 1);
+            continue;
+        }
+        const char c = s[i++];
         switch (c) {
         case '"': out += "\\\""; break;
         case '\\': out += "\\\\"; break;

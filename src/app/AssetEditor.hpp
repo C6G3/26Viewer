@@ -13,12 +13,13 @@ namespace viewer::app {
 
 /// Outcome of a background edit operation.
 struct EditResult {
-    enum class Kind { Replace, Restore, Backup };
+    enum class Kind { Replace, Restore, Backup, SaveCopy };
     Kind kind = Kind::Replace;
     QString error;   ///< Empty on success.
     QString summary; ///< One line for the status bar.
     QStringList warnings;
     bool unchanged = false; ///< Nothing needed writing (e.g. the file already was the original).
+    std::vector<std::filesystem::path> files; ///< What was written on the disk: archives, files, folders that got files.
 };
 
 /// A replacement the user has picked and that passed validation.
@@ -95,5 +96,34 @@ QFuture<EditResult> startRestore(std::filesystem::path target, std::filesystem::
 /// Puts back one file inside an archive as it is in the archive's backup,
 /// on a worker thread (the rest of the archive keeps its changes).
 QFuture<EditResult> startRestoreFile(std::shared_ptr<Session> session, const VfsNode* node);
+
+// ---- Changing what archives hold ----
+
+/// Files put into, renamed in or taken out of an archive, or put into a folder on the disk.
+struct ArchivePlan {
+    const VfsNode* folder = nullptr;            ///< The archive, or a folder in it or on the disk.
+    std::vector<std::filesystem::path> sources; ///< Files and folders from the disk that go into it.
+    std::vector<ArchiveChange> changes;         ///< Anything else; their paths start at `folder`.
+    QString done;                               ///< What the status bar says afterwards.
+    bool backupFirst = false;                   ///< Save the original in the backup folder before writing.
+};
+
+/// The archive that `node` is or lies in; null for what is on the disk itself.
+[[nodiscard]] const VfsNode* archiveOf(const VfsNode& node) noexcept;
+/// The folder on the disk that `node` stands for; empty for archives and folders in them.
+[[nodiscard]] std::filesystem::path diskFolderOf(const Session& session, const VfsNode& node);
+/// True if files can be put into `node`.
+[[nodiscard]] bool canAddTo(const Session& session, const VfsNode& node);
+/// True if `node` can be renamed, or taken out of the archive it lies in.
+[[nodiscard]] bool canRename(const VfsNode& node) noexcept;
+
+QFuture<EditResult> startArchiveChange(std::shared_ptr<Session> session, ArchivePlan plan);
+/// Copies a game's own archive to where a changed one belongs (see Game::modCopyOf).
+QFuture<EditResult> startModCopy(std::filesystem::path original, std::filesystem::path copy);
+/// Writes the archive anew without the gaps that changes left in it.
+QFuture<EditResult> startCompact(std::shared_ptr<Session> session, const VfsNode* archive, bool backupFirst);
+/// Saves an archive as a file of its own, also one that lies in another archive.
+QFuture<EditResult> startSaveArchive(std::shared_ptr<Session> session, const VfsNode* archive,
+                                     std::filesystem::path file);
 
 } // namespace viewer::app

@@ -9,12 +9,14 @@
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 
 namespace viewer::app {
 
 /// Startup dialog: pick which game to browse and where it is installed.
-/// Remembers the last game and each game's folder between runs.
+/// Remembers the last game and each game's folder between runs. A game whose
+/// folder is right shows its own .exe icon.
 class GamePickerDialog : public QDialog {
     Q_OBJECT
 public:
@@ -30,6 +32,8 @@ public:
 private:
     void onGameChanged();
     void validate();
+    /// Keeps `folder` as the game's and gives its row the matching icon. True if the game is there.
+    static bool setFolder(QListWidgetItem& row, const Game& game, const QString& folder);
     void browse();
 
     const GameRegistry& m_games;

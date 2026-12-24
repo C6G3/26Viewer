@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,6 +45,10 @@ struct Mesh {
         bool collision = false;  ///< A collision shape (what the game's physics touches; never drawn by the game).
         bool startHidden = false; ///< Unticked when the model opens (e.g. a level's other route layouts).
         std::uint32_t color = 0; ///< 0xRRGGBB to draw it in, or 0 for the viewer's own colours.
+        /// Whether the game mixes the part's picture with a colour the player picks: the paint
+        /// (the viewer lets you pick one, too), or another one that is shown as `color`.
+        enum class Tint { None, Paint, Fixed };
+        Tint tint = Tint::None;
         /// How its texture's alpha is used, when the file says so (Blur levels'
         /// render states); Unknown: the viewer judges by the effect's name.
         enum class Alpha { Unknown, Opaque, CutOut, Blend };
@@ -53,6 +58,8 @@ struct Mesh {
         /// Skinned parts: the bone each of its vertices' bone slots means (slot i →
         /// the skeleton bone named bones[i]). Empty for rigid parts.
         std::vector<std::string> bones;
+        /// The game draws it only while the camera is this near (metres); none: from anywhere.
+        std::optional<float> drawnWithin{};
     };
     /// A named node of the model's hierarchy ("e_exterior" > "e_door_left" > "e_mirror_left").
     struct Node {
@@ -60,6 +67,9 @@ struct Mesh {
         int parent = -1; ///< Index into nodes, or -1 for a root.
         /// Where the node sits in model space (row vectors: p' = p * R + t; R's rows then t).
         std::array<float, 12> transform{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+        /// How far the file says what is on this node reaches: from x, y, z to x, y, z in the
+        /// node's own space. A game goes by it to leave out what can't be seen.
+        std::optional<std::array<float, 6>> reach{};
     };
 
     /// A texture stored in the model file itself.
@@ -70,6 +80,13 @@ struct Mesh {
         /// thousands of textures (a level): uploaded as they are instead of
         /// being decoded. Empty when `image` is set. See mesh::textureImage.
         image::Surfaces stored;
+    };
+    /// A file the model takes textures from, or asks for: "vehshare.ytd", or the model file itself.
+    struct TextureFile {
+        std::string name;
+        std::string path;       ///< Where it is in the open game; empty for the model itself and for one that isn't there.
+        bool found = false;
+        std::size_t taken = 0;  ///< How many of the model's textures come from it.
     };
 
     std::vector<float> positions;       ///< x, y, z per vertex.
@@ -88,10 +105,16 @@ struct Mesh {
     std::vector<std::uint32_t> indices; ///< Three per triangle (every part at every level).
     std::vector<Part> parts;
     std::vector<Node> nodes; ///< Empty when the format has no hierarchy.
-    std::vector<Texture> textures; ///< Textures embedded in the file (cars carry all of theirs).
+    std::vector<Texture> textures; ///< Textures of the file, and those found for it in `textureFiles`.
+    /// For games that keep textures in files of their own: where they were looked for, in the game's order.
+    std::vector<TextureFile> textureFiles;
+    std::vector<std::string> missingTextures; ///< Named by the materials, but in none of these files.
     /// True when positions are left-handed (Direct3D: x right, y up, z forward);
     /// right-handed viewers mirror x so the model isn't shown back to front.
     bool leftHanded = false;
+    /// Vertex and index buffers the file holds with nothing in them. Nothing is drawn from one, but
+    /// Blur asks Direct3D for room for each, is refused a size of zero and stops.
+    std::size_t emptyBuffers = 0;
     std::vector<std::string> notes; ///< Shown in Properties (buffer counts, skipped data...).
 
     [[nodiscard]] std::size_t vertexCount() const noexcept { return positions.size() / 3; }
@@ -121,6 +144,9 @@ public:
         (void)context;
         return decode(data);
     }
+    /// A decoder may keep what it read in other files (which textures the game's cars use, say). Those have
+    /// changed: it reads them again the next time.
+    virtual void forgetGameFiles() const {}
 };
 
 namespace mesh {
@@ -136,6 +162,22 @@ namespace mesh {
 
 /// A texture's picture: its image, or its stored pixels' largest level decoded.
 [[nodiscard]] Result<Image> textureImage(const Mesh::Texture& texture);
+
+/// The texture that gives a part its colour, as an index into Mesh::textures:
+/// the material's diffuse map ("g_MeshTexture", "tAlbedo", "tColour", a light's
+/// "off" picture), not its dent, scratch, bump or material maps. -1 when it has
+/// none.
+[[nodiscard]] int colourTexture(const Mesh::Part& part);
+
+/// How a textured part uses its texture's alpha.
+enum class AlphaUse {
+    Opaque, ///< Not at all.
+    CutOut, ///< Holes.
+    Blend,  ///< See-through.
+    Glow,   ///< The part is added light, and alpha its strength.
+};
+/// As the file says (Mesh::Part::alpha), or judged by the effect's name.
+[[nodiscard]] AlphaUse alphaUse(const Mesh::Part& part, bool textureHasAlpha);
 
 /// Where a decoded 3D file is exported: "car.model" → "car.obj"; other formats
 /// keep their extension ("Level.levelphysics.obj"), as one folder can hold

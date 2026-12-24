@@ -1,8 +1,8 @@
 name: build
 
 # Every push to main and every pull request is built and tested. Pushing a tag
-# such as v0.3.0 does the same and then publishes the packaged app as a
-# GitHub Release (see docs/BUILDING.md, "Making a release").
+# such as v0.3.0 does the same and then publishes the installer and the zip as
+# a GitHub Release (see docs/BUILDING.md, "Making a release").
 on:
   push:
     branches: [main]
@@ -32,6 +32,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-multimedia
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-catch
+            mingw-w64-ucrt-x86_64-nsis
 
       # A release tag must match project(VERSION) in CMakeLists.txt, so the
       # version shown in Help > About is the one on the release.
@@ -43,10 +44,14 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match VERSION $version in CMakeLists.txt"
             exit 1
           fi
+          if [ ! -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
+            echo "::error::docs/releases/$GITHUB_REF_NAME.md is missing: the text of the release"
+            exit 1
+          fi
 
       # Presets hard-code C:/msys64; CI's MSYS2 lives elsewhere, so configure directly.
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=dist
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: cmake --build build
@@ -54,34 +59,37 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      # dist/26Viewer-<version>-windows-x64-setup.exe and .zip
       - name: Package
-        run: cmake --install build
+        run: cmake --build build --target installer
 
       - uses: actions/upload-artifact@v4
         with:
           name: 26Viewer-windows
           path: dist/
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows-mingw
     runs-on: windows-latest
     permissions:
-      contents: write # create the release and upload the zip
+      contents: write # create the release and upload its files
     steps:
+      - uses: actions/checkout@v4 # for the text of the release
+
       - uses: actions/download-artifact@v4
         with:
           name: 26Viewer-windows
-          path: 26Viewer
-
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive -Path 26Viewer -DestinationPath "26Viewer-$env:GITHUB_REF_NAME-windows-x64.zip"
+          path: packages
 
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$env:GITHUB_REF_NAME" "26Viewer-$env:GITHUB_REF_NAME-windows-x64.zip"
-          --repo "$env:GITHUB_REPOSITORY" --title "26Viewer $env:GITHUB_REF_NAME" --generate-notes
+        run: |
+          $name = "packages/26Viewer-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64"
+          gh release create $env:GITHUB_REF_NAME "$name-setup.exe" "$name.zip" `
+            --repo $env:GITHUB_REPOSITORY --title "26Viewer $env:GITHUB_REF_NAME" `
+            --notes-file "docs/releases/$env:GITHUB_REF_NAME.md"
+          exit $LASTEXITCODE

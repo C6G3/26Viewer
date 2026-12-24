@@ -2,6 +2,7 @@
 
 #include "../Icons.hpp"
 #include "../QtConvert.hpp"
+#include "TextureFileList.hpp"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -31,10 +32,13 @@
 #include <cmath>
 #include <functional>
 #include <map>
-#include <set>
 #include <utility>
 
 namespace viewer::app {
+
+using mesh::AlphaUse;
+using mesh::alphaUse;
+using mesh::colourTexture;
 
 namespace {
 
@@ -140,7 +144,7 @@ Look lookFor(const std::string& shader, const QVector3D& paint)
     const auto has = [&](const char* what) { return s.find(what) != std::string::npos; };
     if (has("_paint")) // glossy clear coat over the colour
         return {paint, 0.6f, 0.55f, 1.0f, 1.0f, true, 90.0f};
-    if (has("_glass"))
+    if (has("_glass") || has("_vehglass"))
         return {QVector3D(0.10f, 0.13f, 0.16f), 1.0f, 0.9f, 0.45f, 1.0f, true, 160.0f};
     if (has("_light"))
         return {QVector3D(1.0f, 0.96f, 0.88f), 0.3f, 0.2f, 1.0f, 0.35f, true, 60.0f};
@@ -155,36 +159,6 @@ Look lookFor(const std::string& shader, const QVector3D& paint)
     return {};
 }
 
-/// The texture that gives a part its colour: the material's diffuse map
-/// ("g_MeshTexture", "tAlbedo", "tColour", a light's "off" picture), not its
-/// dent, scratch, bump or material maps. -1 when it has none.
-int colourTexture(const Mesh::Part& part)
-{
-    const auto lower = [](std::string s) {
-        for (char& c : s)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
-    static constexpr const char* kColour[] = {"albedo", "meshtexture", "colour", "diffuse", "sofftexture", "neon"};
-    for (const char* want : kColour)
-        for (const Mesh::TextureSlot& slot : part.textures) {
-            const std::string name = lower(slot.name);
-            if (slot.texture >= 0 && name.find(want) != std::string::npos && name.find("damage") == std::string::npos)
-                return slot.texture;
-        }
-    // Otherwise the first plain picture ("tTexture" on effects): not a map of
-    // normals, dents, scratches, distortion, masks or material settings.
-    static constexpr const char* kNotColour[] = {"bump", "nrm",      "normal", "dent",   "scratch", "distort",
-                                                 "mask", "material", "spec",   "env",    "damage",  "lightmap"};
-    for (const Mesh::TextureSlot& slot : part.textures) {
-        const std::string name = lower(slot.name);
-        if (slot.texture >= 0
-            && std::ranges::none_of(kNotColour, [&](const char* no) { return name.find(no) != std::string::npos; }))
-            return slot.texture;
-    }
-    return -1;
-}
-
 /// An effect's tint: its "g_vColour" (rgb times strength in the 4th value), or white.
 /// Negative colours darken what's behind instead of lighting it.
 QVector3D effectTint(const Mesh::Part& part)
@@ -193,31 +167,6 @@ QVector3D effectTint(const Mesh::Part& part)
         if (c.name == "g_vColour" && c.values.size() >= 4)
             return QVector3D(c.values[0], c.values[1], c.values[2]) * c.values[3];
     return {1, 1, 1};
-}
-
-/// How a textured part uses its texture's alpha.
-enum class AlphaUse { Opaque, CutOut, Blend, Glow };
-
-AlphaUse alphaUse(const Mesh::Part& part, bool textureHasAlpha)
-{
-    const QString s = QString::fromStdString(part.shader);
-    if (s.contains("flare", Qt::CaseInsensitive))
-        return AlphaUse::Glow; // light flares: added light
-    switch (part.alpha) { // the file says how (Blur levels)
-    case Mesh::Part::Alpha::Opaque: return AlphaUse::Opaque;
-    case Mesh::Part::Alpha::CutOut: return textureHasAlpha ? AlphaUse::CutOut : AlphaUse::Opaque;
-    case Mesh::Part::Alpha::Blend: return AlphaUse::Blend;
-    case Mesh::Part::Alpha::Unknown: break;
-    }
-    if (!textureHasAlpha && !s.contains("effect", Qt::CaseInsensitive))
-        return AlphaUse::Opaque;
-    if (s.contains("effect", Qt::CaseInsensitive))
-        return AlphaUse::Glow; // effects (pickups, sprites) add light, scaled by the texture's alpha
-    // Cut-outs (fences, lamp glass, "veh_Alpha"); other car effects keep their
-    // alpha for other uses (gloss), so they stay solid.
-    if (s.contains("alpha", Qt::CaseInsensitive) || !s.startsWith("veh_", Qt::CaseInsensitive))
-        return AlphaUse::CutOut;
-    return AlphaUse::Opaque;
 }
 
 QVector3D rgb(const QColor& c)
@@ -269,7 +218,7 @@ ModelCanvas::~ModelCanvas()
     doneCurrent();
 }
 
-void ModelCanvas::setMesh(std::shared_ptr<const Mesh> mesh)
+void ModelCanvas::setMesh(std::shared_ptr<const Mesh> mesh, bool keepView)
 {
     m_mesh = std::move(mesh);
     m_dirty = true;
@@ -309,7 +258,9 @@ void ModelCanvas::setMesh(std::shared_ptr<const Mesh> mesh)
         m_ground = lo.y();
         buildGrid(lo, hi);
     }
-    resetView();
+    if (!keepView)
+        resetView();
+    update();
 }
 
 void ModelCanvas::buildGrid(const QVector3D& lo, const QVector3D& hi)
@@ -442,91 +393,108 @@ void ModelCanvas::upload()
 {
     m_dirty = false;
     m_hasGeometry = false;
-    m_edgeRanges.clear();
+    m_edgeLod = -1;
     if (!m_mesh || m_mesh->indices.empty())
         return;
     const Mesh& mesh = *m_mesh;
+    const std::size_t count = mesh.vertexCount();
+    const auto at = [](const std::vector<float>& values, std::size_t v) {
+        return QVector3D(values[3 * v], values[3 * v + 1], values[3 * v + 2]);
+    };
 
-    // Smooth normals (area weighted). Blur splits vertices at hard edges, so this matches the game closely.
+    // The file's own normals win where it has them (they include the artists' smoothing).
+    const bool fileNormals = mesh.normals.size() == mesh.positions.size();
+    const auto hasNormal = [&](std::size_t v) { return fileNormals && at(mesh.normals, v).lengthSquared() > 0.25f; };
+    // Smooth ones for the rest (area weighted). Blur splits vertices at hard edges, so this matches the game closely.
     // Lower detail levels reuse some of the same vertices with coarser triangles, so a
     // vertex takes its normal from the most detailed level that uses it.
-    const auto pos = [&](std::uint32_t i) {
-        return QVector3D(mesh.positions[3 * i], mesh.positions[3 * i + 1], mesh.positions[3 * i + 2]);
-    };
-    std::vector<QVector3D> detailed(mesh.vertexCount()), coarse(mesh.vertexCount());
+    std::vector<QVector3D> detailed(count), coarse(count);
     for (const Mesh::Part& part : mesh.parts)
         for (std::size_t level = 0; level < part.lods.size(); ++level) {
             auto& normals = level == 0 ? detailed : coarse;
             const Mesh::Range& r = part.lods[level];
             for (std::uint32_t t = r.firstIndex; t + 2 < r.firstIndex + r.indexCount; t += 3) {
                 const auto a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2];
-                const QVector3D n = QVector3D::crossProduct(pos(b) - pos(a), pos(c) - pos(a));
+                if (hasNormal(a) && hasNormal(b) && hasNormal(c))
+                    continue;
+                const QVector3D corner = at(mesh.positions, a);
+                const QVector3D n = QVector3D::crossProduct(at(mesh.positions, b) - corner, at(mesh.positions, c) - corner);
                 normals[a] += n;
                 normals[b] += n;
                 normals[c] += n;
             }
         }
-    // The file's own normals win when it has them (they include the artists' smoothing).
-    const bool fileNormals = mesh.normals.size() == mesh.positions.size();
-    const bool uvs = mesh.uvs.size() == 2 * mesh.vertexCount();
-    std::vector<float> interleaved;
-    const bool alphas = mesh.colors.size() == 4 * mesh.vertexCount();
-    const bool uvs2 = mesh.uvs2.size() == 2 * mesh.vertexCount();
-    interleaved.reserve(mesh.vertexCount() * kFloats);
-    for (std::size_t v = 0; v < mesh.vertexCount(); ++v) {
-        QVector3D n = (detailed[v].isNull() ? coarse[v] : detailed[v]).normalized();
-        if (fileNormals) {
-            const QVector3D stored(mesh.normals[3 * v], mesh.normals[3 * v + 1], mesh.normals[3 * v + 2]);
-            if (stored.lengthSquared() > 0.25f)
-                n = stored.normalized();
+    const bool uvs = mesh.uvs.size() == 2 * count;
+    const bool uvs2 = mesh.uvs2.size() == 2 * count;
+    const bool alphas = mesh.colors.size() == 4 * count;
+    m_rest.assign(count * kFloats, 0.0f);
+    for (std::size_t v = 0; v < count; ++v) {
+        const QVector3D n =
+            (hasNormal(v) ? at(mesh.normals, v) : detailed[v].isNull() ? coarse[v] : detailed[v]).normalized();
+        float* out = &m_rest[kFloats * v];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            out[axis] = mesh.positions[3 * v + axis];
+            out[3 + axis] = n[static_cast<int>(axis)];
         }
-        interleaved.insert(interleaved.end(), {mesh.positions[3 * v], mesh.positions[3 * v + 1],
-                                               mesh.positions[3 * v + 2], n.x(), n.y(), n.z(),
-                                               uvs ? mesh.uvs[2 * v] : 0.0f, uvs ? mesh.uvs[2 * v + 1] : 0.0f,
-                                               uvs2 ? mesh.uvs2[2 * v] : 0.0f, uvs2 ? mesh.uvs2[2 * v + 1] : 0.0f,
-                                               alphas ? mesh.colors[4 * v + 3] / 255.0f : 1.0f});
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            out[6 + axis] = uvs ? mesh.uvs[2 * v + axis] : 0.0f;
+            out[8 + axis] = uvs2 ? mesh.uvs2[2 * v + axis] : 0.0f;
+        }
+        out[10] = alphas ? mesh.colors[4 * v + 3] / 255.0f : 1.0f;
     }
     uploadTextures();
     m_vertices.bind();
-    m_vertices.allocate(interleaved.data(), static_cast<int>(interleaved.size() * sizeof(float)));
-    m_rest = std::move(interleaved);
+    m_vertices.allocate(m_rest.data(), static_cast<int>(m_rest.size() * sizeof(float)));
     m_poseDirty = !m_boneMatrices.empty();
     m_triangles.bind();
     m_triangles.allocate(mesh.indices.data(), static_cast<int>(mesh.indices.size() * sizeof(std::uint32_t)));
-
-    // Unique edges for the wireframe, per part and level.
-    std::vector<std::uint32_t> lines;
-    for (const Mesh::Part& part : mesh.parts) {
-        auto& ranges = m_edgeRanges.emplace_back();
-        for (const Mesh::Range& r : part.lods) {
-            std::set<std::pair<std::uint32_t, std::uint32_t>> edges;
-            for (std::uint32_t i = r.firstIndex; i + 2 < r.firstIndex + r.indexCount; i += 3)
-                for (int e = 0; e < 3; ++e) {
-                    const auto a = mesh.indices[i + e], b = mesh.indices[i + (e + 1) % 3];
-                    edges.emplace(std::min(a, b), std::max(a, b));
-                }
-            ranges.push_back({static_cast<int>(lines.size()), static_cast<int>(edges.size() * 2)});
-            for (const auto& [a, b] : edges)
-                lines.insert(lines.end(), {a, b});
-        }
-    }
-    m_edges.bind();
-    m_edges.allocate(lines.data(), static_cast<int>(lines.size() * sizeof(std::uint32_t)));
 
     m_gridLines.bind();
     m_gridLines.allocate(m_gridData.data(), static_cast<int>(m_gridData.size() * sizeof(float)));
     m_hasGeometry = true;
 }
 
+void ModelCanvas::makeEdges(bool ofAll)
+{
+    if (m_edgeLod == m_lod && (m_edgesOfAll || !ofAll))
+        return;
+    m_edgeLod = m_lod;
+    m_edgesOfAll = ofAll;
+    m_edgeRanges.assign(m_mesh->parts.size(), {});
+    std::vector<std::uint32_t> lines;
+    std::vector<std::uint64_t> edges; // both ends in one number: quick to sort
+    for (std::size_t p = 0; p < m_mesh->parts.size(); ++p) {
+        const auto& lods = m_mesh->parts[p].lods;
+        if (static_cast<std::size_t>(m_lod) >= lods.size() || !(ofAll || m_helper[p]))
+            continue;
+        const Mesh::Range& r = lods[static_cast<std::size_t>(m_lod)];
+        edges.clear();
+        for (std::uint32_t i = r.firstIndex; i + 2 < r.firstIndex + r.indexCount; i += 3)
+            for (std::uint32_t e = 0; e < 3; ++e) {
+                const std::uint64_t a = m_mesh->indices[i + e], b = m_mesh->indices[i + (e + 1) % 3];
+                edges.push_back(std::min(a, b) << 32 | std::max(a, b));
+            }
+        std::ranges::sort(edges);
+        edges.erase(std::ranges::unique(edges).begin(), edges.end());
+        m_edgeRanges[p] = {static_cast<int>(lines.size()), static_cast<int>(2 * edges.size())};
+        for (const std::uint64_t edge : edges) {
+            lines.push_back(static_cast<std::uint32_t>(edge >> 32));
+            lines.push_back(static_cast<std::uint32_t>(edge));
+        }
+    }
+    m_edges.bind();
+    m_edges.allocate(lines.data(), static_cast<int>(lines.size() * sizeof(std::uint32_t)));
+}
+
 void ModelCanvas::setSkinning(std::vector<Influence> influences)
 {
     m_influences = std::move(influences);
-    m_poseDirty = true;
-    update();
 }
 
 void ModelCanvas::setBoneMatrices(std::vector<Matrix43> matrices)
 {
+    if (matrices.empty() && m_boneMatrices.empty())
+        return; // at rest already
     m_boneMatrices = std::move(matrices);
     m_poseDirty = true;
     update();
@@ -537,6 +505,11 @@ void ModelCanvas::applyPose()
     m_poseDirty = false;
     if (m_rest.empty())
         return;
+    if (m_boneMatrices.empty()) {
+        m_vertices.bind();
+        m_vertices.write(0, m_rest.data(), static_cast<int>(m_rest.size() * sizeof(float)));
+        return;
+    }
     std::vector<float> posed = m_rest;
     const std::size_t count = std::min(m_influences.size(), posed.size() / kFloats);
     for (std::size_t v = 0; v < count; ++v) {
@@ -585,13 +558,20 @@ void ModelCanvas::uploadTextures()
         return;
     m_glTextures.assign(m_mesh->textures.size(), 0);
     m_textureAlpha.assign(m_mesh->textures.size(), false);
-    const bool dxt = context()->hasExtension(QByteArrayLiteral("GL_EXT_texture_compression_s3tc"));
+    // Bump, dirt and shine maps aren't drawn: only what colours or lights a part.
+    std::vector<bool> drawn(m_mesh->textures.size(), false);
+    for (const auto* use : {&m_partTexture, &m_partLightmap})
+        for (const int t : *use)
+            if (t >= 0 && static_cast<std::size_t>(t) < drawn.size())
+                drawn[static_cast<std::size_t>(t)] = true;
     for (std::size_t t = 0; t < m_mesh->textures.size(); ++t) {
         const Mesh::Texture& texture = m_mesh->textures[t];
+        if (!drawn[t])
+            continue;
         if (texture.image.width == 0 && !texture.stored.data.empty()) {
-            if (dxt && uploadCompressed(t, texture.stored))
+            if (uploadCompressed(t, texture.stored))
                 continue;
-            // No DXT support in the driver: decode the largest level instead.
+            // The driver doesn't take this format: decode the largest level instead.
             if (auto picture = mesh::textureImage(texture))
                 uploadImage(t, *picture);
             continue;
@@ -622,14 +602,21 @@ void ModelCanvas::uploadImage(std::size_t t, const Image& image)
 
 bool ModelCanvas::uploadCompressed(std::size_t t, const image::Surfaces& s)
 {
-    // GL_COMPRESSED_RGBA_S3TC_DXT1/3/5_EXT
+    // GL_COMPRESSED_RGBA_S3TC_DXT1/3/5_EXT, GL_COMPRESSED_RGBA_BPTC_UNORM
     GLenum format = 0;
+    QByteArray extension = QByteArrayLiteral("GL_EXT_texture_compression_s3tc");
     switch (s.format) {
     case image::PixelFormat::BC1: format = 0x83F1; break;
     case image::PixelFormat::BC2: format = 0x83F2; break;
     case image::PixelFormat::BC3: format = 0x83F3; break;
+    case image::PixelFormat::BC7:
+        format = 0x8E8C;
+        extension = QByteArrayLiteral("GL_ARB_texture_compression_bptc");
+        break;
     default: return false;
     }
+    if (!context()->hasExtension(extension))
+        return false;
     // See-through pixels: judged on a small level (decoding it is cheap).
     std::size_t offset = 0;
     std::uint32_t w = s.width, h = s.height;
@@ -825,6 +812,10 @@ void ModelCanvas::paintGL()
             const bool darken = tint.x() < 0 && tint.y() <= 0 && tint.z() <= 0;
             if (darken)
                 tint = -tint;
+            if (use0 != AlphaUse::Glow && mesh.parts[p].tint == Mesh::Part::Tint::Paint)
+                tint = m_paint;
+            else if (use0 != AlphaUse::Glow && mesh.parts[p].tint == Mesh::Part::Tint::Fixed)
+                tint = ownColor(mesh.parts[p].color);
             const QVector3D c = textured ? tint : look.color;
             if (textured)
                 glBindTexture(GL_TEXTURE_2D, m_glTextures[static_cast<std::size_t>(t)]);
@@ -887,6 +878,8 @@ void ModelCanvas::paintGL()
             Look look = m_materials && !part.shadow && !part.collision ? lookFor(part.shader, m_paint) : Look{};
             if (!look.known)
                 look.color = part.shadow ? hull : part.color ? ownColor(part.color) : base;
+            if (m_materials && part.tint == Mesh::Part::Tint::Paint)
+                look.color = m_paint;
             if (overlay(p))
                 look.alpha = 0.3f;
             if (const int t = m_partTexture[p]; m_materials && t >= 0 && static_cast<std::size_t>(t) < m_textureAlpha.size()) {
@@ -918,16 +911,20 @@ void ModelCanvas::paintGL()
         glBindTexture(GL_TEXTURE_2D, 0);
         glDisable(GL_POLYGON_OFFSET_FILL);
     }
-    {
+    const bool allEdges = m_wireframe || !m_solid;
+    bool outlines = false;
+    for (std::size_t p = 0; p < mesh.parts.size() && !outlines; ++p)
+        outlines = partVisible(p) && overlay(p);
+    if (allEdges || outlines) {
         // Over faces: black, readable on every part; without faces: the text colour (black would vanish in dark mode).
         const QVector3D line = m_solid ? QVector3D(0, 0, 0) : rgb(palette().color(QPalette::Text));
-        const bool allEdges = m_wireframe || !m_solid;
+        makeEdges(allEdges);
         m_program.setUniformValue("lit", 0.0f);
         m_edges.bind();
-        for (std::size_t p = 0; p < mesh.parts.size() && p < m_edgeRanges.size(); ++p) {
+        for (std::size_t p = 0; p < mesh.parts.size(); ++p) {
             if (!partVisible(p) || !lodRange(p) || !(allEdges || overlay(p)))
                 continue;
-            const EdgeRange& e = m_edgeRanges[p][static_cast<std::size_t>(m_lod)];
+            const EdgeRange& e = m_edgeRanges[p];
             const QVector3D color = m_highlighted[p] ? accent
                                     : overlay(p)     ? ownColor(mesh.parts[p].color) * (dark ? 1.0f : 0.6f)
                                                      : line;
@@ -994,7 +991,7 @@ ModelView::ModelView(QWidget* parent)
       m_wireframe(new QCheckBox(tr("Wireframe"), this)), m_grid(new QCheckBox(tr("Grid"), this)),
       m_shadow(new QCheckBox(tr("Shadow"), this)), m_collision(new QCheckBox(tr("Collision"), this)),
       m_materials(new QCheckBox(tr("Materials"), this)),
-      m_paint(new QToolButton(this)), m_lod(new QComboBox(this)),
+      m_paint(new QToolButton(this)), m_lod(new QComboBox(this)), m_textureFiles(new TextureFileList(this)),
       m_animationBar(new QWidget(this)), m_skeletonLabel(new QLabel(this)), m_chooseAnimation(new QToolButton(this)),
       m_stepBack(new QToolButton(this)), m_playBack(new QToolButton(this)), m_pause(new QToolButton(this)),
       m_playForward(new QToolButton(this)), m_stepForward(new QToolButton(this)), m_speed(new QComboBox(this)),
@@ -1112,9 +1109,12 @@ ModelView::ModelView(QWidget* parent)
     viewLayout->setSpacing(0);
     viewLayout->addWidget(m_canvas, 0, 0);
     viewLayout->addWidget(options, 0, 0, Qt::AlignTop | Qt::AlignRight);
+    viewLayout->addWidget(m_textureFiles, 0, 0, Qt::AlignBottom | Qt::AlignRight);
     viewLayout->addWidget(m_animationBar, 1, 0);
     viewLayout->setRowStretch(0, 1);
     options->raise();
+    m_textureFiles->raise();
+    connect(m_textureFiles, &TextureFileList::fileRequested, this, &ModelView::fileRequested);
     m_splitter->addWidget(m_parts);
     m_splitter->addWidget(viewArea);
     m_splitter->setStretchFactor(0, 0);
@@ -1210,6 +1210,7 @@ void ModelView::setSkeleton(std::shared_ptr<const Skeleton> skeleton, const QStr
     m_skeleton = std::move(skeleton);
     m_animation.reset();
     m_frame = 0;
+    m_canvas->setBoneMatrices({});
     m_skeletonLabel->setText(m_skeleton ? tr("Skeleton: %1").arg(QFileInfo(source).completeBaseName().isEmpty()
                                                                       ? source
                                                                       : QFileInfo(source).completeBaseName())
@@ -1218,7 +1219,6 @@ void ModelView::setSkeleton(std::shared_ptr<const Skeleton> skeleton, const QStr
                                                 static_cast<int>(m_skeleton->bones.size()))
                                                  .arg(source)
                                            : QString());
-    buildInfluences();
     updateAnimationBar();
     showFrame(0);
 }
@@ -1226,6 +1226,8 @@ void ModelView::setSkeleton(std::shared_ptr<const Skeleton> skeleton, const QStr
 void ModelView::setAnimation(std::shared_ptr<const Animation> animation, const QString& source)
 {
     play(0);
+    if (animation && !m_animation) // which bones move what: only needed from now on
+        buildInfluences();
     m_animation = std::move(animation);
     m_frame = 0;
     m_chooseAnimation->setText(m_animation ? QFileInfo(source).fileName() : tr("Animation…"));
@@ -1243,11 +1245,8 @@ void ModelView::setAnimation(std::shared_ptr<const Animation> animation, const Q
 
 void ModelView::buildInfluences()
 {
-    if (!m_mesh || !m_skeleton) {
-        m_canvas->setSkinning({});
-        m_canvas->setBoneMatrices({});
+    if (!m_mesh || !m_skeleton)
         return;
-    }
     const Mesh& mesh = *m_mesh;
     std::vector<ModelCanvas::Influence> influences(mesh.vertexCount());
     // A rigid part follows the bone of its node, or of the nearest node above it that has one.
@@ -1312,8 +1311,12 @@ void ModelView::showFrame(float frame)
         frame = 0;
     }
     m_frame = frame;
-    const auto locals = anim::sample(*m_skeleton, m_animation.get(), frame);
-    m_canvas->setBoneMatrices(anim::skinMatrices(*m_skeleton, anim::worldMatrices(*m_skeleton, locals)));
+    if (m_animation) {
+        const auto locals = anim::sample(*m_skeleton, m_animation.get(), frame);
+        m_canvas->setBoneMatrices(anim::skinMatrices(*m_skeleton, anim::worldMatrices(*m_skeleton, locals)));
+    } else {
+        m_canvas->setBoneMatrices({}); // at rest, as the file has it
+    }
     {
         const QSignalBlocker block(m_timeline);
         m_timeline->setValue(static_cast<int>(frame));
@@ -1347,10 +1350,19 @@ void ModelView::setCamera(float yaw, float pitch, float zoom, std::optional<QVec
     m_canvas->setCamera(yaw, pitch, zoom, target);
 }
 
-void ModelView::setMesh(std::shared_ptr<const Mesh> mesh)
+void ModelView::setMesh(std::shared_ptr<const Mesh> mesh, bool keepView)
 {
+    using Name = std::pair<std::string, std::string>; // several parts can have the same: then all are shown or none
+    const auto nameOf = [](const Mesh::Part& part) { return Name(part.name, part.material); };
+    std::map<Name, bool> shown;
+    const int lod = m_lod->currentIndex();
+    if (keepView && m_mesh)
+        for (std::size_t i = 0; i < m_partItems.size(); ++i)
+            if (m_partItems[i])
+                shown[nameOf(m_mesh->parts[i])] = m_partItems[i]->checkState(0) == Qt::Checked;
+
     m_mesh = std::move(mesh);
-    m_canvas->setMesh(m_mesh);
+    m_canvas->setMesh(m_mesh, keepView);
     setSkeleton(nullptr, {});
     {
         const QSignalBlocker block(m_lod);
@@ -1371,7 +1383,16 @@ void ModelView::setMesh(std::shared_ptr<const Mesh> mesh)
                          });
     m_materials->setVisible(effects);
     m_paint->setVisible(effects);
+    m_textureFiles->setMesh(m_mesh.get());
     buildTree();
+    if (keepView) {
+        m_updatingTree = true;
+        for (std::size_t i = 0; i < m_partItems.size(); ++i)
+            if (const auto known = shown.find(nameOf(m_mesh->parts[i])); m_partItems[i] && known != shown.end())
+                m_partItems[i]->setCheckState(0, known->second ? Qt::Checked : Qt::Unchecked);
+        m_updatingTree = false;
+        m_lod->setCurrentIndex(std::min(lod, m_lod->count() - 1));
+    }
     applyVisibility();
     updateCounts();
 }

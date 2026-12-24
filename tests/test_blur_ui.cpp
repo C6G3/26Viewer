@@ -136,42 +136,17 @@ TEST_CASE("Real Blur fonts (set BLUR_DIR to enable)")
 TEST_CASE("Blur UI packs: textures listed, read and replaced in place")
 {
     // Two textures: an 8x8 DXT1 with two levels (the second 4x4) and a 4x4 greyscale one.
-    test::Writer names;
-    names.put("first", true);
-    names.put("second", true);
-    test::Writer records;
-    const auto record = [&](bool last, std::uint16_t name, std::uint32_t offset, std::uint32_t size, std::uint16_t format,
-                            std::uint16_t mips, std::uint16_t w, std::uint16_t h) {
-        records.put<std::uint16_t>(last ? 0 : 28);
-        records.put(name);
-        records.put(offset);
-        records.put<std::uint16_t>(1); // a texture
-        records.put<std::uint16_t>(0);
-        records.put(size);
-        records.put<std::uint32_t>(0);
-        records.put(format);
-        records.put(mips);
-        records.put(w);
-        records.put(h);
-    };
-    record(false, 0, 0, 32 + 8, 1, 4, 8, 8);  // says 4 levels; 2 are stored
-    record(true, 6, 40, 16, 7, 1, 4, 4);
-    test::Writer w;
-    w.put("2RZB");
-    w.put<std::uint8_t>(3);
-    w.put<std::uint8_t>(2);
-    w.put<std::uint16_t>(static_cast<std::uint16_t>(records.bytes.size() + names.bytes.size()));
-    w.put<std::uint32_t>(static_cast<std::uint32_t>(records.bytes.size()));
-    w.put<std::uint32_t>(56);
-    w.put<std::uint32_t>(0);
-    w.bytes.insert(w.bytes.end(), records.bytes.begin(), records.bytes.end());
-    w.bytes.insert(w.bytes.end(), names.bytes.begin(), names.bytes.end());
+    ByteBuffer counting;
     for (int i = 0; i < 56; ++i)
-        w.put<std::uint8_t>(static_cast<std::uint8_t>(i));
+        counting.push_back(static_cast<std::byte>(i));
+    const ByteBuffer file = test::uiPack({
+        {"first", 1, 4, 8, 8, ByteBuffer(counting.begin(), counting.begin() + 32 + 8)}, // says 4 levels; 2 are stored
+        {"second", 7, 1, 4, 4, ByteBuffer(counting.begin() + 40, counting.end())},
+    });
 
     const UiPackTextures pack;
-    REQUIRE(pack.canRead("bpr", w.bytes));
-    auto list = pack.list(w.bytes);
+    REQUIRE(pack.canRead("bpr", file));
+    auto list = pack.list(file);
     REQUIRE(list);
     REQUIRE(list->size() == 2);
     CHECK((*list)[0].name == "first");
@@ -179,7 +154,7 @@ TEST_CASE("Blur UI packs: textures listed, read and replaced in place")
     CHECK((*list)[0].mipCount == 2);
     CHECK((*list)[1].name == "second");
     CHECK((*list)[1].format == image::PixelFormat::L8);
-    auto grey = pack.surfaces(w.bytes, 1);
+    auto grey = pack.surfaces(file, 1);
     REQUIRE(grey);
     REQUIRE(grey->data.size() == 16);
     CHECK(std::to_integer<int>(grey->data[0]) == 40);
@@ -187,13 +162,13 @@ TEST_CASE("Blur UI packs: textures listed, read and replaced in place")
     // Replacing keeps everything else byte for byte.
     image::Surfaces changed = *grey;
     changed.data.assign(16, std::byte{0x7F});
-    auto replaced = pack.replace(w.bytes, 1, changed);
+    auto replaced = pack.replace(file, 1, changed);
     REQUIRE(replaced);
-    CHECK(replaced->size() == w.bytes.size());
+    CHECK(replaced->size() == file.size());
     CHECK(pack.surfaces(*replaced, 1)->data == changed.data);
-    CHECK(pack.surfaces(*replaced, 0)->data == pack.surfaces(w.bytes, 0)->data);
+    CHECK(pack.surfaces(*replaced, 0)->data == pack.surfaces(file, 0)->data);
     changed.width = 8; // must stay the same size
-    CHECK_FALSE(pack.replace(w.bytes, 1, changed));
+    CHECK_FALSE(pack.replace(file, 1, changed));
 }
 
 TEST_CASE("Real Blur UI packs (set BLUR_DIR to enable)")

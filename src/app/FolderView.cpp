@@ -8,6 +8,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMenu>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QToolButton>
 #include <QTreeView>
@@ -70,15 +71,15 @@ FolderView::FolderView(VfsModel* model, QWidget* parent)
     titles->setSpacing(2);
     titles->addWidget(m_title);
     titles->addWidget(m_path);
-    auto* titleRow = new QHBoxLayout;
-    titleRow->setSpacing(6);
-    titleRow->addWidget(m_up, 0, Qt::AlignTop);
-    titleRow->addLayout(titles, 1);
+    m_titleRow = new QHBoxLayout;
+    m_titleRow->setSpacing(6);
+    m_titleRow->addWidget(m_up, 0, Qt::AlignTop);
+    m_titleRow->addLayout(titles, 1);
 
     auto* header = new QVBoxLayout;
     header->setContentsMargins(8, 10, 12, 6);
     header->setSpacing(2);
-    header->addLayout(titleRow);
+    header->addLayout(m_titleRow);
     header->addSpacing(6);
     header->addWidget(m_banner);
 
@@ -150,6 +151,22 @@ void FolderView::setFolder(const VfsNode* folder)
     m_folder = folder;
     clearSelection();
     updateRoot();
+}
+
+void FolderView::refresh()
+{
+    const int place = m_list->verticalScrollBar()->value();
+    updateRoot();
+    m_list->verticalScrollBar()->setValue(place);
+}
+
+void FolderView::addHeaderButton(QAction* action)
+{
+    auto* button = new QToolButton(this);
+    button->setDefaultAction(action);
+    button->setIconSize(m_up->iconSize());
+    button->setAutoRaise(true);
+    m_titleRow->addWidget(button, 0, Qt::AlignTop);
 }
 
 void FolderView::setPlaceholder(const QString& title, const QString& text)

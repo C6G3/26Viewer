@@ -19,9 +19,29 @@ namespace viewer::app {
 
 namespace {
 
+// What each row of the list knows about its game.
+constexpr int kIdRole = Qt::UserRole;
+constexpr int kFolderRole = Qt::UserRole + 1;
+
 QString settingsKey(const Game& game)
 {
     return QStringLiteral("games/%1/path").arg(toQString(game.info().id));
+}
+
+/// Where the game was last time, else the first of its usual places that has it.
+QString knownFolder(const Game& game)
+{
+    if (const QString saved = QSettings().value(settingsKey(game)).toString(); !saved.isEmpty())
+        return saved;
+    for (const auto& candidate : game.suggestInstallPaths())
+        if (game.detectInstall(candidate))
+            return QDir::toNativeSeparators(toQString(candidate));
+    return {};
+}
+
+std::filesystem::path cleanPath(const QString& typed)
+{
+    return toPath(QDir::cleanPath(typed.trimmed()));
 }
 
 } // namespace
@@ -39,9 +59,7 @@ GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     headingFont.setWeight(QFont::DemiBold);
     heading->setFont(headingFont);
 
-    auto* hint = new QLabel(tr("Games available in this build. Add more by creating a module under "
-                               "src/games/ and listing it in VIEWER_GAMES."),
-                            this);
+    auto* hint = new QLabel(tr("Choose the game, then the folder it is installed in."), this);
     hint->setWordWrap(true);
     hint->setForegroundRole(QPalette::PlaceholderText);
 
@@ -50,13 +68,13 @@ GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     m_list->setMinimumHeight(140);
     for (const auto& game : games.games()) {
         const auto& info = game->info();
-        auto* item = new QListWidgetItem(icons::appIcon(),
-                                         QStringLiteral("%1\n%2 · %3").arg(toQString(info.title),
+        auto* item = new QListWidgetItem(QStringLiteral("%1\n%2 · %3").arg(toQString(info.title),
                                                                            toQString(info.developer))
                                              .arg(info.year),
                                          m_list);
         item->setToolTip(toQString(info.description));
-        item->setData(Qt::UserRole, toQString(info.id));
+        item->setData(kIdRole, toQString(info.id));
+        setFolder(*item, *game, knownFolder(*game));
     }
 
     auto* browseButton = new QPushButton(tr("Browse…"), this);
@@ -103,7 +121,7 @@ GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     const QString last = QSettings().value("games/last").toString();
     int row = 0;
     for (int i = 0; i < m_list->count(); ++i)
-        if (m_list->item(i)->data(Qt::UserRole).toString() == last)
+        if (m_list->item(i)->data(kIdRole).toString() == last)
             row = i;
     m_list->setCurrentRow(row);
     if (m_list->count() == 0)
@@ -113,32 +131,29 @@ GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
 const Game* GamePickerDialog::selectedGame() const
 {
     const auto* item = m_list->currentItem();
-    return item ? m_games.find(item->data(Qt::UserRole).toString().toStdString()) : nullptr;
+    return item ? m_games.find(item->data(kIdRole).toString().toStdString()) : nullptr;
 }
 
 std::filesystem::path GamePickerDialog::installPath() const
 {
-    return toPath(QDir::cleanPath(m_path->text().trimmed()));
+    return cleanPath(m_path->text());
 }
 
 void GamePickerDialog::onGameChanged()
 {
-    const Game* game = selectedGame();
-    if (!game) {
-        validate();
-        return;
-    }
-    QString path = QSettings().value(settingsKey(*game)).toString();
-    if (path.isEmpty()) {
-        for (const auto& candidate : game->suggestInstallPaths()) {
-            if (game->detectInstall(candidate)) {
-                path = QDir::toNativeSeparators(toQString(candidate));
-                break;
-            }
-        }
-    }
-    m_path->setText(path);
-    validate();
+    if (const auto* item = m_list->currentItem())
+        m_path->setText(item->data(kFolderRole).toString());
+    validate(); // (setText() says nothing when both games have the same folder)
+}
+
+bool GamePickerDialog::setFolder(QListWidgetItem& row, const Game& game, const QString& folder)
+{
+    const auto directory = cleanPath(folder);
+    const bool found = !directory.empty() && game.detectInstall(directory);
+    const QIcon exeIcon = found ? icons::ofFile(directory / game.info().executable) : QIcon();
+    row.setData(kFolderRole, folder);
+    row.setIcon(exeIcon.isNull() ? icons::appIcon() : exeIcon);
+    return found;
 }
 
 void GamePickerDialog::validate()
@@ -152,13 +167,14 @@ void GamePickerDialog::validate()
         m_status->setText(tr("No game modules were compiled into this build."));
         return;
     }
+    const bool found = setFolder(*m_list->currentItem(), *game, text);
     const QString title = toQString(game->info().title);
     if (text.isEmpty())
         m_status->setText(tr("Choose the folder where %1 is installed.").arg(title));
     else if (!exists)
         m_status->setText(tr("⚠ That folder does not exist."));
-    else if (game->detectInstall(installPath()))
-        m_status->setText(tr("✔ %1 install detected.").arg(title));
+    else if (found)
+        m_status->setText(tr("✔ This is a %1 folder.").arg(title));
     else
         m_status->setText(tr("⚠ This doesn't look like a %1 install — loose files will still be shown.").arg(title));
 }

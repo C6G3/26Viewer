@@ -163,7 +163,7 @@ struct Track {
 
 bool SkeletonFileDecoder::canDecode(std::string_view extension, ByteSpan data) const
 {
-    return extension == "skeleton" && data.size() >= 8 && loadScalar<std::uint32_t>(data, 0) == kSkeletonVersion;
+    return extension == this->extension() && data.size() >= 8 && loadScalar<std::uint32_t>(data, 0) == kSkeletonVersion;
 }
 
 Result<Skeleton> SkeletonFileDecoder::decode(ByteSpan data) const
@@ -196,7 +196,7 @@ Result<Skeleton> SkeletonFileDecoder::decode(ByteSpan data) const
 
 bool CycleDecoder::canDecode(std::string_view extension, ByteSpan data) const
 {
-    if (extension != "cycle" || data.size() < 0x70)
+    if (extension != this->extension() || data.size() < 0x70)
         return false;
     const auto version = loadScalar<std::uint32_t>(data, 0);
     return version == kCycleVersion || version == kOldCycleVersion;

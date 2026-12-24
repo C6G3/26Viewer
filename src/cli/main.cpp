@@ -5,12 +5,14 @@
 #include "games/GameModules.hpp"
 #include "viewer/core/GameRegistry.hpp"
 #include "viewer/core/Mesh.hpp"
+#include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 #include "viewer/core/Vfs.hpp"
 
-#include <format>
-
+#include <algorithm>
 #include <chrono>
+#include <format>
+#include <ranges>
 #include <iostream>
 #include <filesystem>
 #include <print>
@@ -76,21 +78,39 @@ Usage:
   26viewer-cli replace <archive> <entry path> <new file>
                                                   Replace one file inside an archive (keeps its name);
                                                   a .txt from `decompile` (edited) is compiled back first
+  26viewer-cli add     <archive> <file or folder> [folder in the archive]
+                                                  Put files into an archive (replacing those with the
+                                                  same name); archives inside it are part of the path
+  26viewer-cli remove  <archive> <path>           Take a file or folder out
+  26viewer-cli rename  <archive> <path> <new name>
+  26viewer-cli mkdir   <archive> <path>           Make an empty folder in an archive
+  26viewer-cli create  <new archive>              Make an empty archive (of the kind its extension says),
+                                                  on the disk or, as <archive>/<path>, inside another
+  26viewer-cli compact <archive>                  Write an archive anew without the gaps changes leave
+                                                  add --anyway to change one of the game's own archives
+  26viewer-cli pack    <folder> <new archive>     Make an archive of a folder; folders in it that are called
+                                                  like archives (x64/vehicles.rpf) become archives in it
+  26viewer-cli copy-to-mods <file of the game>    Copy one of the game's own archives to where a mod
+                                                  loader looks first (GTA V: the "mods" folder)
+  26viewer-cli textures <folder> <new file>       Make a texture file (.ytd) of the .dds and .png in a
+                                                  folder
   26viewer-cli backup  <file>                     Save the original in the game's backup folder
                                                   (<game>/backup/...; once, never overwritten)
   26viewer-cli media   <archive|game dir> [filter] [out]
                                                   Decode every audio bank and model (sanity check);
                                                   with <out>, also write sounds as .wav and models as .obj
   26viewer-cli decompile <archive|game dir> [filter] [out]
-                                                  Turn binary data (Blur audio entities) into text:
+                                                  Turn binary data files into readable text:
                                                   printed, or written as .txt files under <out>
   26viewer-cli hash <archive|game dir> <name or number>
                                                   The game's numbers for a name (text ids, archive
                                                   path hashes), or the names behind a number
-  26viewer-cli mcp <archive|game dir> [--allow-edits]
+  26viewer-cli mcp <archive|game dir> [--allow-edits] [--guides <folder>]
                                                   Run as an MCP server for AI assistants (Claude,
                                                   VS Code, Cursor…) over stdin/stdout; read-only
-                                                  unless --allow-edits)");
+                                                  unless --allow-edits. Its guides for bigger jobs
+                                                  come from the "agents" folder beside this program,
+                                                  or from --guides)");
     return 2;
 }
 
@@ -132,8 +152,10 @@ Result<const VfsNode*> mount(Session& s, const fs::path& target)
                 g->registerContent(s.content);
         }
         MountOptions options;
-        if (s.game)
+        if (s.game) {
             options.ignoredDirectories = s.game->ignoredDirectories();
+            options.loadOrder = [game = s.game](std::string_view path) { return game->loadOrder(path); };
+        }
         auto report = s.vfs.mountDirectory(target, s.content, options);
         for (const auto& w : report.warnings)
             std::println(stderr, "warning: {}", w.message);
@@ -256,7 +278,7 @@ int cmdExtract(const fs::path& target, const fs::path& outDir, const std::string
     return failed == 0 ? 0 : 1;
 }
 
-int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::path& newFile)
+int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::path& newFile, bool anyway)
 {
     Session s;
     auto node = mount(s, archive);
@@ -271,6 +293,11 @@ int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::
             target = f;
     if (!target) {
         std::println(stderr, "error: '{}' not found in the archive", entryPath);
+        return 1;
+    }
+    if (const std::string warning = target->archive() ? target->archive()->changeWarning() : std::string{};
+        !warning.empty() && !anyway) {
+        std::println(stderr, "error: {} (--anyway changes it all the same; copy-to-mods makes the copy)", warning);
         return 1;
     }
     // A .txt for a file shown decompiled (game tables…): compile its values back.
@@ -323,6 +350,241 @@ int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::
     return 0;
 }
 
+/// The node at `path` below `top` (archives inside archives included), or null.
+const VfsNode* nodeAt(const VfsNode& top, std::string_view path)
+{
+    const VfsNode* node = &top;
+    const std::string clean = normalizeArchivePath(path);
+    for (std::size_t at = 0; node && at < clean.size();) {
+        const std::size_t end = std::min(clean.find('/', at), clean.size());
+        node = node->child(clean.substr(at, end - at));
+        at = end + 1;
+    }
+    return node;
+}
+
+/// The deepest folder or archive on the way to `path` that is there, and what is left of the path.
+std::pair<const VfsNode*, std::string> folderFor(const VfsNode& top, std::string_view path)
+{
+    const VfsNode* node = &top;
+    std::string rest = normalizeArchivePath(path);
+    while (!rest.empty()) {
+        const std::size_t end = std::min(rest.find('/'), rest.size());
+        const VfsNode* next = node->child(rest.substr(0, end));
+        if (!next || next->isFile())
+            break;
+        node = next;
+        rest.erase(0, std::min(end + 1, rest.size()));
+    }
+    return {node, rest};
+}
+
+int reportChange(const Result<ReplaceReport>& report, std::string_view done)
+{
+    if (!report) {
+        std::println(stderr, "error: {}", report.error().message);
+        return 1;
+    }
+    std::println("{}", done);
+    if (report->backup.empty())
+        std::println(stderr, "note: there is no backup of this archive");
+    for (const auto& w : report->warnings)
+        std::println(stderr, "note: {}", w);
+    return 0;
+}
+
+/// add, remove, rename, mkdir, create (inside an archive): one change to an archive.
+int cmdChange(const std::string& command, const std::vector<std::string>& args, bool anyway)
+{
+    // create: the archive is the part of the path that is a file already.
+    fs::path archive = toPath(args[0]);
+    std::string inner = args.size() > 1 ? args[1] : std::string{};
+    if (command == "create") {
+        std::error_code ec;
+        fs::path rest = archive.filename();
+        for (archive = archive.parent_path(); !archive.empty() && !fs::is_regular_file(archive, ec);
+             archive = archive.parent_path()) {
+            rest = archive.filename() / rest;
+            if (archive == archive.parent_path())
+                break;
+        }
+        inner = toUtf8(rest);
+        std::ranges::replace(inner, '\\', '/');
+    }
+    Session s;
+    auto top = mount(s, archive);
+    if (!top) {
+        std::println(stderr, "error: {}", top.error().message);
+        return 1;
+    }
+    if (const std::string warning = (*top)->archive() ? (*top)->archive()->changeWarning() : std::string{};
+        !warning.empty() && !anyway) {
+        std::println(stderr, "error: {} (--anyway changes it all the same; copy-to-mods makes the copy)", warning);
+        return 1;
+    }
+    if (command == "add") {
+        const std::string into = args.size() > 2 ? args[2] : std::string{};
+        const auto [folder, rest] = folderFor(**top, into);
+        const fs::path source = toPath(args[1]);
+        auto changes = pack::files(std::span(&source, 1), rest, s.content);
+        if (!changes) {
+            std::println(stderr, "error: {}", changes.error().message);
+            return 1;
+        }
+        const std::size_t count = changes->size();
+        return reportChange(s.vfs.change(*folder, std::move(*changes)), std::format("added {} file(s)", count));
+    }
+    if (command == "mkdir" || command == "create") {
+        const auto [folder, rest] = folderFor(**top, inner);
+        if (rest.empty()) {
+            std::println(stderr, "error: '{}' is there already", inner);
+            return 1;
+        }
+        ArchiveChange change{.kind = ArchiveChange::Kind::AddFolder, .path = rest, .name = {}, .data = {}};
+        if (command == "create") {
+            if (const ArchiveFormat* format = pack::newArchiveFormat(toPath(rest), s.content))
+                change = {.kind = ArchiveChange::Kind::Write, .path = rest, .name = {}, .data = *format->emptyArchive()};
+            if (change.data.empty()) {
+                std::println(stderr, "error: no kind of archive that can be made is called '{}'", rest);
+                return 1;
+            }
+        }
+        return reportChange(s.vfs.change(*folder, {std::move(change)}), std::format("made {}", inner));
+    }
+    const VfsNode* node = nodeAt(**top, inner);
+    if (!node || node == *top) {
+        std::println(stderr, "error: '{}' isn't in the archive", inner);
+        return 1;
+    }
+    if (command == "remove")
+        return reportChange(s.vfs.change(*node->parent(), {Vfs::removing(*node)}), std::format("removed {}", inner));
+    return reportChange(s.vfs.change(*node->parent(), {Vfs::renaming(*node, args[2])}), std::format("renamed {} to {}", inner, args[2]));
+}
+
+int cmdCreate(const fs::path& target)
+{
+    std::error_code ec;
+    if (fs::exists(target, ec)) {
+        std::println(stderr, "error: {} is there already", toUtf8(target));
+        return 1;
+    }
+    Session s;
+    registerBuiltinGames(s.games);
+    for (const auto& g : s.games.games())
+        g->registerContent(s.content);
+    if (const ArchiveFormat* format = pack::newArchiveFormat(target, s.content)) {
+        if (auto ok = writeFile(target, *format->emptyArchive()); !ok) {
+            std::println(stderr, "error: {}", ok.error().message);
+            return 1;
+        }
+        std::println("made {} ({})", toUtf8(target), format->name());
+        return 0;
+    }
+    std::println(stderr, "error: no kind of archive that can be made has the extension .{}", extensionOf(target));
+    return 1;
+}
+
+int cmdPack(const fs::path& folder, const fs::path& target)
+{
+    std::error_code ec;
+    if (fs::exists(target, ec)) {
+        std::println(stderr, "error: {} is there already", toUtf8(target));
+        return 1;
+    }
+    Session s;
+    registerBuiltinGames(s.games);
+    for (const auto& g : s.games.games())
+        g->registerContent(s.content);
+    if (const auto ok = pack::archive(folder, target, s.content); !ok) {
+        std::println(stderr, "error: {}", ok.error().message);
+        return 1;
+    }
+    std::println("made {} ({})", toUtf8(target), formatSize(fs::file_size(target, ec)));
+    return 0;
+}
+
+int cmdCompact(const fs::path& target)
+{
+    Session s;
+    auto top = mount(s, target);
+    if (!top || !(*top)->archive()) {
+        std::println(stderr, "error: {}", top ? "not an archive" : top.error().message);
+        return 1;
+    }
+    const std::uint64_t wasted = (*top)->archive()->wastedBytes();
+    if (wasted == 0) {
+        std::println("nothing to tidy up");
+        return 0;
+    }
+    const auto report = (*top)->archive()->compact();
+    if (!report) {
+        std::println(stderr, "error: {}", report.error().message);
+        return 1;
+    }
+    std::println("{}: {}", toUtf8(target), report->storage);
+    return 0;
+}
+
+int cmdCopyToMods(const fs::path& file)
+{
+    GameRegistry games;
+    registerBuiltinGames(games);
+    std::error_code ec;
+    const fs::path source = fs::absolute(file, ec).lexically_normal();
+    const fs::path install = gameFolderOf(games, source);
+    const Game* game = install.empty() ? nullptr : games.detect(install);
+    const auto copy = game ? game->modCopyOf(install, source) : std::nullopt;
+    if (!copy) {
+        std::println(stderr, "error: there is no other place for a changed copy of {}", toUtf8(source));
+        return 1;
+    }
+    if (fs::exists(*copy, ec)) {
+        std::println("there is a copy already: {}", toUtf8(*copy));
+        return 0;
+    }
+    fs::create_directories(copy->parent_path(), ec);
+    if (!fs::copy_file(source, *copy, ec)) {
+        std::println(stderr, "error: copying failed: {}", ec.message());
+        return 1;
+    }
+    fs::permissions(*copy, fs::perms::owner_write, fs::perm_options::add, ec); // game files are often read-only
+    std::println("copied to {}", toUtf8(*copy));
+    return 0;
+}
+
+int cmdTextures(const fs::path& folder, const fs::path& target)
+{
+    ContentRegistry content;
+    GameRegistry games;
+    registerBuiltinGames(games);
+    for (const auto& g : games.games())
+        g->registerContent(content);
+    auto textures = pack::textures(folder);
+    if (!textures) {
+        std::println(stderr, "error: {}", textures.error().message);
+        return 1;
+    }
+    std::string problem = std::format("no kind of texture file that can be made has the extension .{}", extensionOf(target));
+    for (const auto& format : content.textureDictionaries()) {
+        auto file = format->rebuild({}, *textures);
+        if (!file) {
+            if (file.error().code != ErrorCode::Unsupported || problem.empty())
+                problem = file.error().message;
+            continue;
+        }
+        if (!format->canRead(extensionOf(target), *file))
+            continue;
+        if (auto ok = writeFile(target, *file); !ok) {
+            std::println(stderr, "error: {}", ok.error().message);
+            return 1;
+        }
+        std::println("{}: {} texture(s), {}", toUtf8(target), textures->size(), formatSize(file->size()));
+        return 0;
+    }
+    std::println(stderr, "error: {}", problem);
+    return 1;
+}
+
 int cmdBackup(const fs::path& file)
 {
     GameRegistry games;
@@ -370,8 +632,7 @@ int cmdDecompile(const fs::path& target, const std::string& filter, const fs::pa
             std::print("{}", *text);
             continue;
         }
-        fs::path dest = outDir / sanitizeRelativePath(node->virtualPath());
-        dest.replace_extension(".txt");
+        const fs::path dest = textPath(*node, outDir / sanitizeRelativePath(node->virtualPath()));
         if (auto ok = writeFile(dest, asBytes(*text)); !ok) {
             ++failures;
             std::println(stderr, "FAIL {}: {}", node->virtualPath(), ok.error().message);
@@ -400,7 +661,26 @@ int cmdHash(const fs::path& target, const std::string& query)
     return matches.empty() ? 1 : 0;
 }
 
-int cmdMcp(const fs::path& target, bool allowEdits)
+/// The folder with the guides for AI assistants ("agents", in the project "private/agents"):
+/// beside this program, or above it when it runs from a build folder. Empty when there is none.
+fs::path agentsFolder()
+{
+    std::error_code ec;
+#ifdef _WIN32
+    std::wstring name(32'768, L'\0');
+    name.resize(::GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size())));
+    fs::path folder = fs::path(name).parent_path();
+#else
+    fs::path folder = fs::read_symlink("/proc/self/exe", ec).parent_path();
+#endif
+    for (int level = 0; level < 6 && !folder.empty(); ++level, folder = folder.parent_path())
+        for (const fs::path& guides : {folder / "agents", folder / "private" / "agents"})
+            if (fs::exists(guides / "README.md", ec))
+                return guides;
+    return {};
+}
+
+int cmdMcp(const fs::path& target, bool allowEdits, const fs::path& guides)
 {
 #ifdef _WIN32
     // Messages are UTF-8 lines: no CR/LF translation of the text mode.
@@ -409,7 +689,7 @@ int cmdMcp(const fs::path& target, bool allowEdits)
 #endif
     std::println(stderr, "26viewer MCP server on {} ({}); waiting for a client on stdin", toUtf8(target),
                  allowEdits ? "edits allowed" : "read-only");
-    mcp::Server server({target, allowEdits, VIEWER_VERSION});
+    mcp::Server server({target, allowEdits, VIEWER_VERSION, guides});
     server.run(std::cin, std::cout);
     return 0;
 }
@@ -479,6 +759,9 @@ int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& 
             }
             ++models;
             triangles += mesh->triangleCount();
+            if (mesh->emptyBuffers)
+                report(std::format("{} vertex or index buffer(s) with nothing in them, which the game can't load",
+                                   mesh->emptyBuffers));
             if (!outDir.empty()) {
                 const fs::path dest = mesh::objPath(outDir / sanitizeRelativePath(node->virtualPath()));
                 const std::string obj = mesh::toObj(*mesh);
@@ -517,15 +800,51 @@ int main(int argc, char** argv)
         return cmdExtract(toPath(args[2]), toPath(args[3]), arg(4));
     if (cmd == "backup")
         return cmdBackup(toPath(args[2]));
+    std::vector<std::string> plain(args.begin() + 2, args.end());
+    const bool anyway = std::erase(plain, "--anyway") > 0;
+    if ((cmd == "add" || cmd == "remove" || cmd == "mkdir") && plain.size() >= 2)
+        return cmdChange(cmd, plain, anyway);
+    if (cmd == "rename" && plain.size() == 3)
+        return cmdChange(cmd, plain, anyway);
+    if (cmd == "create") {
+        // "<archive on the disk>/<path>": inside that one.
+        std::error_code ec;
+        for (fs::path above = toPath(plain[0]).parent_path(); !above.empty(); above = above.parent_path()) {
+            if (fs::is_regular_file(above, ec))
+                return cmdChange(cmd, plain, anyway);
+            if (above == above.parent_path())
+                break;
+        }
+        return cmdCreate(toPath(plain[0]));
+    }
+    if (cmd == "compact")
+        return cmdCompact(toPath(plain[0]));
+    if (cmd == "copy-to-mods")
+        return cmdCopyToMods(toPath(plain[0]));
+    if (cmd == "pack" && plain.size() == 2)
+        return cmdPack(toPath(plain[0]), toPath(plain[1]));
+    if (cmd == "textures" && plain.size() == 2)
+        return cmdTextures(toPath(plain[0]), toPath(plain[1]));
     if (cmd == "decompile")
         return cmdDecompile(toPath(args[2]), arg(3), args.size() >= 5 ? toPath(args[4]) : fs::path{});
     if (cmd == "media")
         return cmdMedia(toPath(args[2]), arg(3), args.size() >= 5 ? toPath(args[4]) : fs::path{});
-    if (cmd == "mcp")
-        return cmdMcp(toPath(args[2]), args.size() >= 4 && args[3] == "--allow-edits");
+    if (cmd == "mcp") {
+        bool allowEdits = false;
+        fs::path guides = agentsFolder();
+        for (std::size_t i = 3; i < args.size(); ++i) {
+            if (args[i] == "--allow-edits")
+                allowEdits = true;
+            else if (args[i] == "--guides" && i + 1 < args.size())
+                guides = toPath(args[++i]);
+            else
+                return usage();
+        }
+        return cmdMcp(toPath(args[2]), allowEdits, guides);
+    }
     if (cmd == "hash" && args.size() >= 4)
         return cmdHash(toPath(args[2]), args[3]);
     if (cmd == "replace" && args.size() >= 5)
-        return cmdReplace(toPath(args[2]), args[3], toPath(args[4]));
+        return cmdReplace(toPath(args[2]), args[3], toPath(args[4]), std::ranges::contains(args, "--anyway"));
     return usage();
 }

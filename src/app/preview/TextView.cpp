@@ -2,20 +2,23 @@
 
 #include "../Icons.hpp"
 #include "../QtConvert.hpp"
+#include "../Theme.hpp"
 #include "SyntaxHighlighter.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTextBlock>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace viewer::app {
 
@@ -52,9 +55,7 @@ QToolButton* barButton(const QIcon& icon, const QString& text, QWidget* parent)
 
 CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent), m_gutter(new Gutter(this))
 {
-    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    mono.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"), mono.family()});
-    setFont(mono);
+    setFont(monospaceFont());
     setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
     setAcceptDrops(false); // dropped files go to the window (replace)
 
@@ -369,12 +370,21 @@ TextView::TextView(QWidget* parent)
     setReadOnly(true);
 }
 
-void TextView::setText(const QString& text, TextSyntax syntax, const QString& info)
+void TextView::setText(const QString& text, TextSyntax syntax, const QString& info, bool keepView)
 {
     // Large files: no colour coding (it would freeze the window).
     const bool tooBig = text.size() > kHighlightLimit;
+    const int place = m_editor->textCursor().position();
+    const int down = m_editor->verticalScrollBar()->value(), right = m_editor->horizontalScrollBar()->value();
     m_highlighter->setSyntax(TextSyntax::Plain); // don't highlight while the text goes in
     m_editor->setPlainText(text);
+    if (keepView) {
+        QTextCursor cursor = m_editor->textCursor();
+        cursor.setPosition(std::min(place, m_editor->document()->characterCount() - 1));
+        m_editor->setTextCursor(cursor);
+        m_editor->verticalScrollBar()->setValue(down);
+        m_editor->horizontalScrollBar()->setValue(right);
+    }
     m_syntax->setEnabled(!tooBig);
     setSyntax(tooBig ? TextSyntax::Plain : syntax);
     setInfo(tooBig ? info + tr("  ·  colour coding off (large file)") : info);

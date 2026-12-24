@@ -6,26 +6,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+
 using namespace viewer;
 namespace fs = std::filesystem;
-
-namespace {
-
-struct TempDir {
-    fs::path path;
-    explicit TempDir(const std::string& name) : path(fs::temp_directory_path() / ("26viewer_test_" + name))
-    {
-        fs::remove_all(path);
-        fs::create_directories(path / "sub");
-    }
-    ~TempDir()
-    {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-};
-
-} // namespace
+using test::TempDir;
 
 TEST_CASE("SHA-1 test vectors")
 {
@@ -118,4 +103,50 @@ TEST_CASE("Loose files: mount, replace with backup, restore")
     REQUIRE(restoreBackup(dir.path / "sub" / "a.txt", dir.path));
     const auto older = readFile(dir.path / "sub" / "a.txt").value();
     CHECK(std::string(reinterpret_cast<const char*>(older.data()), older.size()) == "older");
+}
+
+TEST_CASE("Loose files: folders with nothing in them show, skipped ones don't")
+{
+    TempDir dir("vfs_empty_folders");
+    fs::create_directories(dir.path / "mods" / "new pack");
+    fs::create_directories(dir.path / "cache" / "old");
+    fs::create_directories(dir.path / "backup" / "old");
+    Vfs vfs;
+    vfs.mountDirectory(dir.path, ContentRegistry{}, {.ignoredDirectories = {"cache"}, .loadOrder = {}, .onArchive = {}});
+    REQUIRE(vfs.root().children().size() == 2); // and TempDir's "sub"
+    const VfsNode* mods = vfs.root().child("mods");
+    REQUIRE(mods);
+    const VfsNode* pack = mods->child("new pack");
+    REQUIRE(pack);
+    CHECK(pack->kind() == VfsNode::Kind::Folder);
+    CHECK(pack->fileCount() == 0);
+}
+
+TEST_CASE("Loose files: what decompilers and hash tools get to know about them")
+{
+    TempDir dir("context");
+    for (const char* name : {"car.bin", "car.txt", "Other.dat"})
+        REQUIRE(writeFile(dir.path / "sub" / name, asBytes("x")));
+
+    ContentRegistry content;
+    Vfs vfs;
+    REQUIRE(vfs.mountDirectory(dir.path, content).files == 3);
+    const VfsNode& sub = *vfs.root().children().at(0);
+    const auto find = [&](std::string_view name) -> const VfsNode& {
+        for (const auto& child : sub.children())
+            if (child->name() == name)
+                return *child;
+        FAIL("not mounted: " << name);
+        return sub;
+    };
+
+    CHECK(vfs.decompileContext(find("car.bin")).fileName == "car.bin");
+    auto paths = vfs.hashToolContext().loosePaths();
+    std::ranges::sort(paths);
+    CHECK(paths == std::vector<std::string>{"sub", "sub/Other.dat", "sub/car.bin", "sub/car.txt"});
+    CHECK(vfs.hashToolContext().archivePaths().empty());
+
+    // "car.txt" is taken by another file of the folder.
+    CHECK(textPath(find("car.bin"), "out/car.bin") == fs::path("out/car.bin.txt"));
+    CHECK(textPath(find("Other.dat"), "out/Other.dat") == fs::path("out/Other.txt"));
 }

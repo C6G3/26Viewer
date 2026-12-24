@@ -6,6 +6,8 @@
 
 #include <vector>
 
+class QAction;
+class QHBoxLayout;
 class QLabel;
 class QStackedWidget;
 class QToolButton;
@@ -31,6 +33,11 @@ public:
     /// Shows the contents of `folder` (a container node, or null for nothing).
     void setFolder(const VfsNode* folder);
     [[nodiscard]] const VfsNode* folder() const noexcept { return m_folder; }
+    /// Something in the open folder may have come, gone or changed: brings the header and an empty list up to date
+    /// (the rows follow the model). The selection and the place in the list stay.
+    void refresh();
+    /// Puts a button for `action` into the corner next to the folder's name.
+    void addHeaderButton(QAction* action);
     /// Shown above the list while no folder is set.
     void setPlaceholder(const QString& title, const QString& text);
 
@@ -70,6 +77,7 @@ private:
     QString m_placeholderText;
     QByteArray m_headerState; ///< Column layout carried across model resets.
 
+    QHBoxLayout* m_titleRow;
     QToolButton* m_up;
     QLabel* m_title;
     QLabel* m_path;

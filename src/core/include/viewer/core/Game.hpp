@@ -3,6 +3,7 @@
 #include "viewer/core/ContentRegistry.hpp"
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,24 @@ public:
 
     /// Adds this game's archive formats, decoders and file types.
     virtual void registerContent(ContentRegistry& registry) const = 0;
+
+    /// Of several files with the same name the game uses the one in the place with
+    /// the highest number: "mods/update/update.rpf/x64/…" before "x64e.rpf/…".
+    [[nodiscard]] virtual int loadOrder(std::string_view virtualPath) const
+    {
+        (void)virtualPath;
+        return 0;
+    }
+
+    /// Where a copy of the game's own `file` goes to be changed there instead, for games
+    /// with a place for that ("<install>/mods/…"). Nothing: the file itself is changed.
+    [[nodiscard]] virtual std::optional<std::filesystem::path> modCopyOf(const std::filesystem::path& install,
+                                                                         const std::filesystem::path& file) const
+    {
+        (void)install;
+        (void)file;
+        return std::nullopt;
+    }
 
     /// Directories (relative to the install) to skip while scanning, e.g. caches.
     [[nodiscard]] virtual std::vector<std::string> ignoredDirectories() const { return {}; }

@@ -8,6 +8,7 @@ namespace viewer::games::blur {
 class SkeletonFileDecoder final : public SkeletonDecoder {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "Blur skeleton"; }
+    [[nodiscard]] std::string_view extension() const noexcept override { return "skeleton"; }
     [[nodiscard]] bool canDecode(std::string_view extension, ByteSpan data) const override;
     [[nodiscard]] Result<Skeleton> decode(ByteSpan data) const override;
 };
@@ -16,6 +17,7 @@ public:
 class CycleDecoder final : public AnimationDecoder {
 public:
     [[nodiscard]] std::string_view name() const noexcept override { return "Blur animation cycle"; }
+    [[nodiscard]] std::string_view extension() const noexcept override { return "cycle"; }
     [[nodiscard]] bool canDecode(std::string_view extension, ByteSpan data) const override;
     [[nodiscard]] Result<Animation> decode(ByteSpan data) const override;
 };

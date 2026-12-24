@@ -1,15 +1,20 @@
 #pragma once
 
 #include "viewer/core/Bytes.hpp"
+#include "viewer/core/ContentRegistry.hpp"
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace test {
 
@@ -60,6 +65,43 @@ inline viewer::ByteBuffer deflate(viewer::ByteSpan input, bool zlibHeader)
     return out;
 }
 
+/// A picture for uiPack: `format` 1 is DXT1, 5 DXT5, 6 A8R8G8B8 and 7 greyscale.
+struct UiPicture {
+    std::string name;
+    std::uint16_t format, levels, width, height;
+    viewer::ByteBuffer pixels;
+};
+
+/// One of Blur's menu packs (.bpr) with these pictures.
+inline viewer::ByteBuffer uiPack(const std::vector<UiPicture>& pictures)
+{
+    Writer records, names, pixels, file;
+    for (const UiPicture& p : pictures) {
+        records.put<std::uint16_t>(&p == &pictures.back() ? 0 : 28);
+        records.put(static_cast<std::uint16_t>(names.bytes.size()));
+        records.put(static_cast<std::uint32_t>(pixels.bytes.size()));
+        records.put<std::uint16_t>(1); // a texture
+        records.put<std::uint16_t>(0);
+        records.put(static_cast<std::uint32_t>(p.pixels.size()));
+        records.put<std::uint32_t>(0);
+        for (const std::uint16_t value : {p.format, p.levels, p.width, p.height})
+            records.put(value);
+        names.put(p.name, true);
+        pixels.put(p.pixels);
+    }
+    file.put("2RZB");
+    file.put<std::uint8_t>(3);
+    file.put<std::uint8_t>(2);
+    file.put(static_cast<std::uint16_t>(records.bytes.size() + names.bytes.size()));
+    file.put(static_cast<std::uint32_t>(records.bytes.size()));
+    file.put(static_cast<std::uint32_t>(pixels.bytes.size()));
+    file.put<std::uint32_t>(0);
+    file.put(records.bytes);
+    file.put(names.bytes);
+    file.put(pixels.bytes);
+    return file.bytes;
+}
+
 /// Pseudo-random but compressible test data.
 inline viewer::ByteBuffer sampleData(std::size_t size, unsigned seed = 1)
 {
@@ -85,5 +127,37 @@ struct TempFile {
         std::filesystem::remove(path, ec);
     }
 };
+
+/// A folder in the system temp dir with an empty folder "sub" in it, removed
+/// when the guard dies.
+struct TempDir {
+    std::filesystem::path path;
+    explicit TempDir(const std::string& name)
+        : path(std::filesystem::temp_directory_path() / ("26viewer_test_" + name))
+    {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path / "sub");
+    }
+    ~TempDir()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+/// The node that these labels lead to, from `node` down. (A missing one fails
+/// the test, with its label.)
+inline const viewer::StructureNode& descend(const viewer::StructureNode& node,
+                                            std::initializer_list<std::string_view> labels)
+{
+    const viewer::StructureNode* current = &node;
+    for (const std::string_view label : labels) {
+        const auto it = std::ranges::find(current->children, label, &viewer::StructureNode::label);
+        if (it == current->children.end())
+            throw std::runtime_error("there is no \"" + std::string(label) + "\" in \"" + current->label + "\"");
+        current = &*it;
+    }
+    return *current;
+}
 
 } // namespace test

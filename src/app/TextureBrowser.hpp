@@ -9,6 +9,7 @@
 #include <memory>
 #include <vector>
 
+class QAction;
 class QLabel;
 class QListWidgetItem;
 class QMimeData;
@@ -27,6 +28,7 @@ class ImageView;
 /// window, which writes through Edit Mode like every other change. Pictures
 /// dragged from Explorer replace the texture they are dropped on (one
 /// picture), or the textures named after them (dropped anywhere else).
+/// In files that can be written anew textures can be added, renamed and removed too.
 class TextureBrowser : public QWidget {
     Q_OBJECT
 public:
@@ -35,15 +37,21 @@ public:
 
     /// Shows the textures of `node` (reloaded after the file changes).
     void setSource(std::shared_ptr<Session> session, const VfsNode* node);
+    /// Selects texture `index` (in the file's order), as soon as they are read.
+    void showTexture(int index);
     /// Enables Replace / Import (Edit Mode).
     void setEditMode(bool on);
     [[nodiscard]] const VfsNode* node() const noexcept { return m_node; }
 
 signals:
+    /// The textures are shown.
+    void loaded();
     /// Texture `index` should be replaced by `file` (empty: the user picks one).
     void replaceRequested(int index, const QString& file);
     /// Pictures matched to the textures by name (empty: from a folder the user picks).
     void importRequested(const QStringList& files);
+    void renameRequested(int index, const QString& name);
+    void removeRequested(const QList<int>& indices);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -55,11 +63,11 @@ protected:
 private:
     struct Entry {
         DictionaryTexture info;
-        QImage image; ///< Most detailed level.
+        Result<image::Surfaces> pixels; ///< As stored; a picture is made when it is shown.
+        QImage thumbnail;
     };
     struct Loaded {
-        const TextureDictionaryFormat* format = nullptr;
-        ByteBuffer data;
+        bool canRebuild = false;
         std::vector<Entry> entries;
         QString error;
     };
@@ -69,9 +77,18 @@ private:
     void showCurrent();
     void updateButtons();
     [[nodiscard]] std::vector<int> selected() const;
+    /// True if textures can be added, renamed and removed.
+    [[nodiscard]] bool canRebuild() const;
+    void addTextures();
+    void renameTexture();
+    void removeTextures();
+    void showListMenu(const QPoint& pos);
     void exportTextures(const std::vector<int>& indices);
     void extractTextures(const std::vector<int>& indices);
     [[nodiscard]] QString details(const DictionaryTexture& t) const;
+    /// The most detailed level of texture `index` (null if it can't be read).
+    [[nodiscard]] QImage picture(int index) const;
+    [[nodiscard]] const Entry& entry(int index) const { return m_loaded.entries[static_cast<std::size_t>(index)]; }
     /// The pictures (png/dds/jpg/bmp files) being dragged in, if any.
     [[nodiscard]] QStringList droppedPictures(const QMimeData* mime) const;
     /// The texture row under `pos` (window coordinates), if any.
@@ -80,6 +97,7 @@ private:
     std::shared_ptr<Session> m_session;
     const VfsNode* m_node = nullptr;
     bool m_editMode = false;
+    int m_wanted = -1; ///< The texture to select when they are read.
     Loaded m_loaded;
     QFutureWatcher<Loaded>* m_watcher;
 
@@ -94,6 +112,10 @@ private:
     QPushButton* m_extract;
     QPushButton* m_replace;
     QPushButton* m_import;
+    QAction* m_add;
+    QAction* m_rename;
+    QAction* m_remove;
+    QWidget* m_listTools; ///< The three above; hidden for files that can't be written anew.
 };
 
 } // namespace viewer::app

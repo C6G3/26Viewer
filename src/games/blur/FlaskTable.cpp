@@ -93,6 +93,13 @@ std::optional<std::string> namedLabel(const FlaskPack& pack, std::size_t index)
     return std::nullopt;
 }
 
+/// `VEH_PaintJob #71819fa1`: a record by its number.
+std::string numberedLabel(const FlaskPack& pack, std::size_t index)
+{
+    const FlaskPack::Record& r = pack.records[index];
+    return std::format("{} #{:08x}", pack.types[r.type].name, r.id);
+}
+
 /// Where an editable value of the text lives in the pack.
 struct Slot {
     std::size_t block = 0;
@@ -116,20 +123,22 @@ public:
     Printer(const FlaskPack& pack, const LocIndex& texts,
             const std::unordered_map<std::uint32_t, std::string>& elsewhere, std::vector<Slot>& slots,
             std::vector<ListSlot>& lists)
-        : m_pack(pack), m_texts(texts), m_elsewhere(elsewhere), m_slots(slots), m_lists(lists)
+        : m_pack(pack), m_texts(texts), m_slots(slots), m_lists(lists)
     {
+        m_labels.reserve(pack.records.size());
+        for (std::size_t r = 0; r < pack.records.size(); ++r) {
+            auto label = namedLabel(pack, r);
+            if (!label && pack.records[r].block == 0xFFFF)
+                if (const auto it = elsewhere.find(pack.records[r].id); it != elsewhere.end())
+                    label = it->second;
+            if (label)
+                ++m_sharing[*label];
+            m_labels.push_back(std::move(label).value_or(std::string()));
+        }
     }
 
-    std::string recordLabel(std::size_t index) const
-    {
-        if (auto label = namedLabel(m_pack, index))
-            return *label;
-        const FlaskPack::Record& r = m_pack.records[index];
-        if (r.block == 0xFFFF)
-            if (const auto it = m_elsewhere.find(r.id); it != m_elsewhere.end())
-                return it->second;
-        return std::format("{} #{:08x}", m_pack.types[r.type].name, r.id);
-    }
+    /// Per record: `AmaxVehicle "Audi_S3_Stock"`, or nothing when it has no known name.
+    const std::vector<std::string>& labels() const { return m_labels; }
 
     void block(std::size_t index, std::string& out)
     {
@@ -141,7 +150,9 @@ public:
         m_printed.clear();
         const FlaskPack::Layout& root = b.layouts[0];
         mark(root.type, root.start, 0);
-        out += std::format("{} {{  // record 0x{:08x}\n", recordLabel(b.record), m_pack.records[b.record].id);
+        const std::string& label = m_labels[b.record];
+        out += std::format("{} {{  // record 0x{:08x}\n", label.empty() ? numberedLabel(m_pack, b.record) : label,
+                           m_pack.records[b.record].id);
         fields(root.type, root.start, 1, out);
         out += "}\n";
     }
@@ -402,16 +413,27 @@ private:
         }
         case 5: { // another record
             const std::uint32_t v = u32(p);
-            editable(v < m_pack.records.size() ? "-> " + recordLabel(v) : std::string("null"));
+            editable(v < m_pack.records.size() ? "-> " + reference(v) : std::string("null"));
             return;
         }
         default: out += std::format("? /* kind {} */", kind); return;
         }
     }
 
+    /// A record as others refer to it: by name, with its number when it has none or shares it
+    /// (the game itself goes by the number: four paints are called "Metallic Silver").
+    std::string reference(std::size_t index) const
+    {
+        const std::string& label = m_labels[index];
+        if (label.empty())
+            return numberedLabel(m_pack, index);
+        return m_sharing.at(label) == 1 ? label : std::format("{} #{:08x}", label, m_pack.records[index].id);
+    }
+
     const FlaskPack& m_pack;
     const LocIndex& m_texts;
-    const std::unordered_map<std::uint32_t, std::string>& m_elsewhere;
+    std::vector<std::string> m_labels;                     ///< See labels().
+    std::unordered_map<std::string, std::size_t> m_sharing; ///< Label -> how many records have it.
     std::vector<Slot>& m_slots;
     std::vector<ListSlot>& m_lists;
     std::size_t m_blockIndex = 0;
@@ -563,11 +585,11 @@ struct Decompiled {
     std::vector<Slot> slots;
     std::vector<ListSlot> lists;
     std::vector<std::size_t> ids;    ///< Per value in `text`: its slot.
-    std::vector<std::string> labels; ///< Per record, as references show it (when asked for).
+    std::vector<std::string> labels; ///< Per record: Printer::labels.
     std::unordered_map<std::string, std::uint32_t> textIds; ///< Text name -> id (gamedata/xt/loc).
 };
 
-Decompiled decompilePack(const FlaskPack& pack, const DecompileContext& context, bool withLabels)
+Decompiled decompilePack(const FlaskPack& pack, const DecompileContext& context)
 {
     // Names from around the file: English texts for text ids, and the names of
     // records other tables define (the game's ids are shared by all tables).
@@ -612,9 +634,7 @@ Decompiled decompilePack(const FlaskPack& pack, const DecompileContext& context,
         printer.block(b, out);
     }
     d.text = EditableText::finish(out, &d.ids);
-    if (withLabels)
-        for (std::size_t r = 0; r < pack.records.size(); ++r)
-            d.labels.push_back(printer.recordLabel(r));
+    d.labels = printer.labels();
     return d;
 }
 
@@ -657,7 +677,7 @@ Result<std::string> FlaskDecompiler::decompileWith(ByteSpan data, const Decompil
     auto pack = readFlask(data);
     if (!pack)
         return std::unexpected(pack.error());
-    return std::move(decompilePack(*pack, context, false).text.text);
+    return std::move(decompilePack(*pack, context).text.text);
 }
 
 /// Writes the values changed in `text` into `original` (whose lists already
@@ -667,7 +687,7 @@ static Result<ByteBuffer> applyValues(ByteSpan original, std::string_view text, 
     auto pack = readFlask(original);
     if (!pack)
         return std::unexpected(pack.error());
-    const Decompiled d = decompilePack(*pack, context, true);
+    const Decompiled d = decompilePack(*pack, context);
     auto changes = changedValues(d.text, text);
     if (!changes)
         return std::unexpected(changes.error());
@@ -677,7 +697,7 @@ static Result<ByteBuffer> applyValues(ByteSpan original, std::string_view text, 
     // Working copies of the blocks that change.
     std::vector<std::optional<ByteBuffer>> objects(pack->blocks.size());
     std::vector<std::optional<std::string>> texts(pack->blocks.size());
-    std::unordered_map<std::string, std::size_t> byLabel;
+    std::unordered_map<std::string, std::vector<std::size_t>> byLabel; ///< What one can write -> the records it means.
 
     for (const ChangedValue& change : *changes) {
         const Slot& slot = d.slots[d.ids[change.index]];
@@ -869,16 +889,25 @@ static Result<ByteBuffer> applyValues(ByteSpan original, std::string_view text, 
             }
             if (byLabel.empty())
                 for (std::size_t r = 0; r < d.labels.size(); ++r) {
-                    byLabel.emplace(d.labels[r], r);
-                    byLabel.emplace(std::format("{} #{:08x}", pack->types[pack->records[r].type].name,
-                                                pack->records[r].id), r);
+                    byLabel[numberedLabel(*pack, r)].push_back(r);
+                    if (d.labels[r].empty())
+                        continue;
+                    byLabel[d.labels[r]].push_back(r);
+                    byLabel[std::format("{} #{:08x}", d.labels[r], pack->records[r].id)].push_back(r);
                 }
             std::string wanted(trimmed(v.starts_with("->") ? v.substr(2) : v));
             const auto it = byLabel.find(wanted);
             if (it == byLabel.end())
                 return bad("isn't a record this table refers to. Write it like the others "
                            "(-> Type \"name\" or -> Type #id); a table can only point at records it already lists");
-            put(static_cast<std::uint32_t>(it->second));
+            if (it->second.size() > 1) {
+                std::string numbers;
+                for (const std::size_t r : it->second)
+                    numbers += std::format("{}#{:08x}", numbers.empty() ? "" : ", ", pack->records[r].id);
+                return bad(std::format("is the name of {} records. Write the number of the one you mean behind it: {}",
+                                       it->second.size(), numbers));
+            }
+            put(static_cast<std::uint32_t>(it->second.front()));
         }
     }
 
@@ -1428,7 +1457,7 @@ Result<ByteBuffer> FlaskDecompiler::recompile(ByteSpan original, std::string_vie
         auto pack = readFlask(current);
         if (!pack)
             return std::unexpected(pack.error());
-        const Decompiled d = decompilePack(*pack, context, false);
+        const Decompiled d = decompilePack(*pack, context);
         auto resized = resizedLists(d.text, text);
         if (!resized)
             return std::unexpected(resized.error());

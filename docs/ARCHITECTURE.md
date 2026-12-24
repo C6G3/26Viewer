@@ -5,12 +5,14 @@ is what lets new games reuse everything that isn't specific to them.
 
 ```
 ┌──────────────────────────────┐  ┌──────────────────┐
-│ src/app  (Qt 6 Widgets GUI)  │  │ src/cli          │   front-ends
+│ src/app  (Qt 6 Widgets GUI)  │  │ src/cli, src/mcp │   front-ends
 └──────────────┬───────────────┘  └────────┬─────────┘
                │      registerBuiltinGames()│
 ┌──────────────▼────────────────────────────▼─────────┐
 │ src/games/<name>   one static library per game      │   game modules
-│   (Blur: PakArchive, ChunkFile, TextureDecoder)     │
+│   (Blur: PakArchive, ChunkFile, TextureDecoder;     │
+│    GTA V: RpfArchive, ModelDecoder, TextureFile…)   │
+│   src/games/shared/<family>  what several share     │
 └──────────────┬──────────────────────────────────────┘
                │ implements interfaces from
 ┌──────────────▼──────────────────────────────────────┐
@@ -30,14 +32,15 @@ is what lets new games reuse everything that isn't specific to them.
 | `Result<T>` | `std::expected<T, Error>`. Every fallible call returns one; exceptions never cross module boundaries. |
 | `BinaryReader` | Bounds-checked reads from a byte span. Parsers never index raw memory unchecked. |
 | `RandomAccessFile` | Positional reads (`ReadFile`+`OVERLAPPED` / `pread`), safe from many threads with no lock. |
-| `Archive` | An opened archive: `entries()`, `read(i)`, `describeEntry(i)`. Must be thread-safe for reads. |
-| `ArchiveFormat` | Factory: `extensions()`, `probe(header)`, `open(path)`. |
+| `Archive` | An opened archive: `entries()`, `read(i)`, `describeEntry(i)`. Must be thread-safe for reads. `openNested(i)` opens an archive that lies in it. |
+| `ArchiveFormat` | Factory: `extensions()`, `probe(header)`, `open(path)`; `emptyArchive()` for formats that can be made. |
 | `ImageDecoder` / `StructureParser` | Turn file bytes into an `Image` (RGBA8) or a `StructureNode` tree. |
+| `TextureDictionaryFormat` | Files with several textures. `canRebuild()`: they can be written anew, so textures may change size, come and go. |
 | `FileTypeRegistry` | Extension → description + `FileCategory` (drives icons and previewers). |
 | `ContentRegistry` | Holds all of the above for a session. Built-ins first, then the game's; lookups go newest-first so a game can override a global handler. |
-| `Game` | A game module: `info()`, `detectInstall(dir)`, `suggestInstallPaths()`, `registerContent(registry)`. |
+| `Game` | A game module: `info()`, `detectInstall(dir)`, `suggestInstallPaths()`, `registerContent(registry)`; `loadOrder(path)` when a file can be in several places, `modCopyOf(file)` when changed archives belong somewhere else. |
 | `GameRegistry` | Games compiled into this build. |
-| `Vfs` / `VfsNode` | The browsable tree. Mirrors the install folder; recognised archives become expandable nodes. |
+| `Vfs` / `VfsNode` | The browsable tree. Mirrors the install folder; recognised archives become expandable nodes, also those inside others (`container()` is the archive around a node). `findByName` finds a file anywhere, the one the game would use. |
 
 ### Global vs game-specific
 
@@ -46,16 +49,23 @@ Anything that more than one game could use goes in `src/core` (or a future
 
 - **Global**: DDS/BC decoding, zlib/deflate, text detection, VFS, extraction, every UI widget.
 - **Blur-specific**: the 2KAP container, the XOR name key, `.texture` wrapper.
+- **GTA V-specific**: the locked archives (`Cipher`, `KeyFinder`, `Rpf*`), resources (`Resource`), models,
+  textures, sounds, game data (`GameData`).
+- **Engine family, in use**: `src/games/shared/rage` has what the games of Rockstar's engine share: the hash of
+  names (`Joaat`) and turning the game's axes into the viewer's (`Space`).
 - **Engine family** (candidate for promotion): the Bizarre Creations chunk format
   (`ChunkFile.cpp`) is likely shared with other Bizarre games — move it to
   `src/games/shared/bizarre/` when a second game needs it.
 
 ## Build-time game selection
 
-`VIEWER_GAMES` (CMake cache list, default `blur`) chooses which modules compile
+`VIEWER_GAMES` (CMake cache list, default `blur;gta5`) chooses which modules compile
 in. `cmake/Games.cmake` validates each name, adds `src/games/<name>`, and
 generates `GameModules.cpp`, which calls every module's `registerModule()`.
 No shared code changes when a game is added or removed.
+
+A module you don't want to show yet can lie in `private/games/<name>`: `private/` is git-ignored, so it can be a
+repository of its own. Nothing else changes; the module brings its tests along in `tests/tests.cmake`.
 
 ## Runtime flow
 
@@ -66,15 +76,39 @@ No shared code changes when a game is added or removed.
    `ContentRegistry` (built-ins + game), then `Vfs::mountDirectory()`.
 4. The finished `Session` (held by `std::shared_ptr`) is attached to `VfsModel`
    → `VfsFilterModel` (sorting, recursive filtering) → `QTreeView`.
-5. Selecting a file: `PreviewPane` starts a background load (read → decode image
-   → parse structure → detect text). A generation counter drops stale results.
+5. Opening a file: `PreviewWindow` → `PreviewPane` starts a background load, see below. A
+   generation counter drops stale results.
 6. Extraction: `startExtraction()` runs on a worker with `QPromise` progress and
    cancellation; the session's `shared_ptr` keeps archives alive meanwhile.
+
+## Opening a file quickly
+
+What happens after a double-click, and what must stay out of it:
+
+1. The window is made. Views that take long to make come only when a file needs them: `VideoView`
+   loads the video codecs (up to seconds), and a window with the 3D view (`modelView()`) needs the
+   graphics card. Nothing in a constructor may write `QSettings` or ask for sound devices.
+2. `loadPreview()` on a worker thread: read the file → decode what it is (picture, texture pack, model, font,
+   text). For a GTA V model `gta5::ModelDecoder` unpacks the texture packs beside it, those named in
+   `vehicles.meta` and `vehshare.ytd` on threads of their own while it reads the model.
+   `Mesh::textureFiles` says which packs it asked for and what it took from each.
+3. Back on the UI thread the views are filled, and the model goes to the graphics card (only the
+   textures that are drawn).
+4. Later, when they are looked at: the structure (`showStructure()`), the wireframe (`makeEdges()`),
+   which vertex follows which bone (when an animation is chosen).
+
+**Never go through a whole game for one file.** GTA V has 400,000 files. Looking for something in all of them
+goes by name (`Vfs::findAllByName`, an index made once) or by extension, without opening any
+(`SkeletonDecoder::extension()`; a game that registers no decoder isn't searched at all). What a game's own
+lists say is read once and kept (`VehicleTextures`).
+
+The Properties tab says how long each step took ("Opened in").
 
 ## Editing (replace / restore)
 
 - `Archive::canReplace()` / `Archive::replace(index, data)` — formats opt in; the
-  archive object is *not* updated, callers re-mount afterwards.
+  archive object is *not* updated, callers look at the archive again afterwards
+  (see "Keeping up with the disk").
 - `Vfs::replace(node, data)` temporarily clears the read-only flag
   (`ScopedWritable`; game installs often mark archives read-only), then writes
   via the archive or as a loose file. It **never backs up by itself** —
@@ -89,11 +123,21 @@ No shared code changes when a game is added or removed.
   Mode the preview shows a red banner for items whose archive/loose file has no
   backup, with *Back Up Now* (`startBackup`). `AssetEditor` validates
   replacements (same extension; must still decode if the type has a decoder);
-  the confirmation offers *Back Up & Replace* when no backup exists. After a
-  replace `MainWindow` reloads the session and reselects the item. Restore
+  the confirmation offers *Back Up & Replace* when no backup exists. After an
+  edit `MainWindow::refreshAfterEdit` reads what was written (`EditResult::files`) and reselects the item. Restore
   Original on a file inside an archive puts back just that file from the
   archive's backup (`startRestoreFile`, a normal replace); on an archive or a
   loose file it closes the session, copies the whole backup back, then reopens.
+- **Changing what an archive holds**: formats whose `Archive::canChange()` is true take a list of
+  `ArchiveChange`s (write, add folder, remove, rename) and make all of them or none. `Vfs::change(folder, …)`
+  is the way there; `core/Pack.hpp` turns files, folders and pictures from the disk into such changes, and a
+  whole folder into a new archive (`pack::archive`). A folder in it that is named like an archive
+  (`x64/vehicles.rpf`) becomes an archive in the archive, so a mod can be laid out on the disk just as it
+  ends up. An archive in an archive is changed in the file on disk that holds both; everything that has this
+  file open shares one object (GTA V: `RpfFile`). `wastedBytes()` and `compact()` get rid of the gaps.
+- **A game's own archives**: `Archive::changeWarning()` says why one had better stay as it is, and
+  `Game::modCopyOf()` where a copy goes instead. The app asks (`MainWindow::settleOriginal`), the MCP server
+  refuses, the CLI wants `--anyway`. All of the window's part is in `MainWindowArchives.cpp`.
 - **Decompiled files** (`TextDecompiler`) are edited as their text when the
   decompiler `canRecompile()`. Decompilers wrap each editable value in markers
   (`EditableText::mark`); `changedValues(original, edited)` (core `TextEdit`)
@@ -105,10 +149,55 @@ No shared code changes when a game is added or removed.
   (Blur data tables do). `editHint()` is the note the editor shows above the text. `TextEditorWindow` does this on Save, then hands the bytes
   to the normal replace flow. `DecompileContext` (`core/FileContext.hpp`, from
   `Vfs::decompileContext`) lets a decoder read the files around it: `readFolder`
-  (Blur: text tables for ids, other tables for record names) and `readSibling`, a
-  whole file from the same folder. `MeshDecoder::decodeWith` receives it too, so a
+  (Blur: text tables for ids, other tables for record names), `readSibling`, a whole file from the same folder, and `findFile` / `findFiles`, files by
+  their name from anywhere (GTA V: shared textures, the data files that say where to look). `fileName` is the
+  decoded file's own name, for one that another file lists by its name. `MeshDecoder::decodeWith` receives it too, so a
   format split over two files (a Blur level's `.levelrender` + `.levelstream`)
   opens from either one.
+
+## AI assistants (`src/mcp`)
+
+`26viewer-cli mcp` is an MCP server: JSON-RPC, one message per line over stdin/stdout, on the
+same core and game modules as the app.
+
+| File | Role |
+|---|---|
+| `McpServer` | The messages, the list of tools, checking their arguments |
+| `Place` | One opened folder (the game, or an `other_folder` that is only read) and finding files in it |
+| `ModelTools` | Describing, exporting and checking models (`structure` lists everything in a file) |
+| `PictureTools` | Listing, exporting and replacing the pictures inside a file |
+| `TextEdits` | What `edit_text` may change: exact matches, within given lines, all or none |
+| `Guides`, `Tables` | Handing out guides and tables from a folder, searching them (`Words`: which words count) |
+| `Team` | Sharing a job out among several assistants: who can start, what each is told and has to deliver |
+
+The last two rows need a folder called `agents`, beside the program or up to five folders above it, or given with
+`--guides <folder>`. It isn't part of this repository. Without it the server simply doesn't offer the tools `guide`,
+`reference` and `team`.
+
+The game is opened when a tool first needs it, not at the start: programs give a server only a moment to
+answer, and each member of a team starts its own. Until then it takes 0.15 s and 8 MB.
+
+## Keeping up with the disk
+
+A tree is changed in place, never mounted again for a change:
+
+1. `Vfs::look(node)` compares a folder on the disk (or an archive) with the tree, by size and date, and builds only
+   what is different. It just reads the tree, so it runs on a worker thread. An archive that somebody is still
+   writing stays as it was (`VfsChanges::unfinished`).
+2. `Vfs::update(changes, listener)` puts that into the tree, on the UI thread. Nodes that are still there stay **the
+   same objects**, so selections, open folders and windows keep what they point at. `VfsModel` is the listener and
+   tells the views row by row. What is gone lives on in the `VfsUpdate`.
+
+In the app (`MainWindowRefresh.cpp`) the places to look at come from `FolderWatcher` (Windows reports changes in a
+whole folder tree with one request), from the refresh button and from the user's own edits. The MCP server does the
+same after a write (`Place::reload`).
+
+**Nobody may read the tree while it changes.** A job in the background that uses a node takes a copy of
+`Session::reading` along; `applyRefresh` waits until all copies are gone. It also waits while a dialog is open, since
+the code that opened it may hold a node. After an update `followTree` brings the windows along. A window whose file
+is read bit by bit (sounds) opens it again when its archive was replaced, because the old archive is closed then.
+
+To see it work without a window: `--screenshot out.png --wait 6000`, and change files meanwhile.
 
 ## Remembered state
 
@@ -119,7 +208,8 @@ per-game install paths, last session (`[session] kind/game/path/selection`,
 ## Threading rules
 
 - Archives are opened once and read concurrently, so `Archive::read` must not mutate shared state.
-- Worker lambdas capture the `shared_ptr<Session>`, never raw pointers to it.
+- Worker lambdas capture the `shared_ptr<Session>`, never raw pointers to it, and a copy of `Session::reading`
+  when they use the tree.
 - Only the UI thread touches widgets/models; results come back via `QFutureWatcher`.
 
 ## Theming
@@ -129,7 +219,10 @@ per-game install paths, last session (`[session] kind/game/path/selection`,
   setting live, including the dark title bar.
 - *Light*/*Dark* call `QStyleHints::setColorScheme()` (Qt 6.8+).
 - Custom-painted widgets (`HexView`, `ImageCanvas`) read colours from the
-  palette at paint time and rebuild cached brushes on `QEvent::PaletteChange`.
+  palette at paint time.
+- `Checkerboard` is the one switch for the pattern behind see-through pictures, `makeToggle()` a button that
+  stays pressed and readable, `monospaceFont()` the font for code. A font with a list of families to
+  choose from costs half a second when it is first used.
 - File-type icons are SVGs with mid-saturation accents that work on both backgrounds.
 
 ## Adding a game
@@ -144,7 +237,7 @@ per-game install paths, last session (`[session] kind/game/path/selection`,
    - One `ArchiveFormat` + `Archive` per container format.
    - Optional `ImageDecoder` / `StructureParser` for game-specific files.
    - `registerContent()` registers all of the above and the game's file types.
-3. **Enable it**: `-DVIEWER_GAMES="blur;<game>"` (or change the default in `CMakeLists.txt`).
-4. **Test it**: synthetic-archive tests in `tests/` (see `test_blur_pak.cpp`),
+3. **Enable it**: `-DVIEWER_GAMES="blur;gta5;<game>"` (or change the default in `CMakeLists.txt`).
+4. **Test it**: synthetic-archive tests in `tests/` (see `test_blur_pak.cpp`) or in the module's own `tests/tests.cmake`,
    plus `26viewer-cli verify <install>` against the real game.
 5. **Document**: add a row to the README's supported games table.

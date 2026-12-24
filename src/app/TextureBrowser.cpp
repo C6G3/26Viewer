@@ -1,19 +1,24 @@
 #include "TextureBrowser.hpp"
 
 #include "Exporter.hpp"
+#include "Icons.hpp"
 #include "ImportExportDialogs.hpp"
 #include "QtConvert.hpp"
 #include "SettingsDialog.hpp"
+#include "preview/Checkerboard.hpp"
 #include "preview/ImageView.hpp"
 
+#include <QAction>
 #include <QCloseEvent>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
@@ -21,10 +26,12 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <fstream>
+#include <utility>
 
 namespace viewer::app {
 
@@ -32,23 +39,30 @@ namespace {
 
 constexpr int kThumb = 64;
 
-/// A thumbnail: the picture scaled into a square, on a checkerboard so
-/// see-through textures read as such (colours from the palette).
-QIcon thumbnail(const QImage& image, const QPalette& palette)
+/// A thumbnail: the picture scaled into a square, on the checkerboard if that
+/// is switched on.
+QIcon thumbnail(const QImage& picture, const QPalette& palette)
 {
+    const QImage image = Checkerboard::shared().isOn() ? picture : withoutHiding(picture);
     QPixmap pixmap(kThumb, kThumb);
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
     const QImage scaled = image.scaled(kThumb, kThumb, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     const QRect area((kThumb - scaled.width()) / 2, (kThumb - scaled.height()) / 2, scaled.width(), scaled.height());
-    constexpr int cell = 8;
-    for (int y = area.top(); y < area.bottom(); y += cell)
-        for (int x = area.left(); x < area.right(); x += cell)
-            p.fillRect(QRect(x, y, cell, cell).intersected(area),
-                       ((x - area.left()) / cell + (y - area.top()) / cell) % 2 ? palette.color(QPalette::Midlight)
-                                                                                  : palette.color(QPalette::Mid));
+    Checkerboard::shared().paint(p, area, palette);
     p.drawImage(area, scaled);
     return QIcon(pixmap);
+}
+
+/// Mip level `level` of a texture as a picture (null if it can't be decoded).
+QImage levelPicture(const image::Surfaces& surfaces, std::uint32_t level)
+{
+    const auto img = image::decodeLevel(surfaces, 0, level);
+    if (!img)
+        return {};
+    return QImage(img->rgba.data(), static_cast<int>(img->width), static_cast<int>(img->height),
+                  static_cast<qsizetype>(img->width) * 4, QImage::Format_RGBA8888)
+        .copy();
 }
 
 /// "name" made safe as a file name.
@@ -86,7 +100,11 @@ TextureBrowser::TextureBrowser(QWidget* parent)
       m_count(new QLabel(this)), m_list(new QListWidget(this)), m_name(new QLabel(this)), m_details(new QLabel(this)),
       m_view(new ImageView(this)), m_exportAll(new QPushButton(tr("Export All…"), this)),
       m_exportSelected(new QPushButton(tr("Export Selected…"), this)), m_extract(new QPushButton(tr("Extract…"), this)),
-      m_replace(new QPushButton(tr("Replace…"), this)), m_import(new QPushButton(tr("Import Folder…"), this))
+      m_replace(new QPushButton(tr("Replace…"), this)), m_import(new QPushButton(tr("Import Folder…"), this)),
+      m_add(new QAction(icons::theme(QIcon::ThemeIcon::ListAdd, QStyle::SP_FileIcon), tr("Add…"), this)),
+      m_rename(new QAction(tr("Rename…"), this)),
+      m_remove(new QAction(icons::theme(QIcon::ThemeIcon::ListRemove, QStyle::SP_TrashIcon), tr("Remove"), this)),
+      m_listTools(new QWidget(this))
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setAcceptDrops(true); // pictures from Explorer (see dropEvent)
@@ -105,6 +123,11 @@ TextureBrowser::TextureBrowser(QWidget* parent)
     m_list->setToolTip(tr("Drag a picture from Explorer onto a texture to replace it"));
     connect(m_list, &QListWidget::currentRowChanged, this, &TextureBrowser::showCurrent);
     connect(m_list, &QListWidget::itemSelectionChanged, this, &TextureBrowser::updateButtons);
+    connect(&Checkerboard::shared(), &Checkerboard::changed, this, [this] {
+        for (int row = 0; row < m_list->count(); ++row)
+            if (QListWidgetItem* item = m_list->item(row))
+                item->setIcon(thumbnail(entry(item->data(Qt::UserRole).toInt()).thumbnail, palette()));
+    });
 
     QFont big = m_name->font();
     big.setPointSizeF(big.pointSizeF() * 1.6);
@@ -119,6 +142,18 @@ TextureBrowser::TextureBrowser(QWidget* parent)
     leftLayout->addWidget(m_search);
     leftLayout->addWidget(m_list, 1);
     leftLayout->addWidget(m_count);
+    auto* listTools = new QHBoxLayout(m_listTools);
+    listTools->setContentsMargins(0, 0, 0, 0);
+    for (QAction* action : {m_add, m_rename, m_remove}) {
+        auto* button = new QToolButton(this);
+        button->setDefaultAction(action);
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setAutoRaise(true);
+        listTools->addWidget(button);
+    }
+    listTools->addStretch(1);
+    leftLayout->addWidget(m_listTools);
+    m_listTools->hide(); // until a file that can be written anew is loaded
 
     auto* right = new QWidget(this);
     auto* rightLayout = new QVBoxLayout(right);
@@ -157,6 +192,17 @@ TextureBrowser::TextureBrowser(QWidget* parent)
             emit replaceRequested(s.front(), {});
     });
     connect(m_import, &QPushButton::clicked, this, [this] { emit importRequested({}); });
+    m_add->setToolTip(tr("Put pictures of your own into this file as new textures, named after their files. "
+                         "Needs Edit Mode."));
+    m_rename->setToolTip(tr("Give the selected texture another name. Needs Edit Mode."));
+    m_rename->setShortcut(QKeySequence(Qt::Key_F2));
+    m_remove->setToolTip(tr("Take the selected textures out of this file. Needs Edit Mode."));
+    m_remove->setShortcut(QKeySequence(QKeySequence::Delete));
+    connect(m_add, &QAction::triggered, this, &TextureBrowser::addTextures);
+    connect(m_rename, &QAction::triggered, this, &TextureBrowser::renameTexture);
+    connect(m_remove, &QAction::triggered, this, &TextureBrowser::removeTextures);
+    m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_list, &QWidget::customContextMenuRequested, this, &TextureBrowser::showListMenu);
     auto* close = new QPushButton(tr("Close"), this);
     connect(close, &QPushButton::clicked, this, &QWidget::close);
 
@@ -233,6 +279,9 @@ void TextureBrowser::dragMoveEvent(QDragMoveEvent* event)
         if (m_list->currentItem() != item)
             m_list->setCurrentItem(item);
         m_count->setText(tr("Drop to replace %1").arg(item->toolTip()));
+    } else if (canRebuild()) {
+        m_count->setText(tr("Drop to add the %n picture(s) (or replace textures of that name)", nullptr,
+                            static_cast<int>(files.size())));
     } else {
         m_count->setText(tr("Drop to replace the textures named after the %n picture(s)", nullptr,
                             static_cast<int>(files.size())));
@@ -265,6 +314,8 @@ void TextureBrowser::dropEvent(QDropEvent* event)
 
 void TextureBrowser::setSource(std::shared_ptr<Session> session, const VfsNode* node)
 {
+    if (const QListWidgetItem* item = m_list->currentItem(); item && node && node == m_node)
+        m_wanted = item->data(Qt::UserRole).toInt(); // the same file, read again: stay at the texture
     m_session = std::move(session);
     m_node = node;
     setWindowTitle(tr("Textures — %1").arg(node ? toQString(node->name()) : QString()));
@@ -277,34 +328,35 @@ void TextureBrowser::setSource(std::shared_ptr<Session> session, const VfsNode* 
     if (!m_session || !node)
         return;
     m_watcher->waitForFinished();
-    m_watcher->setFuture(QtConcurrent::run([session = m_session, node]() -> Loaded {
+    m_watcher->setFuture(QtConcurrent::run([session = m_session, reading = m_session->reading, node]() -> Loaded {
         Loaded l;
-        l.format = textureDictionary(*session, *node);
+        const TextureDictionaryFormat* format = textureDictionary(*session, *node);
         auto bytes = session->vfs.read(*node);
-        if (!l.format || !bytes) {
+        if (!format || !bytes) {
             l.error = bytes ? tr("This file holds no textures.") : toQString(bytes.error().message);
             return l;
         }
-        l.data = std::move(*bytes);
-        auto list = l.format->list(l.data);
+        auto list = format->list(*bytes);
         if (!list) {
             l.error = toQString(list.error().message);
             return l;
         }
-        for (std::size_t i = 0; i < list->size(); ++i) {
-            Entry e{(*list)[i], {}};
-            if (auto s = l.format->surfaces(l.data, i)) {
-                const ByteSpan top = ByteSpan(s->data).first(
-                    std::min(s->data.size(), image::surfaceSize(s->format, s->width, s->height)));
-                if (auto img = image::decodeSurface(top, s->format, s->width, s->height))
-                    e.image = QImage(img->rgba.data(), static_cast<int>(img->width), static_cast<int>(img->height),
-                                     static_cast<qsizetype>(img->width) * 4, QImage::Format_RGBA8888)
-                                  .copy();
-            }
+        l.canRebuild = format->canRebuild(*bytes);
+        auto pixels = format->allSurfaces(*bytes);
+        for (std::size_t i = 0; i < std::min(list->size(), pixels.size()); ++i) {
+            Entry e{(*list)[i], std::move(pixels[i]), {}};
+            if (e.pixels)
+                e.thumbnail = levelPicture(*e.pixels, image::levelOfSize(*e.pixels, 2 * kThumb));
             l.entries.push_back(std::move(e));
         }
         return l;
     }));
+}
+
+QImage TextureBrowser::picture(int index) const
+{
+    const Entry& e = entry(index);
+    return e.pixels ? levelPicture(*e.pixels, 0) : QImage();
 }
 
 void TextureBrowser::applyLoaded()
@@ -318,16 +370,31 @@ void TextureBrowser::applyLoaded()
     }
     for (std::size_t i = 0; i < m_loaded.entries.size(); ++i) {
         const Entry& e = m_loaded.entries[i];
-        auto* item = new QListWidgetItem(thumbnail(e.image, palette()),
+        auto* item = new QListWidgetItem(thumbnail(e.thumbnail, palette()),
                                          QStringLiteral("%1\n%2").arg(toQString(e.info.name), details(e.info)), m_list);
         item->setData(Qt::UserRole, static_cast<int>(i));
         item->setToolTip(toQString(e.info.name));
         item->setSizeHint(QSize(0, kThumb + 8));
     }
+    m_list->sortItems(); // by name: the game's own order (by hash) helps nobody find anything
     filter(m_search->text());
-    if (m_list->count())
-        m_list->setCurrentRow(0);
+    showTexture(std::exchange(m_wanted, -1));
     updateButtons();
+    emit loaded();
+}
+
+void TextureBrowser::showTexture(int index)
+{
+    m_wanted = index; // for when they are read, if they aren't yet
+    if (m_list->count() == 0)
+        return;
+    m_wanted = -1;
+    int row = 0;
+    for (int i = 0; i < m_list->count(); ++i)
+        if (m_list->item(i)->data(Qt::UserRole).toInt() == index)
+            row = i;
+    m_list->setCurrentRow(row);
+    m_list->scrollToItem(m_list->item(row), QAbstractItemView::PositionAtCenter);
 }
 
 QString TextureBrowser::details(const DictionaryTexture& t) const
@@ -360,7 +427,8 @@ void TextureBrowser::showCurrent()
         m_details->clear();
         return;
     }
-    const Entry& e = m_loaded.entries[static_cast<std::size_t>(item->data(Qt::UserRole).toInt())];
+    const int index = item->data(Qt::UserRole).toInt();
+    const Entry& e = entry(index);
     m_name->setText(toQString(e.info.name));
     const std::size_t bytes = image::chainSize(e.info.format, e.info.width, e.info.height, e.info.mipCount);
     m_details->setText(tr("Width %1 · Height %2 · %3 · %n mip level(s) · %4 stored", nullptr,
@@ -370,10 +438,10 @@ void TextureBrowser::showCurrent()
                            .arg(toQString(image::pixelFormatName(e.info.format)))
                            .arg(QLocale().formattedDataSize(static_cast<qint64>(bytes))));
     m_details->setToolTip(pixelFormatDescription(e.info.format));
-    m_view->setImage(e.image, QStringLiteral("%1 × %2  ·  %3")
-                                  .arg(e.info.width)
-                                  .arg(e.info.height)
-                                  .arg(toQString(image::pixelFormatName(e.info.format))),
+    m_view->setImage(picture(index), QStringLiteral("%1 × %2  ·  %3")
+                                         .arg(e.info.width)
+                                         .arg(e.info.height)
+                                         .arg(toQString(image::pixelFormatName(e.info.format))),
                      fileNameFor(e.info.name));
 }
 
@@ -400,13 +468,76 @@ void TextureBrowser::updateButtons()
     m_exportAll->setEnabled(any);
     m_exportSelected->setEnabled(!sel.empty());
     m_extract->setEnabled(!sel.empty());
-    m_replace->setEnabled(m_editMode && sel.size() == 1 && m_node && Vfs::canReplace(*m_node));
-    m_import->setEnabled(m_editMode && any && m_node && Vfs::canReplace(*m_node));
+    const bool canWrite = m_editMode && m_node && Vfs::canReplace(*m_node);
+    m_replace->setEnabled(canWrite && sel.size() == 1);
+    m_import->setEnabled(canWrite && any);
+    const bool free = canRebuild();
+    m_listTools->setVisible(free);
+    m_add->setEnabled(canWrite && free);
+    m_rename->setEnabled(canWrite && free && sel.size() == 1);
+    m_remove->setEnabled(canWrite && free && !sel.empty());
+}
+
+bool TextureBrowser::canRebuild() const
+{
+    return m_loaded.canRebuild;
+}
+
+void TextureBrowser::addTextures()
+{
+    QSettings settings;
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, tr("Add pictures as textures"),
+        settings.value("paths/lastImportDir", settings.value("paths/lastExtractDir")).toString(),
+        tr("Pictures (*.dds *.png *.jpg *.jpeg *.bmp);;All files (*)"));
+    if (files.isEmpty())
+        return;
+    settings.setValue("paths/lastImportDir", QFileInfo(files.front()).absolutePath());
+    emit importRequested(files);
+}
+
+void TextureBrowser::renameTexture()
+{
+    const auto sel = selected();
+    if (sel.size() != 1)
+        return;
+    const QString oldName = toQString(entry(sel.front()).info.name);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Rename Texture"),
+                                               tr("New name for %1 (the models that use it look for its name):").arg(oldName),
+                                               QLineEdit::Normal, oldName, &ok)
+                             .trimmed();
+    if (ok && !name.isEmpty() && name != oldName)
+        emit renameRequested(sel.front(), name);
+}
+
+void TextureBrowser::removeTextures()
+{
+    const auto sel = selected();
+    if (!sel.empty())
+        emit removeRequested(QList<int>(sel.begin(), sel.end()));
+}
+
+void TextureBrowser::showListMenu(const QPoint& pos)
+{
+    QMenu menu(this);
+    const auto addButton = [&menu](QPushButton* button) {
+        QAction* action = menu.addAction(button->text(), button, &QPushButton::click);
+        action->setEnabled(button->isEnabled());
+    };
+    addButton(m_exportSelected);
+    addButton(m_extract);
+    addButton(m_replace);
+    if (canRebuild()) {
+        menu.addSeparator();
+        menu.addActions({m_add, m_rename, m_remove});
+    }
+    menu.exec(m_list->viewport()->mapToGlobal(pos));
 }
 
 void TextureBrowser::exportTextures(const std::vector<int>& indices)
 {
-    if (indices.empty() || !m_loaded.format)
+    if (indices.empty())
         return;
     QSettings settings;
     const QString lastDir = AppSettings::startFolder();
@@ -418,7 +549,7 @@ void TextureBrowser::exportTextures(const std::vector<int>& indices)
     std::vector<Target> targets;
     if (indices.size() == 1) {
         // One texture: a file name and the format from its extension.
-        const Entry& e = m_loaded.entries[static_cast<std::size_t>(indices.front())];
+        const Entry& e = entry(indices.front());
         QString chosenFilter;
         const QString file = QFileDialog::getSaveFileName(
             this, tr("Export %1").arg(toQString(e.info.name)),
@@ -444,21 +575,22 @@ void TextureBrowser::exportTextures(const std::vector<int>& indices)
             return;
         settings.setValue("paths/lastExtractDir", dir);
         for (int i : indices)
-            targets.push_back({i, QDir(dir).filePath(fileNameFor(m_loaded.entries[static_cast<std::size_t>(i)].info.name)
-                                                     + QLatin1Char('.') + extensionFor(*format)),
+            targets.push_back({i, QDir(dir).filePath(fileNameFor(entry(i).info.name) + QLatin1Char('.')
+                                                     + extensionFor(*format)),
                                *format});
     }
 
     QStringList failed;
     for (const Target& t : targets) {
-        const Entry& e = m_loaded.entries[static_cast<std::size_t>(t.index)];
         bool ok = false;
         if (t.format == ImageExport::Dds) { // lossless: the stored pixels and mip levels
-            auto s = m_loaded.format->surfaces(m_loaded.data, static_cast<std::size_t>(t.index));
+            const auto& s = entry(t.index).pixels;
             auto dds = s ? image::writeDds(*s) : Result<ByteBuffer>(std::unexpected(s.error()));
             ok = dds && writeBytes(t.path, *dds);
         } else {
-            const QImage img = t.format == ImageExport::Jpg ? e.image.convertToFormat(QImage::Format_RGB888) : e.image;
+            QImage img = picture(t.index);
+            if (t.format == ImageExport::Jpg)
+                img = img.convertToFormat(QImage::Format_RGB888);
             ok = img.save(t.path, t.format == ImageExport::Jpg ? "JPG" : t.format == ImageExport::Bmp ? "BMP" : "PNG");
         }
         if (!ok)
@@ -470,7 +602,7 @@ void TextureBrowser::exportTextures(const std::vector<int>& indices)
 
 void TextureBrowser::extractTextures(const std::vector<int>& indices)
 {
-    if (indices.empty() || !m_loaded.format)
+    if (indices.empty())
         return;
     QSettings settings;
     const QString lastDir = AppSettings::startFolder();
@@ -478,9 +610,8 @@ void TextureBrowser::extractTextures(const std::vector<int>& indices)
     QString single;
     if (indices.size() == 1) {
         single = QFileDialog::getSaveFileName(
-            this, tr("Extract %1").arg(toQString(m_loaded.entries[static_cast<std::size_t>(indices.front())].info.name)),
-            QDir(lastDir).filePath(fileNameFor(m_loaded.entries[static_cast<std::size_t>(indices.front())].info.name)
-                                   + QStringLiteral(".dds")),
+            this, tr("Extract %1").arg(toQString(entry(indices.front()).info.name)),
+            QDir(lastDir).filePath(fileNameFor(entry(indices.front()).info.name) + QStringLiteral(".dds")),
             tr("DDS texture (*.dds)"));
         if (single.isEmpty())
             return;
@@ -495,9 +626,9 @@ void TextureBrowser::extractTextures(const std::vector<int>& indices)
     }
     QStringList failed;
     for (int i : indices) {
-        const Entry& e = m_loaded.entries[static_cast<std::size_t>(i)];
+        const Entry& e = entry(i);
         const QString path = single.isEmpty() ? QDir(dir).filePath(fileNameFor(e.info.name) + QStringLiteral(".dds")) : single;
-        auto s = m_loaded.format->surfaces(m_loaded.data, static_cast<std::size_t>(i));
+        const auto& s = e.pixels;
         auto dds = s ? image::writeDds(*s) : Result<ByteBuffer>(std::unexpected(s.error()));
         if (!dds || !writeBytes(path, *dds))
             failed << QFileInfo(path).fileName();

@@ -1279,7 +1279,7 @@ Result<Mesh> LevelDecoder::decodeWith(ByteSpan, const DecompileContext& context)
     auto stream = context.readSibling("Level.levelstream");
     if (!render || !stream)
         return fail(ErrorCode::NotFound, "a level needs both Level.levelrender and Level.levelstream in its folder");
-    return decodeLevel(*render, *stream);
+    return decodeLevel(render->data, stream->data);
 }
 
 } // namespace viewer::games::blur

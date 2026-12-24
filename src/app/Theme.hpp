@@ -1,11 +1,16 @@
 #pragma once
 
+#include <QFont>
 #include <QObject>
 
 class QActionGroup;
 class QMenu;
 
 namespace viewer::app {
+
+/// The font for code, hex and numbers in columns: the first of our favourites that is installed. (A font that is
+/// given a list of families to choose from makes Qt go through all fonts there are: half a second.)
+[[nodiscard]] QFont monospaceFont();
 
 /// Light / dark handling.
 ///

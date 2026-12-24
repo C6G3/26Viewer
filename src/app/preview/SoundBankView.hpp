@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../Session.hpp"
+
 #include "viewer/core/Audio.hpp"
 
 #include <QByteArray>
@@ -68,8 +70,8 @@ public:
     explicit SoundBankView(QWidget* parent = nullptr);
     ~SoundBankView() override;
 
-    /// `keepAlive` keeps the bank's data (session / archive) valid while shown.
-    void setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<const void> keepAlive);
+    /// `session` is the one the bank's file belongs to: sounds are read from it when they play.
+    void setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<Session> session);
     void clear();
     /// Shows "Replace Sound…" (only banks the app can rebuild).
     void setReplaceable(bool on);
@@ -86,7 +88,7 @@ private:
     [[nodiscard]] int currentSound() const;
 
     std::shared_ptr<const SoundBank> m_bank;
-    std::shared_ptr<const void> m_keepAlive;
+    std::shared_ptr<Session> m_session;
     AudioPlayer* m_player;
     QFutureWatcher<Result<AudioClip>>* m_decode;
     QFutureWatcher<QString>* m_export;

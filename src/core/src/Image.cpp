@@ -1,5 +1,7 @@
 #include "viewer/core/Image.hpp"
 
+#include "Bc7.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,7 +21,7 @@ constexpr std::uint32_t fourcc(char a, char b, char c, char d) noexcept
 bool isBlockCompressed(PixelFormat f) noexcept
 {
     return f == PixelFormat::BC1 || f == PixelFormat::BC2 || f == PixelFormat::BC3 || f == PixelFormat::BC4
-           || f == PixelFormat::BC5;
+           || f == PixelFormat::BC5 || f == PixelFormat::BC7;
 }
 
 std::size_t blockBytes(PixelFormat f) noexcept
@@ -147,6 +149,7 @@ void decodeBlocks(ByteSpan src, PixelFormat format, std::uint32_t width, std::ui
                     px[i] = {a[i], b[i], static_cast<std::uint8_t>(z * 127.5f + 127.5f), 255};
                 }
                 break;
+            case PixelFormat::BC7: decodeBc7Block(ByteSpan(block, 16), px); break;
             default: return;
             }
             for (std::uint32_t py = 0; py < 4; ++py) {
@@ -211,6 +214,7 @@ std::string_view pixelFormatName(PixelFormat format) noexcept
     case PixelFormat::BC3: return "DXT5 (BC3)";
     case PixelFormat::BC4: return "ATI1 (BC4)";
     case PixelFormat::BC5: return "ATI2 (BC5)";
+    case PixelFormat::BC7: return "BC7";
     case PixelFormat::A8R8G8B8: return "A8R8G8B8";
     case PixelFormat::X8R8G8B8: return "X8R8G8B8";
     case PixelFormat::A8B8G8R8: return "A8B8G8R8";
@@ -265,6 +269,7 @@ std::uint32_t toD3DFormat(PixelFormat format) noexcept
     case PixelFormat::BC3: return fourcc('D', 'X', 'T', '5');
     case PixelFormat::BC4: return fourcc('A', 'T', 'I', '1');
     case PixelFormat::BC5: return fourcc('A', 'T', 'I', '2');
+    case PixelFormat::BC7: return fourcc('B', 'C', '7', ' ');
     case PixelFormat::R8G8B8: return 20;
     case PixelFormat::A8R8G8B8: return 21;
     case PixelFormat::X8R8G8B8: return 22;
@@ -291,6 +296,7 @@ std::optional<PixelFormat> fromD3DFormat(std::uint32_t v) noexcept
     case fourcc('B', 'C', '4', 'U'): return PixelFormat::BC4;
     case fourcc('A', 'T', 'I', '2'):
     case fourcc('B', 'C', '5', 'U'): return PixelFormat::BC5;
+    case fourcc('B', 'C', '7', ' '): return PixelFormat::BC7; // GTA V
     // Numeric D3DFORMAT values (d3d9types.h).
     case 20: return PixelFormat::R8G8B8;
     case 21: return PixelFormat::A8R8G8B8;
@@ -346,6 +352,14 @@ Result<Image> decodeLevel(const Surfaces& surfaces, std::uint32_t layer, std::ui
     return img;
 }
 
+std::uint32_t levelOfSize(const Surfaces& surfaces, std::uint32_t pixels) noexcept
+{
+    std::uint32_t level = 0;
+    while (level + 1 < surfaces.mipCount && std::max(surfaces.width, surfaces.height) >> (level + 1) >= pixels)
+        ++level;
+    return level;
+}
+
 Result<Surfaces> readDds(ByteSpan file)
 {
     constexpr std::size_t kHeader = 128;
@@ -382,6 +396,7 @@ Result<Surfaces> readDds(ByteSpan file)
             case 77: case 78: format = PixelFormat::BC3; break;
             case 80: case 81: format = PixelFormat::BC4; break;
             case 83: case 84: format = PixelFormat::BC5; break;
+            case 98: case 99: format = PixelFormat::BC7; break;
             case 28: case 29: format = PixelFormat::A8B8G8R8; break;
             case 87: case 91: format = PixelFormat::A8R8G8B8; break;
             case 88: case 93: format = PixelFormat::X8R8G8B8; break;

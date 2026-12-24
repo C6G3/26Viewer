@@ -15,11 +15,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -306,6 +308,16 @@ struct SceneWriter {
         w.bytes.resize(start);
         w.put(data);
     }
+    /// What each vertex of the next buffer is made of: position, normal, uv.
+    void elementList()
+    {
+        for (const auto& [type, usage] : {std::pair{0x06u, 0u}, std::pair{0x0Bu, 3u}, std::pair{0x08u, 5u}}) {
+            w.put("RA");
+            w.put<std::uint16_t>(0);
+            for (auto v : {type, 0u, usage, 0u})
+                w.put<std::uint32_t>(v);
+        }
+    }
     void vertexBuffer(const std::vector<std::array<float, 3>>& positions)
     {
         w.put("RA");
@@ -477,6 +489,35 @@ TEST_CASE("Blur models: empty LOD slots don't hide the stream")
     CHECK(mesh->lodCount() == 3);
 }
 
+TEST_CASE("Blur models: buffers with nothing in them are told of, as the game stops at one")
+{
+    const auto build = [](bool withEmptyOnes) {
+        SceneWriter s;
+        s.elementList();
+        s.vertexBuffer({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}});
+        if (withEmptyOnes) {
+            s.elementList();
+            s.vertexBuffer({});
+        }
+        s.indexBuffer({0, 1, 2});
+        if (withEmptyOnes)
+            s.indexBuffer({});
+        s.group({{0, 3, 0, 3}}, 0, 0);
+        return s.w.bytes;
+    };
+    const auto good = ModelDecoder().decode(build(false));
+    REQUIRE(good);
+    CHECK(good->emptyBuffers == 0);
+    CHECK(std::ranges::none_of(good->notes, [](const std::string& n) { return n.contains("nothing in them"); }));
+
+    const auto bad = ModelDecoder().decode(build(true));
+    REQUIRE(bad);
+    CHECK(bad->emptyBuffers == 2);
+    CHECK(bad->triangleCount() == 1); // the rest is read all the same
+    CHECK(bad->vertexCount() == good->vertexCount());
+    CHECK(std::ranges::any_of(bad->notes, [](const std::string& n) { return n.starts_with("2 more buffer(s)"); }));
+}
+
 TEST_CASE("Blur models without geometry fail cleanly")
 {
     const ModelDecoder decoder;
@@ -520,6 +561,7 @@ TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
     auto car = ModelDecoder().decode((*pak)->read(*audi).value());
     REQUIRE(car);
     CHECK(car->leftHanded);
+    CHECK(car->emptyBuffers == 0);
     REQUIRE(car->nodes.size() == 92);
     const auto partNamed = [&](std::string_view name) -> const Mesh::Part* {
         for (const auto& p : car->parts)
@@ -530,12 +572,43 @@ TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
     const Mesh::Part* door = partNamed("e_door_left");
     REQUIRE(door);
     CHECK(car->nodes[static_cast<std::size_t>(door->node)].parent == 1); // under e_exterior
+    // The file's own box of the door goes around all of its parts; the root draws nothing and has none.
+    REQUIRE(car->nodes[static_cast<std::size_t>(door->node)].reach);
+    const std::array<float, 6> reach = *car->nodes[static_cast<std::size_t>(door->node)].reach;
+    float lowest = 1e9f, highest = -1e9f;
+    for (const Mesh::Part& part : car->parts)
+        if (part.node == door->node)
+            for (const Mesh::Range& range : part.lods)
+                for (std::uint32_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i) {
+                    lowest = std::min(lowest, car->positions[3 * car->indices[i] + 1]);
+                    highest = std::max(highest, car->positions[3 * car->indices[i] + 1]);
+                }
+    CHECK(std::abs(reach[1] - lowest) < 0.003f);
+    CHECK(std::abs(reach[4] - highest) < 0.003f);
+    CHECK_FALSE(car->nodes[0].reach);
     // The front-left brake disc is modelled at the origin and placed at its wheel hub (x -0.82, z +1.29).
     const Mesh::Part* disc = partNamed("e_BrakeDisc_FrontLeft");
     REQUIRE(disc);
     const std::uint32_t v = car->indices[disc->lods[0].firstIndex];
     CHECK(car->positions[3 * v] < -0.6f);
     CHECK(car->positions[3 * v + 2] > 1.0f);
+    // Small parts are drawn from nearby only: brakes 10 m, the cabin 20 m, windows 50 m; panels always.
+    CHECK(disc->drawnWithin == 10.0f);
+    REQUIRE(partNamed("e_interior"));
+    CHECK(partNamed("e_interior")->drawnWithin == 20.0f);
+    REQUIRE(partNamed("e_window_front"));
+    CHECK(partNamed("e_window_front")->drawnWithin == 50.0f);
+    REQUIRE(partNamed("e_bonnet"));
+    CHECK_FALSE(partNamed("e_bonnet")->drawnWithin);
+    CHECK_FALSE(door->drawnWithin);
+    std::map<float, int> within; // metres (0: from anywhere) -> how many drawn parts
+    for (const Mesh::Part& part : car->parts)
+        if (!car->isHelper(part))
+            ++within[part.drawnWithin.value_or(0.0f)];
+    CHECK(within.size() == 4);
+    CHECK(within[10.0f] == 15);
+    CHECK(within[20.0f] == 16);
+    CHECK(within[50.0f] == 21);
 
     // Normals (unit length, turned with their parts), texture coordinates, effects and textures.
     REQUIRE(car->normals.size() == car->positions.size());

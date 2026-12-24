@@ -40,7 +40,8 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
 4a. [x] Explorer-style browsing: folder/archive tree → contents list → double-click to preview,
    Backspace back, clickable path bar, search within the open folder, Properties (`Alt+Enter`)
    - [x] Previews open in their own windows (toolbar for per-file tools, drop-to-replace)
-   - [x] Game's .exe icon on the tree's top node; optional files in the tree
+   - [x] Game's .exe icon on the tree's top node, and in the game picker once the folder is right;
+     optional files in the tree
    - [x] Open archives / any folder alongside the game (extra top-level entries, remembered per game)
    - [x] Per-file Export / Import buttons in the preview window
    - [x] Per-file tools in the preview window: image channels, mip selector (item 7)
@@ -49,7 +50,10 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
    - [x] Explicit backups: red "not backed up" banner + Back Up Now; no automatic backups
    - [x] Backups kept in `<game>/backup/` (same layout; old `.bak` files still recognised);
      Restore Original on a file inside an archive puts back just that file
-   - [ ] Test replaced Blur files in-game (normal archives, signed gamedata archives)
+   - [x] Test replaced Blur files in-game, normal archives: a car model edited in Blender works
+   - [ ] The same for the signed gamedata archives: blocked. Version 1.2 of `Blur.exe` checks
+     `gamedata.sig` and refuses a changed archive (read in the program, not tried;
+     `docs/formats/blur.md`, "Writing")
    - [x] Batch replace: Edit ▸ Replace from Folder (`Ctrl+Shift+R`) matches a folder laid out like the
      selected folder / archive by path; unchanged files left alone, suspect files skipped and listed
 5. [x] Path bar above the list (clickable breadcrumb) and View ▸ Go to Path… (`Ctrl+L`): type or paste
@@ -110,7 +114,7 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
    - [x] Text ids shown and typed as names (`VEH_MOD_VIPERACR`); new texts added to `.loc` tables
    - [x] Hashes window / `26viewer-cli hash`: text names, ids and archive path hashes both ways
    - [ ] New or deleted records; first item of an empty list of links
-   - [ ] Test edited gamedata in-game (gamedata.pak has a .sig file)
+   - [ ] Test edited gamedata in-game: blocked by the signature (Phase 3, 4b)
    - [ ] `.aid` AI route data
 6. [x] UI files (`cache/root.pak/ui/`): `.ipf` vector layouts (75: icon sheets, HUD, minimaps
    — drawn as pictures, items side by side with their names), `ui_font_eur.dat` (font atlas
@@ -125,21 +129,62 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
 9. [x] MCP server (`26viewer-cli mcp`, `src/mcp/`): AI assistants list, read (decompiled), search,
    look up hashes, inspect models and extract; `--allow-edits` adds backup / edit_text / replace_file
    (writes still need a backup). Own small JSON reader/writer in core (`viewer/core/Json.hpp`)
-   — app: *Tools ▸ AI Assistant (MCP)…* shows the settings for Claude Code / Claude Desktop / VS Code to copy, and tests the connection
+   — app: *Tools ▸ AI Assistant (MCP)…* shows the settings for Claude Code / Codex / Claude Desktop / VS Code to copy,
+   and tests the connection
+   - [x] For conversions: `guide` and `reference` (below), `export_model` (`.glb` with parts, tree and
+     pictures), `check_model` (a new model against the one it replaces), `restore_file`, `other_folder`
+     (read from a second game or mod), several edits in one go and within given lines, `pictures` and
+     `replace_picture` (single pictures in a `.bpr` pack)
+10. [x] Mod cars without losing an ordinary one: the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns), a project
+    of its own, has the game read add-ons from its folder `addons`, loose or as one `.pak`
+    - [x] Model, class and choice before a race (raced on 24 Dec 2026)
+    - [x] Its name, logo, picture, handling and sound in the running game (24 Dec 2026)
+    - [ ] The choice of cars in split screen: built, not tried in the game yet
+    - [ ] Shared with the other players in a network: built, tried with two programs on one PC only
 
 ## Phase 5 — Multi-game platform
 
 1. [ ] Promote the Bizarre chunk format to `src/games/shared/bizarre/` when a second Bizarre game arrives
-2. [ ] Add a second game module (proves the abstractions; adjust interfaces where they leak)
+2. [x] Add a second game module (proves the abstractions; adjust interfaces where they leak): GTA V, see below.
+   Decoders are told the name of the file they decode (`DecompileContext::fileName`), hash tools the paths of files
+   outside archives (`HashToolContext::loosePaths`)
 3. [ ] Global search across all archives (name + extension + category filters)
 4. [ ] "Merged view": overlay all archives by virtual path (how the game sees them)
 5. [ ] Optional runtime plugins (DLL game modules loaded from `plugins/`) behind the same `Game` interface
 6. [ ] Localisation via Qt Linguist (`tr()` is already used throughout)
 
+## Phase 5a — Grand Theft Auto V (archives, viewing, editing ✅)
+
+> Built from what CodeWalker, Neodymium and Sollumz have published, in our own C++. Formats and what was
+> checked on a real install: `docs/formats/gta5.md`.
+
+1. [x] Module `src/games/gta5`, with `src/games/shared/rage` for what games of the same engine share; the game is found
+   through the registry and the usual folders, its key in its own program
+2. [x] Archives (`.rpf`, RPF7): open, AES, NG; archives in archives as folders
+   - [x] Replace, add, rename, delete, new folders and archives, tidy up; also inside others
+   - [x] A folder becomes an archive with archives in it (`x64/vehicles.rpf`), as extracting unpacks them
+   - [x] In the app (menus, drag and drop, `F2`, `Del`), the CLI and the MCP server
+   - [x] The game's own archives: a copy in its `mods` folder instead
+   - [ ] A changed archive tried in the game itself
+3. [x] Models (`.yft`, `.ydr`, `.ydd`) with textures from wherever they are, bones, detail levels, wheels, lamps,
+   windows; collision (`.ybn` and in models); the Structure tab lists all of it
+   - [x] The texture packs a model asks for, listed in the 3D view; tuning parts take those of their vehicle
+   - [ ] Models of the Enhanced edition
+   - [ ] Writing models: Sollumz does that in Blender
+4. [x] Textures (`.ytd`): BC7 in core; add, rename, remove, other sizes, new files from a folder of pictures
+   - [x] Packs as a grid or a list, a checkerboard only when it is wanted
+5. [x] Game data (META, PSO, RBF) as XML, values can be changed; texts (`.gxt2`) with new lines
+   - [ ] Lists in binary data that get longer or shorter
+6. [x] Sounds (`.awc`): play, export, replace single ones
+   - [ ] Replace long sounds with several channels, and speech
+   - [ ] Sound settings (`.rel`)
+7. [ ] Animations (`.ycd`), paths (`.ynd`, `.ynv`), compiled shaders, scripts
+
 ## Phase 6 — Modding (stretch)
 
 1. [ ] Archive writing (repack 2KAP) once hashes are understood
-2. [ ] Replace-file workflow with backups
+2. [x] Replace-file workflow with backups
+   - [x] Changes on the disk show by themselves, and with `F5`; only what is different is read again
 3. [ ] Diff two installs / two archive versions
 
 ---

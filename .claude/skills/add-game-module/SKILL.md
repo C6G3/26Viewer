@@ -12,9 +12,15 @@ already be understood (see the `reverse-engineer-format` skill).
 
 - Reusable by any game (codecs, image formats, generic containers like ZIP) → `src/core/`.
 - Shared by an engine/studio family → `src/games/shared/<family>/` (create it the
-  first time two games need the same code; e.g. Bizarre's chunk format in
-  `src/games/blur/ChunkFile.*` is the first candidate).
+  first time two games need the same code; `shared/rage` has the hash of names and the
+  axes of Rockstar's engine). Add it in `src/games/CMakeLists.txt` with `EXCLUDE_FROM_ALL`: it is
+  built only when a game links it. Bizarre's chunk format in `src/games/blur/ChunkFile.*` is the next candidate.
 - Only this game → `src/games/<game>/`.
+
+First look whether somebody has worked the formats out already. For GTA V that was CodeWalker: its source
+saved nearly all of the reverse engineering. Check its licence: without a clear one, read it and write
+your own code; credit it in the README either way. Verify on every file of the game, not on a few: count
+what opens, and check that lists are *filled*, not only that nothing fails.
 
 ## Files to create (`<game>` = lowercase identifier, e.g. `pgr4`)
 
@@ -34,7 +40,11 @@ target_link_libraries(viewer_game_<game> PUBLIC viewer::core)
 - `suggestInstallPaths()` → common install folders (optional).
 - `registerContent(registry)` → `addArchiveFormat`, `addImageDecoder`,
   `addStructureParser`, and `fileTypes().add({ext, description, FileCategory::…})`
-  for every extension the game uses.
+  for every extension the game uses. Also there for the taking: `addMeshDecoder`,
+  `addTextureDictionary`, `addSoundBankFormat`, `addDecompiler`, `addHashTool`… Each brings its
+  window, its export, its import and its MCP tools with it.
+- `loadOrder(path)` → when the same file can be in several places (updates, mods), which one counts.
+- `modCopyOf(install, file)` → when changed archives belong in another place (a `mods` folder).
 - `void registerModule(GameRegistry& r) { r.add(std::make_unique<…Game>()); }`
   inside `namespace viewer::games::<game>`.
 
@@ -52,10 +62,20 @@ Archive classes — model them on `src/games/blur/PakArchive.*`:
   `ensureBackup`) — never back up or write outside Edit Mode automatically. Test round-trips on synthetic archives and
   on **copies** of real archives in the scratchpad — never on the user's install.
 
+- Archives inside archives: `openNested(i)` returns them opened in place. Share one object per file on
+  disk (see `src/games/gta5/RpfFile.*`): a change through one archive must not leave the others stale.
+- Adding, renaming, removing: `canChange()` + `change(changes)`, all or nothing, the table of contents written
+  last. `emptyArchive()` on the format makes *New Archive…* work; `wastedBytes()` + `compact()` tidy up.
+- `changeWarning()` → why this archive had better stay as it is (it is the game's own, say).
+- Locked archives: never put a key in the source. Find it in the user's own copy of the game by its
+  checksum (`src/games/gta5/KeyFinder.*`).
+- Big tables go into `src/games/<game>/data/` and into the program with `#embed` (`Embedded.cpp`; GCC 15).
+- Header names must differ between games: the tests see the folders of all of them.
+
 ## Register and build
 
 ```bash
-cmake --preset debug -DVIEWER_GAMES="blur;<game>"
+cmake --preset debug -DVIEWER_GAMES="blur;gta5;<game>"
 cmake --build --preset debug
 ```
 To make it default, edit `VIEWER_GAMES` in the root `CMakeLists.txt`. No other
@@ -72,5 +92,5 @@ shared code changes are needed — `cmake/Games.cmake` generates the registratio
 ## Document
 
 - `docs/formats/<game>.md` (format spec with status markers).
-- README "Supported games" table row.
+- README "Supported games" table row, and its "Credits".
 - Tick/add items in `docs/ROADMAP.md`.

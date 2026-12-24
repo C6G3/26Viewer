@@ -29,6 +29,8 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     connect(m_pane, &PreviewPane::backupRequested, this, &PreviewWindow::backupRequested);
     connect(m_pane, &PreviewPane::editRequested, this, &PreviewWindow::editRequested);
     connect(m_pane, &PreviewPane::replaceSoundRequested, this, &PreviewWindow::replaceSoundRequested);
+    connect(m_pane, &PreviewPane::textureActivated, this, &PreviewWindow::showTextures);
+    connect(m_pane, &PreviewPane::fileRequested, this, &PreviewWindow::fileRequested);
 
     m_revealAction = new QAction(icons::theme(TI::GoUp, QStyle::SP_FileDialogToParent), tr("Show in &List"), this);
     m_revealAction->setStatusTip(tr("Select this file in the main window"));
@@ -62,7 +64,7 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     m_texturesAction = new QAction(icons::forCategory(FileCategory::Texture), tr("&Textures…"), this);
     m_texturesAction->setStatusTip(tr("The textures inside this file: browse, export, extract or replace them"));
     m_texturesAction->setVisible(false);
-    connect(m_texturesAction, &QAction::triggered, this, &PreviewWindow::showTextures);
+    connect(m_texturesAction, &QAction::triggered, this, [this] { showTextures(); });
 
     m_hashesAction = new QAction(icons::theme(TI::EditFind, QStyle::SP_FileDialogContentsView), tr("&Hashes…"), this);
     m_hashesAction->setStatusTip(tr("The game's names and numbers: what a text name or archive path hashes to, "
@@ -75,6 +77,10 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
                          QKeySequence(Qt::Key_Escape)});
     connect(close, &QAction::triggered, this, &QWidget::close);
     addAction(close);
+    auto* refresh = new QAction(tr("Refresh"), this);
+    refresh->setShortcuts(QKeySequence::Refresh);
+    connect(refresh, &QAction::triggered, this, &PreviewWindow::refreshRequested);
+    addAction(refresh);
 
     // Per-file tools go on this toolbar (image adjustments, export, ...).
     QToolBar* toolbar = addToolBar(tr("Preview"));
@@ -110,16 +116,34 @@ void PreviewWindow::showNode(const VfsNode* node, bool properties)
         m_pane->showProperties(node);
     else
         m_pane->showNode(node);
-    m_extractAction->setEnabled(node != nullptr);
-    m_exportAction->setEnabled(node != nullptr);
-    m_revealAction->setEnabled(node != nullptr);
-    m_texturesAction->setVisible(node && m_pane->session() && textureDictionary(*m_pane->session(), *node));
+    followNode();
+}
+
+void PreviewWindow::reload()
+{
+    m_pane->reload();
+    followNode();
+}
+
+void PreviewWindow::showGone()
+{
+    m_pane->showGone();
+    followNode();
+}
+
+void PreviewWindow::followNode()
+{
+    const VfsNode* n = node();
+    m_extractAction->setEnabled(n != nullptr);
+    m_exportAction->setEnabled(n != nullptr);
+    m_revealAction->setEnabled(n != nullptr);
+    m_texturesAction->setVisible(n && m_pane->session() && textureDictionary(*m_pane->session(), *n));
     setEditMode(m_editMode);
     updateTitle();
     // An open Textures window follows (after a replace the file is read again).
     if (TextureBrowser* b = textureBrowser()) {
-        if (node)
-            b->setSource(m_pane->session(), node);
+        if (n)
+            b->setSource(m_pane->session(), n);
         else
             b->close();
     }
@@ -130,7 +154,7 @@ TextureBrowser* PreviewWindow::textureBrowser() const
     return findChild<TextureBrowser*>(QString(), Qt::FindDirectChildrenOnly);
 }
 
-void PreviewWindow::showTextures()
+void PreviewWindow::showTextures(int index)
 {
     TextureBrowser* b = textureBrowser();
     if (!b) {
@@ -139,9 +163,13 @@ void PreviewWindow::showTextures()
             b->setAttribute(Qt::WA_DontShowOnScreen);
         connect(b, &TextureBrowser::replaceRequested, this, &PreviewWindow::replaceTextureRequested);
         connect(b, &TextureBrowser::importRequested, this, &PreviewWindow::importTexturesRequested);
+        connect(b, &TextureBrowser::renameRequested, this, &PreviewWindow::renameTextureRequested);
+        connect(b, &TextureBrowser::removeRequested, this, &PreviewWindow::removeTexturesRequested);
         b->setEditMode(m_editMode);
         b->setSource(m_pane->session(), node());
     }
+    if (index >= 0)
+        b->showTexture(index);
     b->show();
     b->raise();
     b->activateWindow();

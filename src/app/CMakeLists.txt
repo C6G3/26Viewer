@@ -18,6 +18,8 @@ qt_add_executable(viewer_app WIN32
     Exporter.hpp
     FolderView.cpp
     FolderView.hpp
+    FolderWatcher.cpp
+    FolderWatcher.hpp
     GamePickerDialog.cpp
     GamePickerDialog.hpp
     HashWindow.cpp
@@ -30,6 +32,8 @@ qt_add_executable(viewer_app WIN32
     ImportExportDialogs.hpp
     MainWindow.cpp
     MainWindow.hpp
+    MainWindowArchives.cpp
+    MainWindowRefresh.cpp
     PreviewWindow.cpp
     PreviewWindow.hpp
     SettingsDialog.cpp
@@ -41,12 +45,15 @@ qt_add_executable(viewer_app WIN32
     TextEditorWindow.hpp
     TextureBrowser.cpp
     TextureBrowser.hpp
+    ToggleButton.hpp
     Theme.cpp
     Theme.hpp
     VfsModel.cpp
     VfsModel.hpp
     preview/AnimationSupport.cpp
     preview/AnimationSupport.hpp
+    preview/Checkerboard.cpp
+    preview/Checkerboard.hpp
     preview/FontView.cpp
     preview/FontView.hpp
     preview/HexView.cpp
@@ -63,6 +70,10 @@ qt_add_executable(viewer_app WIN32
     preview/SyntaxHighlighter.hpp
     preview/TextView.cpp
     preview/TextView.hpp
+    preview/TextureFileList.cpp
+    preview/TextureFileList.hpp
+    preview/TexturePackView.cpp
+    preview/TexturePackView.hpp
     preview/VideoView.cpp
     preview/VideoView.hpp
 )
@@ -116,6 +127,7 @@ endif()
 # `cmake --install build/<preset>` copies the app into dist/<preset> and makes
 # the folder self-contained (see cmake/Deploy.cmake and docs/BUILDING.md).
 install(TARGETS viewer_app RUNTIME DESTINATION .)
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION . RENAME LICENSE.txt)
 
 if(WIN32)
     find_program(VIEWER_WINDEPLOYQT NAMES windeployqt6 windeployqt HINTS "${_qt_bin}")

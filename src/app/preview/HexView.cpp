@@ -1,10 +1,11 @@
 #include "HexView.hpp"
 
+#include "../Theme.hpp"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QEvent>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -27,14 +28,6 @@ namespace {
 
 constexpr int kBytesPerLine = 16;
 constexpr int kMargin = 8;
-
-QFont monospaceFont()
-{
-    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    font.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"), font.family()});
-    font.setStyleHint(QFont::Monospace);
-    return font;
-}
 
 QColor blend(const QColor& a, const QColor& b, qreal t)
 {

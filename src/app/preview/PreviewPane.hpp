@@ -3,6 +3,7 @@
 #include "../Session.hpp"
 #include "AnimationSupport.hpp"
 
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QWidget>
 
@@ -25,14 +26,17 @@ class FontView;
 class ModelView;
 class SoundBankView;
 class TextView;
+class TexturePackView;
 class VideoView;
 struct PreviewResult;
+struct StructureResult;
 
 /// The contents of a PreviewWindow: Preview / Structure / Hex / Properties.
 ///
 /// Selecting a file starts a background job that reads, decompresses and
 /// decodes it; stale results (the user already clicked something else) are
-/// dropped using a generation counter.
+/// dropped using a generation counter. Its structure is read when that tab is
+/// opened: for a big model it takes as long as the model itself.
 class PreviewPane : public QWidget {
     Q_OBJECT
 public:
@@ -41,6 +45,13 @@ public:
 
     void setSession(std::shared_ptr<Session> session);
     void showNode(const VfsNode* node);
+    /// The file shown was written anew: reads it again and swaps what is shown once that is ready. The camera, the
+    /// zoom and the place in a text stay as they are.
+    void reload();
+    /// The file shown is gone: says so. node() is null from then on.
+    void showGone();
+    /// Whether the file is needed for as long as it is shown (sounds are read when they play), or still being read.
+    [[nodiscard]] bool needsFile() const;
     /// 0 Preview, 1 Structure, 2 Hex, 3 Properties.
     void setCurrentTab(int tab);
     /// Shows `node` with the Properties tab in front (without changing the
@@ -60,6 +71,8 @@ public:
     void setCamera(const QString& spec);
     /// Opens the animation picker for the shown model (its "Animation…" button).
     void chooseAnimation();
+    /// Whether something about the file is still being read in the background.
+    [[nodiscard]] bool isReading() const;
 
 signals:
     /// The current node's preview has been fully populated.
@@ -70,21 +83,39 @@ signals:
     void editRequested();
     /// The user asked to replace sound `index` of the shown bank.
     void replaceSoundRequested(int index);
+    /// The user double-clicked texture `index` of the shown pack.
+    void textureActivated(int index);
+    /// The user clicked on another file that this one uses (a model's texture pack).
+    void fileRequested(const VfsNode* node);
 
 private:
     enum Tab { PreviewTab, StructureTab, HexTab, PropertiesTab };
 
     void display(const VfsNode* node, int forcedTab);
+    void startReading();
+    /// Empties every view, except for those that `next` fills anew.
+    void clearViews(const PreviewResult* next = nullptr);
     void showMessage(const QString& message);
-    void applyResult(const PreviewResult& result);
+    void applyResult(std::shared_ptr<const PreviewResult> shown);
+    /// The 3D view, made when it is asked for the first time.
+    ModelView& modelView();
+    /// Fills the Structure tab, unless that's done already.
+    void showStructure();
+    /// The file at `path` in the tree the shown one is in, or in the game; null if there is none.
+    [[nodiscard]] const VfsNode* nodeAt(const QString& path) const;
     void fillProperties(const VfsNode* node, const PreviewResult* result);
 
     std::shared_ptr<Session> m_session;
     const VfsNode* m_node = nullptr;
     quint64 m_generation = 0;
+    bool m_waiting = false;   ///< The file is being read, and what comes out will be shown.
+    bool m_reloading = false; ///< Until then, what was in it before stays.
     int m_preferredTab = PreviewTab; ///< Last tab the user clicked.
     int m_forcedTab = -1;            ///< One-off tab for the current node (showProperties).
     QFutureWatcher<std::shared_ptr<PreviewResult>>* m_watcher;
+    QFutureWatcher<std::shared_ptr<StructureResult>>* m_structureWatcher;
+    std::shared_ptr<const PreviewResult> m_result; ///< What is shown.
+    QElapsedTimer m_clock;                         ///< Since the file was chosen.
 
     QLabel* m_title;
     QLabel* m_subtitle;
@@ -94,11 +125,12 @@ private:
     QStackedWidget* m_previewStack;
     QLabel* m_message;
     ImageView* m_image;
-    ModelView* m_model;
+    TexturePackView* m_pack;
+    ModelView* m_model = nullptr; ///< Only for files that may hold a model, see modelView().
     FontView* m_fontView;
     AnimationPickerState m_pickerState; ///< Where the animation picker was left for the model shown.
     SoundBankView* m_bankView;
-    VideoView* m_video;
+    VideoView* m_video = nullptr; ///< Not before there is a video to show.
     TextView* m_text;
     QTreeWidget* m_structure;
     HexPanel* m_hexPanel;

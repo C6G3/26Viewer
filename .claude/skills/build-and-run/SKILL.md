@@ -18,7 +18,12 @@ cmake --preset debug                       # configure (re-run after adding file
 cmake --build --preset debug 2>&1 | grep -E "error|warning:" -A3   # build; empty output = clean
 ctest --preset debug                       # unit tests
 BLUR_DIR="F:/Games/BLUR" ctest --preset debug   # + real-archive test
+GTA5_DIR="G:/Grand Theft Auto V" ctest --preset debug   # the same for GTA V
 ```
+
+A build folder made before a game was added doesn't have it: configure once with
+`"-DVIEWER_GAMES=blur;gta5"`. The user works on this PC while you build: at most 3 jobs
+(`--parallel 3`), at low priority.
 
 Release + self-contained package:
 
@@ -40,6 +45,18 @@ build/debug/bin/26viewer-cli.exe extract "F:/Games/BLUR/cache/root.pak" <scratch
 
 Extract into the session scratchpad, never into the repo.
 
+GTA V is 126 GB on a slow disk. Listing the whole install takes 5 to 30 s; `verify`, `media` and `decompile`
+need one archive or a filter:
+
+```bash
+build/debug/bin/26viewer-cli.exe media     "G:/Grand Theft Auto V/x64e.rpf" .yft     # decode all vehicles
+build/debug/bin/26viewer-cli.exe media     "G:/Grand Theft Auto V/x64/audio/sfx/RESIDENT.rpf" .awc
+build/debug/bin/26viewer-cli.exe decompile "G:/Grand Theft Auto V/x64a.rpf" .ymt
+```
+
+Its archives must never be changed there (`--anyway` is for copies). Print the end of the output, not all of it:
+a listing has 400,000 lines, `carcols` alone 100,000.
+
 ## Seeing the GUI (no desktop control needed)
 
 The app renders off-screen and saves a PNG, then exits:
@@ -53,10 +70,16 @@ timeout 60 build/debug/bin/26Viewer.exe "F:/Games/BLUR" \
 Then Read the PNG. Check both `--theme light` and `--theme dark` after any UI change.
 Add `--edit-mode` to capture Edit Mode UI (badge, "not backed up" banner) without the
 confirmation dialog. Without a path, `--screenshot` captures start-up (reopens the last session).
-Screenshot runs write the `[session]` keys of the user's real settings INI
-(`%APPDATA%\26Viewer\26Viewer.ini`); for edit/backup experiments use archive *copies* in the scratchpad.
-`--tab` accepts preview|structure|hex|properties. `--select` takes a virtual path
+`--settings <folder>` keeps the settings of the run in `<folder>/26Viewer/26Viewer.ini`: write that file first to
+picture a certain state (`[preview]`, `textures\list=true`), and the user's own settings stay out of it.
+Screenshot runs leave the remembered session alone; for edit/backup experiments use archive *copies* in the scratchpad.
+`--tab` accepts preview|structure|hex|properties|edit|textures. `--select` takes a virtual path
 (`<folder>/<archive>/<path inside archive>`).
+
+Clicking through dialogs can be tested without a screen too: a small program that includes
+`MainWindow.hpp`, is linked with the app's object files (`build/release/src/app/CMakeFiles/viewer_app.dir`,
+all but `main.cpp.obj`) and runs with `QT_QPA_PLATFORM=offscreen` can press actions, and answer message boxes
+from a `QTimer` (`QApplication::activeModalWidget()`). Give it `QSettings` of its own, or it changes the user's.
 
 ## Rules
 

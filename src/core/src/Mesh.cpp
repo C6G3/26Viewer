@@ -1,5 +1,7 @@
 #include "viewer/core/Mesh.hpp"
 
+#include "viewer/core/FileTypes.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -58,7 +60,61 @@ Result<Image> textureImage(const Mesh::Texture& texture)
     const std::size_t top = image::surfaceSize(s.format, s.width, s.height);
     if (s.data.size() < top)
         return fail(ErrorCode::InvalidFormat, "texture {} is shorter than its largest level", texture.name);
-    return image::decodeSurface(ByteSpan(s.data).first(top), s.format, s.width, s.height);
+    auto image = image::decodeSurface(ByteSpan(s.data).first(top), s.format, s.width, s.height);
+    // The graphics card reads a texture that only has alpha as black. (Looked at as a picture it is a grey mask.)
+    if (image && s.format == image::PixelFormat::A8)
+        for (std::size_t i = 0; i < image->rgba.size(); i += 4) {
+            image->rgba[i + 3] = image->rgba[i];
+            image->rgba[i] = image->rgba[i + 1] = image->rgba[i + 2] = 0;
+        }
+    return image;
+}
+
+int colourTexture(const Mesh::Part& part)
+{
+    static constexpr std::string_view kColour[] = {"albedo", "meshtexture", "colour", "diffuse", "sofftexture", "neon"};
+    bool named = false; // it has one, but the picture isn't here: no other picture can stand in for it
+    for (const std::string_view want : kColour)
+        for (const Mesh::TextureSlot& slot : part.textures) {
+            const std::string name = toLower(slot.name);
+            if (!name.contains(want) || name.contains("damage"))
+                continue;
+            if (slot.texture >= 0)
+                return slot.texture;
+            named = named || name.contains("diffusesampler");
+        }
+    if (named)
+        return -1;
+    // Otherwise the first plain picture ("tTexture" on effects): not a map of
+    // normals, dents, scratches, distortion, masks or material settings.
+    static constexpr std::string_view kNotColour[] = {"bump", "nrm",      "normal", "dent", "scratch", "distort",
+                                                      "mask", "material", "spec",   "env",  "damage",  "lightmap"};
+    for (const Mesh::TextureSlot& slot : part.textures) {
+        const std::string name = toLower(slot.name);
+        if (slot.texture >= 0 && std::ranges::none_of(kNotColour, [&](std::string_view no) { return name.contains(no); }))
+            return slot.texture;
+    }
+    return -1;
+}
+
+AlphaUse alphaUse(const Mesh::Part& part, bool textureHasAlpha)
+{
+    const std::string effect = toLower(part.shader);
+    if (effect.contains("flare"))
+        return AlphaUse::Glow; // light flares: added light
+    switch (part.alpha) { // the file says how (Blur levels)
+    case Mesh::Part::Alpha::Opaque: return AlphaUse::Opaque;
+    case Mesh::Part::Alpha::CutOut: return textureHasAlpha ? AlphaUse::CutOut : AlphaUse::Opaque;
+    case Mesh::Part::Alpha::Blend: return AlphaUse::Blend;
+    case Mesh::Part::Alpha::Unknown: break;
+    }
+    if (effect.contains("effect"))
+        return AlphaUse::Glow; // effects (pickups, sprites) add light, scaled by the texture's alpha
+    if (!textureHasAlpha)
+        return AlphaUse::Opaque;
+    // Cut-outs (fences, lamp glass, "veh_Alpha"); other car effects keep their
+    // alpha for other uses (gloss), so they stay solid.
+    return effect.contains("alpha") || !effect.starts_with("veh_") ? AlphaUse::CutOut : AlphaUse::Opaque;
 }
 
 std::filesystem::path objPath(const std::filesystem::path& source)

@@ -92,20 +92,23 @@ Result<ByteBuffer> buildTextureImport(const Session& session, const VfsNode& nod
 /// The dictionary format for `node` if it holds at least one texture.
 [[nodiscard]] const TextureDictionaryFormat* textureDictionary(const Session& session, const VfsNode& node);
 
-/// Result of putting pictures into a texture dictionary.
+/// A texture dictionary with changes in it.
 struct DictionaryImport {
-    ByteBuffer data;        ///< The file with the textures replaced.
+    ByteBuffer data;        ///< The changed file.
     int replaced = 0;
-    int kept = 0;           ///< Textures with no matching picture (unchanged).
+    int added = 0;
+    int removed = 0;
+    int kept = 0;           ///< Textures that stay as they are.
     QStringList unmatched;  ///< Pictures that match no texture.
     QStringList failed;     ///< "name: reason".
     QStringList notes;      ///< Scaling and conversion remarks.
 };
 
-/// The dictionary `node` with texture `index` replaced by `picture`. A
-/// dictionary texture keeps its size, pixel format and mip levels (it is
-/// written where it is), so the picture is scaled to fit and converted.
-/// Compressing takes a moment: run it on a worker thread.
+/// The dictionary `node` with texture `index` replaced by `picture`. In a file that
+/// can be written anew (TextureDictionaryFormat::canRebuild) the texture gets the
+/// picture's size, and a .dds goes in as it is. In others the texture keeps its size,
+/// pixel format and mip levels (it is written where it is), so the picture is scaled
+/// to fit and converted. Compressing takes a moment: run it on a worker thread.
 Result<DictionaryImport> planDictionaryReplace(const Session& session, const VfsNode& node, std::size_t index,
                                                const Picture& picture);
 
@@ -113,8 +116,16 @@ Result<DictionaryImport> planDictionaryReplace(const Session& session, const Vfs
 std::vector<std::filesystem::path> picturesIn(const std::filesystem::path& folder);
 
 /// The dictionary `node` with every texture that one of `pictures` is named
-/// after replaced (the others are listed as unmatched).
+/// after replaced. The others become new textures if the file can be written
+/// anew, and are listed as unmatched if not.
 Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsNode& node,
                                               const std::vector<std::filesystem::path>& pictures);
+
+/// The dictionary `node` with texture `index` called `name`, or without the textures
+/// `indices`. Only for files that can be written anew.
+Result<DictionaryImport> planDictionaryRename(const Session& session, const VfsNode& node, std::size_t index,
+                                              const std::string& name);
+Result<DictionaryImport> planDictionaryRemove(const Session& session, const VfsNode& node,
+                                              const std::vector<int>& indices);
 
 } // namespace viewer::app

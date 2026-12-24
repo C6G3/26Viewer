@@ -30,6 +30,7 @@ enum class PixelFormat {
     BC3, ///< DXT5
     BC4, ///< ATI1
     BC5, ///< ATI2 (two-channel normal maps)
+    BC7, ///< Read only.
     A8R8G8B8,
     X8R8G8B8,
     A8B8G8R8,
@@ -81,6 +82,9 @@ Result<Image> decodeSurface(ByteSpan pixels, PixelFormat format, std::uint32_t w
 /// `layer` (cube face / array slice).
 Result<Image> decodeLevel(const Surfaces& surfaces, std::uint32_t layer, std::uint32_t mip);
 
+/// The smallest stored level that is at least `pixels` wide or high: all a thumbnail needs.
+[[nodiscard]] std::uint32_t levelOfSize(const Surfaces& surfaces, std::uint32_t pixels) noexcept;
+
 /// Decodes a complete .dds file (DX9 header and DX10 extended header).
 Result<Image> decodeDds(ByteSpan file);
 
@@ -107,6 +111,15 @@ Result<ByteBuffer> encodeSurface(const Image& image, PixelFormat format);
 
 /// Encodes `image` with `mipCount` levels, each made from the one before.
 Result<Surfaces> encodeSurfaces(const Image& image, PixelFormat format, std::uint32_t mipCount);
+
+// ---- PNG (Png.cpp) ----
+
+/// A .png file of the picture, without the alpha channel when all of it is solid.
+Result<ByteBuffer> encodePng(const Image& image);
+
+/// Reads a .png file of any kind (grey, colour, palette; 1 to 16 bits per
+/// channel; interlaced or not). Colours are taken as they are stored.
+Result<Image> decodePng(ByteSpan file);
 
 } // namespace image
 } // namespace viewer

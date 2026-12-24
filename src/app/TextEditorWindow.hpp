@@ -42,9 +42,13 @@ public:
     /// Points the window at `node` in a new session (nullptr: the file is gone),
     /// keeping the text being edited.
     void rebind(std::shared_ptr<Session> session, const VfsNode* node);
+    /// Another program has written the file: shows what is in it now, unless the text here has changes of its own.
+    void reload();
 
     [[nodiscard]] const VfsNode* node() const noexcept { return m_node; }
     [[nodiscard]] const QString& location() const noexcept { return m_location; }
+    /// The text goes into another file from now on: the same one in a copy of the archive (see rebind).
+    void setLocation(const QString& location) { m_location = location; }
     [[nodiscard]] bool isModified() const;
 
     /// The main window finished a save: `ok` means the game file now holds the text.

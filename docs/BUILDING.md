@@ -10,7 +10,8 @@
    ```
 
 Tested with GCC 15.2, CMake 4.2, Qt 6.10.1. Minimums: C++23 compiler
-(`std::expected`, `std::print`), CMake 3.25, Qt 6.8.
+(`std::expected`, `std::print`), CMake 3.25, Qt 6.8. The GTA V module needs GCC 15
+(`#embed`); leave it out of `VIEWER_GAMES` for an older one.
 
 If MSYS2 lives elsewhere, edit the `mingw-base` preset in `CMakePresets.json`
 (or create a git-ignored `CMakeUserPresets.json` that overrides it).
@@ -29,20 +30,31 @@ ctest --preset debug            # unit tests
 Binaries land in `build/<preset>/bin/`. When launching them directly (outside
 the presets), `C:\msys64\ucrt64\bin` must be on `PATH` so the Qt DLLs are found.
 
-Integration test against a real install (optional):
+Integration tests against real files (optional), with a Blur or GTA V install:
 
 ```bash
 BLUR_DIR="F:/Games/BLUR" ctest --preset debug
+GTA5_DIR="G:/Grand Theft Auto V" ctest --preset debug
 ```
+
+For a whole GTA V install there are the commands `verify`, `media` and `decompile` of the
+CLI; give them one archive or a filter (`x64e.rpf`, `.awc`), or they read 126 GB.
 
 ### Options
 
 | CMake option | Default | Meaning |
 |---|---|---|
-| `VIEWER_GAMES` | `blur` | Game modules to compile in (`;`-separated). |
+| `VIEWER_GAMES` | `blur;gta5` | Game modules to compile in (`;`-separated). |
 | `VIEWER_BUILD_APP` | `ON` | Qt desktop application. |
 | `VIEWER_BUILD_CLI` | `ON` | `26viewer-cli`. |
 | `VIEWER_BUILD_TESTS` | `ON` | Catch2 tests. |
+
+A build folder remembers its options. If it was made before a game was added, that game
+is missing from the app; tell it once (with the quotes). `release` always has the games that are released:
+
+```bash
+cmake --preset debug "-DVIEWER_GAMES=blur;gta5"
+```
 
 ## Packaging (dist/)
 
@@ -54,7 +66,17 @@ cmake --install build/release
 
 `dist/release/` is then self-contained: `cmake/Deploy.cmake` runs
 `windeployqt6` and copies every MinGW/MSYS2 DLL the binaries need (resolved
-with `file(GET_RUNTIME_DEPENDENCIES)`). Zip that folder to ship it.
+with `file(GET_RUNTIME_DEPENDENCIES)`).
+
+To share it, make the installer and the zip in one go (`pacman -S mingw-w64-ucrt-x86_64-nsis` once, for the
+installer):
+
+```bash
+cmake --build --preset release --target installer
+```
+
+`dist/` then has `26Viewer-<version>-windows-x64-setup.exe` and `26Viewer-<version>-windows-x64.zip`. The installer is
+for the current user and needs no administrator (`packaging/26Viewer.nsi`).
 
 ## Making a release
 
@@ -68,10 +90,10 @@ GitHub builds releases (`.github/workflows/build.yml`):
    git push origin v0.3.0
    ```
 
-3. The workflow builds, runs the tests, packages `dist/`, checks that the tag
+3. The workflow builds, runs the tests, makes the installer and the zip, checks that the tag
    matches the version, and publishes **26Viewer v0.3.0** on the repository's
-   Releases page with `26Viewer-v0.3.0-windows-x64.zip` and notes listing the
-   changes since the previous release. If anything fails, nothing is published:
+   Releases page with `26Viewer-0.3.0-windows-x64-setup.exe` and `26Viewer-0.3.0-windows-x64.zip`. What the
+   release says is in `docs/releases/v0.3.0.md`. If anything fails, nothing is published:
    fix it, delete the tag (`git push --delete origin v0.3.0`, `git tag -d v0.3.0`)
    and tag again.
 
@@ -81,7 +103,8 @@ GitHub builds releases (`.github/workflows/build.yml`):
 build/release/bin/26Viewer.exe "F:/Games/BLUR" --select "cache/root.pak/graphics/textures/flags/amboyflag.texture" --theme dark --screenshot docs/images/screenshot-dark.png
 ```
 
-The window is rendered off-screen, so nothing flashes on the desktop.
+The window is rendered off-screen, so nothing flashes on the desktop. `--wait 6000` takes the picture that many
+milliseconds later, for example to see what the window makes of files that change meanwhile.
 
 ## Troubleshooting
 

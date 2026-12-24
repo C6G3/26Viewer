@@ -18,13 +18,18 @@ struct Options {
     bool allowEdits = false;
     /// The version reported to clients.
     std::string version = "0";
+    /// The "agents" folder: instructions for bigger jobs (Guides.hpp), handed out
+    /// by the guide tool. Empty: there is no such tool.
+    std::filesystem::path guides = {};
 };
 
 /// A Model Context Protocol server (https://modelcontextprotocol.io) over the
 /// same core and game modules as the app: lets an AI assistant (Claude, VS Code
 /// Copilot's agent mode, Cursor…) browse the game, read decompiled files,
-/// search them, look up names and hashes, inspect models, extract files and —
-/// when allowed — edit them. Speaks JSON-RPC 2.0, one message per line.
+/// search them, look up names and hashes, inspect and export models, extract
+/// files and — when allowed — edit them. Other games' and mods' folders can be
+/// read from as well, to convert between games. Speaks JSON-RPC 2.0, one
+/// message per line.
 class Server {
 public:
     explicit Server(Options options);

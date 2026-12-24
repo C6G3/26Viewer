@@ -11,6 +11,7 @@
 #include "ModelView.hpp"
 #include "SoundBankView.hpp"
 #include "TextView.hpp"
+#include "TexturePackView.hpp"
 #include "VideoView.hpp"
 
 #include "viewer/core/Text.hpp"
@@ -23,6 +24,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
@@ -47,9 +49,11 @@ struct PreviewResult {
     QString imageInfo;
     QString imageError;
     std::shared_ptr<const image::Surfaces> surfaces; ///< A texture's stored mip levels / layers.
+    std::shared_ptr<const TexturePackView::Pack> pack; ///< Several textures in one file.
 
-    std::optional<StructureNode> structure;
-    QString structureError;
+    std::string extension;
+    bool structured = false;  ///< The file's structure can be read (see PreviewPane::showStructure).
+    QString decompileError;
 
     QString text;
     bool hasText = false;
@@ -74,6 +78,15 @@ struct PreviewResult {
     bool isVideo = false;
     QString videoFile;     ///< On disk: streamed from there.
     QByteArray videoData;  ///< Packed in an archive: played from memory.
+
+    qint64 readTime = 0;    ///< Milliseconds until the file's bytes were there.
+    qint64 prepareTime = 0; ///< …and what was made of them after that.
+};
+
+/// The file's layout, read apart from the rest: only the Structure tab needs it.
+struct StructureResult {
+    quint64 generation = 0;
+    Result<StructureNode> structure;
 };
 
 namespace {
@@ -86,51 +99,6 @@ QString exactSize(std::uint64_t bytes)
     return QStringLiteral("%1 bytes (%2)")
         .arg(locale.toString(static_cast<qulonglong>(bytes)),
              locale.formattedDataSize(static_cast<qint64>(bytes), 1, QLocale::DataSizeTraditionalFormat));
-}
-
-/// All the textures of a texture pack side by side (largest level, scaled to a
-/// thumbnail), each with its name under it — the preview of a .bpr.
-QImage textureSheet(const TextureDictionaryFormat& format, ByteSpan data, std::size_t& count, QString& error)
-{
-    auto list = format.list(data);
-    if (!list) {
-        error = toQString(list.error().message);
-        return {};
-    }
-    count = list->size();
-    if (list->empty())
-        return {};
-    constexpr int kThumb = 160, kLabel = 22, kGap = 8;
-    // Roughly square overall (a little wider than tall), at most 16 across.
-    const int columns = std::clamp(static_cast<int>(std::ceil(std::sqrt(static_cast<double>(list->size()) * 1.5))), 1,
-                                   std::min<int>(16, static_cast<int>(list->size())));
-    const int rows = (static_cast<int>(list->size()) + columns - 1) / columns;
-    QImage sheet(columns * (kThumb + kGap) + kGap, rows * (kThumb + kLabel + kGap) + kGap, QImage::Format_ARGB32_Premultiplied);
-    sheet.fill(Qt::transparent);
-    QPainter painter(&sheet);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    QFont font = painter.font();
-    font.setPixelSize(12);
-    painter.setFont(font);
-    painter.setPen(QColor(0x8a, 0x8a, 0x8a)); // readable on light and dark backgrounds
-    for (std::size_t i = 0; i < list->size(); ++i) {
-        const QRect cell(kGap + static_cast<int>(i % columns) * (kThumb + kGap),
-                         kGap + static_cast<int>(i / columns) * (kThumb + kLabel + kGap), kThumb, kThumb);
-        if (auto s = format.surfaces(data, i)) {
-            const std::size_t top = image::surfaceSize(s->format, s->width, s->height);
-            if (auto img = image::decodeSurface(ByteSpan(s->data).first(std::min(top, s->data.size())), s->format,
-                                                s->width, s->height)) {
-                const QImage view(img->rgba.data(), static_cast<int>(img->width), static_cast<int>(img->height),
-                                  static_cast<qsizetype>(img->width) * 4, QImage::Format_RGBA8888);
-                const QImage thumb = view.scaled(kThumb, kThumb, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                painter.drawImage(cell.center() - QPoint(thumb.width() / 2, thumb.height() / 2), thumb);
-            }
-        }
-        const QRect label(cell.left(), cell.bottom() + 2, kThumb, kLabel);
-        painter.drawText(label, Qt::AlignHCenter | Qt::AlignTop,
-                         painter.fontMetrics().elidedText(toQString((*list)[i].name), Qt::ElideMiddle, kThumb));
-    }
-    return sheet;
 }
 
 /// A vector drawing as a picture (`pixels` across), on a transparent background.
@@ -180,6 +148,43 @@ QImage renderDrawing(const Drawing& drawing, int pixels)
     return image;
 }
 
+/// Puts a decoded texture into `r`, with "512 × 256 · DXT5 · 10 mip(s)" above it.
+void showPicture(PreviewResult& r, const Image& picture)
+{
+    const QImage view(picture.rgba.data(), static_cast<int>(picture.width), static_cast<int>(picture.height),
+                      static_cast<qsizetype>(picture.width) * 4, QImage::Format_RGBA8888);
+    r.image = view.copy(); // detach from the decoder's buffer
+    r.imageInfo = QStringLiteral("%1 × %2  ·  %3  ·  %4")
+                      .arg(picture.width)
+                      .arg(picture.height)
+                      .arg(toQString(picture.format))
+                      .arg(QObject::tr("%n mip(s)", nullptr, static_cast<int>(picture.mipCount)));
+    if (picture.layers > 1)
+        r.imageInfo += QObject::tr("  ·  %n layer(s)", nullptr, static_cast<int>(picture.layers));
+}
+
+/// The textures of a pack. One alone is shown large, like a texture that is a file of its own.
+void showPack(PreviewResult& r, const TextureDictionaryFormat& format, ByteSpan data)
+{
+    auto textures = TexturePackView::read(format, data);
+    if (!textures) {
+        r.imageError = toQString(textures.error().message);
+        return;
+    }
+    if (textures->size() == 1)
+        if (auto surfaces = format.surfaces(data, 0))
+            if (auto picture = image::decodeLevel(*surfaces, 0, 0)) {
+                const DictionaryTexture& t = textures->front().info;
+                picture->format = image::pixelFormatName(t.format);
+                picture->mipCount = t.mipCount;
+                showPicture(r, *picture);
+                r.imageInfo.prepend(toQString(t.name) + QStringLiteral("  ·  "));
+                r.surfaces = std::make_shared<const image::Surfaces>(std::move(*surfaces));
+                return;
+            }
+    r.pack = std::make_shared<const TexturePackView::Pack>(std::move(*textures));
+}
+
 /// Decodes up to r.textLimit bytes of text and notes its encoding and line endings.
 void decodeTextInto(PreviewResult& r, ByteSpan data, const std::string& name)
 {
@@ -208,7 +213,10 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
     auto r = std::make_shared<PreviewResult>();
     r->textLimit = static_cast<qint64>(limits.textLimit());
     r->generation = generation;
+    QElapsedTimer clock;
+    clock.start();
     const std::string ext = extensionOf(node->name());
+    r->extension = ext;
     const FileTypeInfo type = session->content.fileTypes().lookup(node->name());
 
     // Audio banks and videos can be hundreds of MB: read only what's needed.
@@ -260,21 +268,13 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
         return r;
     }
     r->truncated = !node->archive() && node->size() > data->size();
+    r->readTime = clock.restart();
     const ByteSpan span(*data);
 
     // Image
     if (const ImageDecoder* decoder = session->content.findImageDecoder(ext, span)) {
         if (auto img = decoder->decode(span)) {
-            const QImage view(img->rgba.data(), static_cast<int>(img->width), static_cast<int>(img->height),
-                              static_cast<qsizetype>(img->width) * 4, QImage::Format_RGBA8888);
-            r->image = view.copy(); // detach from the decoder's buffer
-            r->imageInfo = QStringLiteral("%1 × %2  ·  %3  ·  %4")
-                               .arg(img->width)
-                               .arg(img->height)
-                               .arg(toQString(img->format))
-                               .arg(QObject::tr("%n mip(s)", nullptr, static_cast<int>(img->mipCount)));
-            if (img->layers > 1)
-                r->imageInfo += QObject::tr("  ·  %n layer(s)", nullptr, static_cast<int>(img->layers));
+            showPicture(*r, *img);
             // The other levels, for the mip and face pickers (decoded only when picked).
             if (img->mipCount > 1 || img->layers > 1)
                 if (auto surfaces = decoder->surfaces(span))
@@ -295,10 +295,7 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
     } else if (const TextureDictionaryFormat* pack = session->content.findTextureDictionary(ext, span);
                pack && !session->content.findMeshDecoder(ext, span)) {
         // A pack of textures (a model's are shown with the model instead).
-        std::size_t count = 0;
-        r->image = textureSheet(*pack, span, count, r->imageError);
-        r->imageInfo = QObject::tr("%n texture(s) — Textures… (toolbar) to browse, export or replace them", nullptr,
-                                   static_cast<int>(count));
+        showPack(*r, *pack, span);
     } else if (type.category == FileCategory::Texture) {
         QImage img; // formats Qt reads natively (PNG, JPEG, BMP, GIF...)
         if (img.loadFromData(reinterpret_cast<const uchar*>(data->data()), static_cast<int>(data->size()))) {
@@ -307,13 +304,7 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
         }
     }
 
-    // Structure
-    if (const StructureParser* parser = session->content.findStructureParser(ext, span)) {
-        if (auto s = parser->parse(span))
-            r->structure = std::move(*s);
-        else
-            r->structureError = toQString(s.error().message);
-    }
+    r->structured = session->content.findStructureParser(ext, span) != nullptr;
 
     // 3D model
     if (const MeshDecoder* decoder = session->content.findMeshDecoder(ext, span)) {
@@ -345,11 +336,12 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
             r->textInfo = r->recompilable ? QObject::tr("%1, decompiled (Edit to change values)").arg(toQString(decompiler->name()))
                                           : QObject::tr("%1, decompiled (read-only)").arg(toQString(decompiler->name()));
         } else {
-            r->structureError = toQString(text.error().message);
+            r->decompileError = toQString(text.error().message);
         }
     } else if (r->image.isNull() && (type.category == FileCategory::Text || looksLikeText(span))) {
         decodeTextInto(*r, span, node->name());
     }
+    r->prepareTime = clock.elapsed();
     return r;
 }
 
@@ -357,8 +349,10 @@ void addStructureItems(QTreeWidgetItem* parent, QTreeWidget* tree, const Structu
 {
     auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
     item->setText(0, toQString(node.label));
-    item->setText(1, QStringLiteral("0x%1").arg(node.offset, 8, 16, QLatin1Char('0')).toUpper().replace("0X", "0x"));
-    item->setText(2, QLocale().toString(static_cast<qulonglong>(node.size)));
+    if (node.offset != 0 || node.size != 0) { // what comes out of a compressed file has no place in it
+        item->setText(1, QStringLiteral("0x%1").arg(node.offset, 8, 16, QLatin1Char('0')).toUpper().replace("0X", "0x"));
+        item->setText(2, QLocale().toString(static_cast<qulonglong>(node.size)));
+    }
     item->setText(3, toQString(node.detail));
     item->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(node.offset));
     item->setData(0, Qt::UserRole + 1, QVariant::fromValue<qulonglong>(node.size));
@@ -373,10 +367,11 @@ void addStructureItems(QTreeWidgetItem* parent, QTreeWidget* tree, const Structu
 
 PreviewPane::PreviewPane(QWidget* parent)
     : QWidget(parent), m_watcher(new QFutureWatcher<std::shared_ptr<PreviewResult>>(this)),
+      m_structureWatcher(new QFutureWatcher<std::shared_ptr<StructureResult>>(this)),
       m_title(new QLabel(this)), m_subtitle(new QLabel(this)),
       m_banner(new BackupBanner(this)), m_tabs(new QTabWidget(this)),
       m_previewStack(new QStackedWidget(this)), m_message(new QLabel(this)), m_image(new ImageView(this)),
-      m_model(new ModelView(this)), m_fontView(new FontView(this)), m_bankView(new SoundBankView(this)), m_video(new VideoView(this)),
+      m_pack(new TexturePackView(this)), m_fontView(new FontView(this)), m_bankView(new SoundBankView(this)),
       m_text(new TextView(this)), m_structure(new QTreeWidget(this)),
       m_hexPanel(new HexPanel(this)), m_hex(m_hexPanel->view()),
       m_properties(new QTreeWidget(this))
@@ -398,14 +393,13 @@ PreviewPane::PreviewPane(QWidget* parent)
     m_text->setEditButtonVisible(true);
     connect(m_text, &TextView::editRequested, this, &PreviewPane::editRequested);
     connect(m_bankView, &SoundBankView::replaceSoundRequested, this, &PreviewPane::replaceSoundRequested);
-    connect(m_model, &ModelView::animationRequested, this, &PreviewPane::chooseAnimation);
+    connect(m_pack, &TexturePackView::textureActivated, this, &PreviewPane::textureActivated);
     m_previewStack->addWidget(m_message);
     m_previewStack->addWidget(m_image);
+    m_previewStack->addWidget(m_pack);
     m_previewStack->addWidget(m_text);
-    m_previewStack->addWidget(m_model);
     m_previewStack->addWidget(m_fontView);
     m_previewStack->addWidget(m_bankView);
-    m_previewStack->addWidget(m_video);
 
     // Structure tab
     m_structure->setHeaderLabels({tr("Chunk"), tr("Offset"), tr("Size"), tr("Details")});
@@ -433,6 +427,10 @@ PreviewPane::PreviewPane(QWidget* parent)
         if (index >= 0)
             m_preferredTab = index;
     });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (index == StructureTab)
+            showStructure();
+    });
 
     connect(m_banner, &BackupBanner::backupRequested, this, &PreviewPane::backupRequested);
 
@@ -457,8 +455,19 @@ PreviewPane::PreviewPane(QWidget* parent)
         const auto result = m_watcher->result();
         if (result && result->generation == m_generation) {
             m_busy->stop();
-            applyResult(*result);
+            applyResult(result);
         }
+    });
+    connect(m_structureWatcher, &QFutureWatcher<std::shared_ptr<StructureResult>>::finished, this, [this] {
+        const auto result = m_structureWatcher->result();
+        if (result->generation != m_generation)
+            return;
+        m_structure->clear();
+        if (result->structure)
+            addStructureItems(nullptr, m_structure, *result->structure, 0);
+        else
+            new QTreeWidgetItem(m_structure, {tr("Could not parse structure"), {}, {},
+                                              toQString(result->structure.error().message)});
     });
 
     showNode(nullptr);
@@ -467,6 +476,7 @@ PreviewPane::PreviewPane(QWidget* parent)
 PreviewPane::~PreviewPane()
 {
     m_watcher->waitForFinished();
+    m_structureWatcher->waitForFinished();
 }
 
 void PreviewPane::setSession(std::shared_ptr<Session> session)
@@ -474,8 +484,38 @@ void PreviewPane::setSession(std::shared_ptr<Session> session)
     // Let an in-flight load finish so the old session's files are released
     // before callers modify or restore them.
     m_watcher->waitForFinished();
+    m_structureWatcher->waitForFinished();
     m_session = std::move(session);
     showNode(nullptr);
+}
+
+ModelView& PreviewPane::modelView()
+{
+    if (!m_model) {
+        m_model = new ModelView(this);
+        connect(m_model, &ModelView::animationRequested, this, &PreviewPane::chooseAnimation);
+        connect(m_model, &ModelView::fileRequested, this, [this](const QString& path) {
+            if (const VfsNode* node = nodeAt(path))
+                emit fileRequested(node);
+        });
+        m_previewStack->addWidget(m_model);
+    }
+    return *m_model;
+}
+
+const VfsNode* PreviewPane::nodeAt(const QString& path) const
+{
+    // In the tree that holds this file (it can be one opened beside the game), else in the game.
+    const VfsNode* top = m_node;
+    while (top && top->parent())
+        top = top->parent();
+    for (const VfsNode* node : {top, m_session ? &m_session->vfs.root() : nullptr}) {
+        for (const QString& name : path.split(QLatin1Char('/')))
+            node = node ? node->child(name.toStdString()) : nullptr;
+        if (node && node->isFile())
+            return node;
+    }
+    return nullptr;
 }
 
 void PreviewPane::showMessage(const QString& message)
@@ -494,15 +534,10 @@ void PreviewPane::display(const VfsNode* node, int forcedTab)
     m_node = node;
     m_forcedTab = forcedTab;
     ++m_generation;
+    m_waiting = m_reloading = false;
     m_busy->stop();
-    m_image->clear();
-    m_text->clear();
-    m_model->clear();
-    m_fontView->clear();
-    m_bankView->clear();
-    m_video->clear();
-    m_structure->clear();
-    m_hex->clear();
+    m_result.reset();
+    clearViews();
 
     if (!node || !m_session) {
         m_title->setText(m_session ? m_session->title() : tr("Nothing selected"));
@@ -514,6 +549,10 @@ void PreviewPane::display(const VfsNode* node, int forcedTab)
 
     const FileTypeInfo type = m_session->content.fileTypes().lookup(node->name());
     m_title->setText(toQString(node->name()));
+    // The 3D view must be in the window before that is shown, or Qt makes the window anew. One that has it takes
+    // longer to open, so only those get it that will need it.
+    if (type.category == FileCategory::Model || type.category == FileCategory::Level)
+        modelView();
 
     if (node->isContainer()) {
         const QString kind = node->kind() == VfsNode::Kind::Archive
@@ -533,17 +572,97 @@ void PreviewPane::display(const VfsNode* node, int forcedTab)
     showMessage(tr("Loading…"));
     m_busy->start(tr("Loading %1…").arg(toQString(node->name())));
     fillProperties(node, nullptr);
-    m_watcher->setFuture(QtConcurrent::run(loadPreview, m_session, node, m_generation, AppSettings::load()));
+    startReading();
 }
 
-void PreviewPane::applyResult(const PreviewResult& result)
+void PreviewPane::startReading()
 {
-    m_hex->setData(result.bytes);
+    m_waiting = true;
+    m_clock.start();
+    m_watcher->setFuture(QtConcurrent::run([session = m_session, reading = m_session->reading, node = m_node,
+                                            generation = m_generation, limits = AppSettings::load()] {
+        return loadPreview(session, node, generation, limits);
+    }));
+}
 
-    if (result.structure)
-        addStructureItems(nullptr, m_structure, *result.structure, 0);
-    else if (!result.structureError.isEmpty())
-        new QTreeWidgetItem(m_structure, {tr("Could not parse structure"), {}, {}, result.structureError});
+void PreviewPane::reload()
+{
+    if (!m_node || !m_session)
+        return;
+    if (m_node->isContainer() || !m_result || m_result->bank || m_result->isVideo) { // nothing to keep, or it plays
+        display(m_node, m_forcedTab);
+        return;
+    }
+    ++m_generation;
+    m_reloading = true;
+    startReading();
+}
+
+void PreviewPane::showGone()
+{
+    const QString name = m_title->text(), where = m_subtitle->text();
+    display(nullptr, -1);
+    m_title->setText(name);
+    m_subtitle->setText(where);
+    showMessage(tr("This file isn't there any more."));
+    m_tabs->setCurrentIndex(PreviewTab);
+}
+
+bool PreviewPane::needsFile() const
+{
+    return m_waiting || (m_result && m_result->bank);
+}
+
+void PreviewPane::clearViews(const PreviewResult* next)
+{
+    if (!next || next->image.isNull())
+        m_image->clear();
+    if (!next || !next->hasText)
+        m_text->clear();
+    if (m_model && (!next || !next->mesh))
+        m_model->clear();
+    if (!next)
+        m_hex->clear();
+    m_pack->clear();
+    m_fontView->clear();
+    m_bankView->clear();
+    if (m_video)
+        m_video->clear();
+    m_structure->clear();
+}
+
+void PreviewPane::showStructure()
+{
+    if (!m_result || !m_result->structured || m_structure->topLevelItemCount() > 0)
+        return; // nothing to show, or it is there already
+    new QTreeWidgetItem(m_structure, {tr("Reading…")});
+    m_structureWatcher->setFuture(
+        QtConcurrent::run([session = m_session, reading = m_session->reading, file = m_result]() -> std::shared_ptr<StructureResult> {
+            const ByteSpan bytes(reinterpret_cast<const std::byte*>(file->bytes.constData()),
+                                 static_cast<std::size_t>(file->bytes.size()));
+            const StructureParser* parser = session->content.findStructureParser(file->extension, bytes);
+            return std::make_shared<StructureResult>(file->generation, parser->parse(bytes));
+        }));
+}
+
+bool PreviewPane::isReading() const
+{
+    return m_watcher->isRunning() || m_structureWatcher->isRunning();
+}
+
+void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
+{
+    m_result = std::move(shown);
+    const PreviewResult& result = *m_result;
+    const bool again = std::exchange(m_reloading, false);
+    m_waiting = false;
+    if (again)
+        clearViews(&result);
+    const int hexLine = again ? m_hex->verticalScrollBar()->value() : 0;
+    m_hex->setData(result.bytes);
+    m_hex->verticalScrollBar()->setValue(hexLine);
+    if (!result.decompileError.isEmpty() && !result.structured)
+        new QTreeWidgetItem(m_structure, {tr("Could not read the contents"), {}, {}, result.decompileError});
 
     bool hasPreview = true;
     if (!result.error.isEmpty()) {
@@ -554,24 +673,32 @@ void PreviewPane::applyResult(const PreviewResult& result)
         m_bankView->setReplaceable(result.bankRebuildable && m_node && Vfs::canReplace(*m_node));
         m_previewStack->setCurrentWidget(m_bankView);
     } else if (result.isVideo && (!result.videoFile.isEmpty() || !result.videoData.isEmpty())) {
+        if (!m_video) { // made late: it loads the video codecs, which takes up to seconds
+            m_video = new VideoView(this);
+            m_previewStack->addWidget(m_video);
+        }
         if (!result.videoFile.isEmpty())
             m_video->setFile(result.videoFile);
         else
             m_video->setData(result.videoData, m_node ? toQString(m_node->name()) : QString());
         m_previewStack->setCurrentWidget(m_video);
     } else if (result.mesh) {
-        m_model->setMesh(result.mesh);
+        ModelView& view = modelView();
+        view.setMesh(result.mesh, again);
         m_pickerState = {}; // a new model: the picker starts afresh (at the model's own animation, if any)
         m_pickerState.startFile = result.skeleton.animationSource;
-        m_model->setSkeleton(result.skeleton.skeleton, result.skeleton.source);
+        view.setSkeleton(result.skeleton.skeleton, result.skeleton.source);
         if (result.skeleton.animation)
-            m_model->setAnimation(result.skeleton.animation, result.skeleton.animationSource);
-        m_previewStack->setCurrentWidget(m_model);
+            view.setAnimation(result.skeleton.animation, result.skeleton.animationSource);
+        m_previewStack->setCurrentWidget(&view);
     } else if (result.font) {
         m_fontView->setTypeface(result.font);
         m_previewStack->setCurrentWidget(m_fontView);
+    } else if (result.pack) {
+        m_pack->setPack(result.pack);
+        m_previewStack->setCurrentWidget(m_pack);
     } else if (!result.image.isNull()) {
-        m_image->setImage(result.image, result.imageInfo, m_title->text());
+        m_image->setImage(result.image, result.imageInfo, m_title->text(), again);
         m_image->setSurfaces(result.surfaces);
         m_previewStack->setCurrentWidget(m_image);
     } else if (result.hasText) {
@@ -579,7 +706,7 @@ void PreviewPane::applyResult(const PreviewResult& result)
         QString info = result.textInfo + tr("  ·  %n line(s)", nullptr, lines);
         if (result.textTruncated)
             info += tr("  ·  showing the first %1").arg(QLocale().formattedDataSize(result.textLimit));
-        m_text->setText(result.text, result.syntax, info);
+        m_text->setText(result.text, result.syntax, info, again);
         m_text->setEditButtonVisible(!result.decompiled || result.recompilable);
         m_previewStack->setCurrentWidget(m_text);
     } else {
@@ -600,11 +727,13 @@ void PreviewPane::applyResult(const PreviewResult& result)
 
     // Respect the tab the user last chose, unless it has nothing to show.
     int tab = m_forcedTab >= 0 ? m_forcedTab : m_preferredTab;
-    if (tab == StructureTab && !result.structure)
+    if (tab == StructureTab && !result.structured)
         tab = PreviewTab;
     if (tab == PreviewTab && !hasPreview)
-        tab = result.structure ? StructureTab : HexTab;
+        tab = result.structured ? StructureTab : HexTab;
     m_tabs->setCurrentIndex(tab);
+    if (tab == StructureTab)
+        showStructure(); // (the tab may have been in front already)
 
     fillProperties(m_node, &result);
     emit previewReady();
@@ -627,7 +756,7 @@ void PreviewPane::showProperties(const VfsNode* node)
 
 void PreviewPane::chooseAnimation()
 {
-    if (!m_session || !m_model->skeleton())
+    if (!m_session || !m_model || !m_model->skeleton())
         return;
     AnimationPicker picker(m_session, m_model->skeleton(), &m_pickerState, this);
     if (picker.exec() == QDialog::Accepted && picker.selectedNode())
@@ -637,7 +766,7 @@ void PreviewPane::chooseAnimation()
 void PreviewPane::setCamera(const QString& spec)
 {
     const QStringList v = spec.split(QLatin1Char(','));
-    if (v.size() < 3)
+    if (!m_model || v.size() < 3)
         return;
     std::optional<QVector3D> target;
     if (v.size() >= 6)
@@ -647,7 +776,7 @@ void PreviewPane::setCamera(const QString& spec)
 
 bool PreviewPane::showAnimation(const QString& virtualPath, float frame)
 {
-    if (!m_session || !m_model->skeleton())
+    if (!m_session || !m_model || !m_model->skeleton())
         return false;
     auto animation = loadAnimationAt(*m_session, virtualPath);
     if (!animation || !anim::fits(*m_model->skeleton(), *animation))
@@ -705,6 +834,14 @@ void PreviewPane::fillProperties(const VfsNode* node, const PreviewResult* resul
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t->time_since_epoch()).count();
         add(tr("Modified"), QLocale().toString(QDateTime::fromMSecsSinceEpoch(ms), QLocale::LongFormat));
     }
+    if (result) {
+        const qint64 all = m_clock.elapsed();
+        add(tr("Opened in"), tr("%1 ms: %2 to read the file, %3 to prepare it, %4 to show it")
+                                 .arg(all)
+                                 .arg(result->readTime)
+                                 .arg(result->prepareTime)
+                                 .arg(all - result->readTime - result->prepareTime));
+    }
 
     if (node->kind() == VfsNode::Kind::Archive && node->archive()) {
         section(tr("Archive"));
@@ -719,6 +856,14 @@ void PreviewPane::fillProperties(const VfsNode* node, const PreviewResult* resul
     if (result && !result->image.isNull()) {
         section(tr("Image"));
         add(tr("Details"), result->imageInfo);
+    }
+    if (result && result->pack) {
+        qint64 memory = 0;
+        for (const TexturePackView::Texture& t : *result->pack)
+            memory += static_cast<qint64>(image::chainSize(t.info.format, t.info.width, t.info.height, t.info.mipCount));
+        section(tr("Textures"));
+        add(tr("Count"), QLocale().toString(static_cast<qulonglong>(result->pack->size())));
+        add(tr("Memory"), QLocale().formattedDataSize(memory, 1, QLocale::DataSizeTraditionalFormat));
     }
     if (result && result->mesh) {
         const QLocale locale;

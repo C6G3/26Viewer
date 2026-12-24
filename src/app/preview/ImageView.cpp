@@ -3,6 +3,8 @@
 #include "../Icons.hpp"
 #include "../QtConvert.hpp"
 #include "../SettingsDialog.hpp"
+#include "../ToggleButton.hpp"
+#include "Checkerboard.hpp"
 
 #include "viewer/core/Image.hpp"
 
@@ -37,7 +39,7 @@ ImageCanvas::ImageCanvas(QWidget* parent) : QGraphicsView(parent)
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
     setRenderHint(QPainter::SmoothPixmapTransform, false);
     setFrameShape(QFrame::NoFrame);
-    rebuildChecker();
+    connect(&Checkerboard::shared(), &Checkerboard::changed, viewport(), qOverload<>(&QWidget::update));
 }
 
 void ImageCanvas::setImage(const QImage& image, bool keepView)
@@ -107,39 +109,16 @@ void ImageCanvas::resizeEvent(QResizeEvent* event)
         fit();
 }
 
-void ImageCanvas::changeEvent(QEvent* event)
-{
-    if (event->type() == QEvent::PaletteChange)
-        rebuildChecker();
-    QGraphicsView::changeEvent(event);
-}
-
-void ImageCanvas::rebuildChecker()
-{
-    // Two shades derived from the current palette, so dark mode gets a dark checkerboard.
-    const QColor base = palette().color(QPalette::Base);
-    const bool dark = base.lightnessF() < 0.5;
-    const QColor a = dark ? base.lighter(130) : base.darker(108);
-    const QColor b = dark ? base.lighter(160) : base.darker(118);
-    m_checker = QPixmap(16, 16);
-    m_checker.fill(a);
-    QPainter p(&m_checker);
-    p.fillRect(0, 0, 8, 8, b);
-    p.fillRect(8, 8, 8, 8, b);
-    viewport()->update();
-}
-
 void ImageCanvas::drawBackground(QPainter* painter, const QRectF& rect)
 {
     painter->fillRect(rect, palette().color(QPalette::Window));
     const QRectF image = m_item->boundingRect();
     if (image.isEmpty())
         return;
-    // Draw the checker in device pixels so it stays a constant size at any zoom.
+    // In the window's pixels, so that it stays a constant size at any zoom.
     painter->save();
     painter->setWorldMatrixEnabled(false);
-    const QRect deviceRect = mapFromScene(image).boundingRect();
-    painter->fillRect(deviceRect, QBrush(m_checker));
+    Checkerboard::shared().paint(*painter, mapFromScene(image).boundingRect(), palette());
     painter->restore();
 }
 
@@ -197,11 +176,8 @@ ImageView::ImageView(QWidget* parent)
     const QString tips[] = {tr("Red channel"), tr("Green channel"), tr("Blue channel"),
                             tr("Alpha channel (transparency)")};
     for (std::size_t i = 0; i < m_channels.size(); ++i) {
-        auto* b = new QToolButton(this);
-        b->setText(QLatin1String(kNames[i]));
-        b->setCheckable(true);
+        auto* b = makeToggle(QLatin1String(kNames[i]), this);
         b->setChecked(true);
-        b->setAutoRaise(true);
         b->setToolTip(tips[i] + tr("\nClick: show or hide. Ctrl+click: only this one (again: all)."));
         connect(b, &QToolButton::clicked, this, [this, i](bool checked) {
             if (QGuiApplication::keyboardModifiers() & Qt::ControlModifier) {
@@ -212,18 +188,10 @@ ImageView::ImageView(QWidget* parent)
             }
             refresh(true);
         });
-        // The style fills a checked button with the accent colour; keep its letter readable on it.
-        const auto letterColour = [b](bool on) {
-            QPalette pal = b->parentWidget()->palette();
-            if (on)
-                pal.setColor(QPalette::ButtonText, pal.color(QPalette::HighlightedText));
-            b->setPalette(pal);
-        };
-        connect(b, &QToolButton::toggled, b, letterColour);
-        letterColour(true);
         m_channels[i] = b;
         bar->addWidget(b);
     }
+    bar->addWidget(Checkerboard::shared().makeButton(this));
     bar->addSpacing(8);
     bar->addWidget(m_zoomLabel);
     bar->addWidget(fitButton);
@@ -245,14 +213,14 @@ ImageView::ImageView(QWidget* parent)
             [this](double z) { m_zoomLabel->setText(QStringLiteral("%1%").arg(qRound(z * 100))); });
 }
 
-void ImageView::setImage(const QImage& image, const QString& info, const QString& name)
+void ImageView::setImage(const QImage& image, const QString& info, const QString& name, bool keepView)
 {
     m_top = image;
     m_image = image;
     m_name = name;
     m_info->setText(info);
     setSurfaces(nullptr);
-    refresh(false);
+    refresh(keepView);
 }
 
 void ImageView::setSurfaces(std::shared_ptr<const image::Surfaces> surfaces)

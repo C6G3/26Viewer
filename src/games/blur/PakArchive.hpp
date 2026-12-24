@@ -48,13 +48,14 @@ private:
         bool hasDigest = false;
     };
 
-    enum class Storage { Stored, Zlib, ChunkedDeflate };
+    /// How all files of the archive are stored, as the low byte of its flags says it.
+    enum class Storage { Stored = 1, Zlib = 2, ChunkedDeflate = 4 };
 
     PakArchive() = default;
-    Result<Storage> detectStorage(const Slot& slot, std::uint64_t size) const;
     Result<ByteBuffer> readChunked(ByteSpan raw, std::size_t size) const;
-    Result<ByteBuffer> encodeLike(const Slot& slot, std::uint64_t originalSize, ByteSpan data,
-                                  std::string& storageName) const;
+    /// A file the way it lies in this archive.
+    Result<ByteBuffer> encode(ByteSpan data) const;
+    [[nodiscard]] std::string storageName() const;
 
     std::unique_ptr<RandomAccessFile> m_file;
     std::vector<ArchiveEntry> m_entries;
@@ -63,6 +64,7 @@ private:
     std::uint32_t m_version = 0;
     std::uint32_t m_alignment = 0;
     std::uint16_t m_flags = 0;
+    Storage m_storage = Storage::Stored;
     std::uint32_t m_entryStride = 0;
     std::uint32_t m_directoryCount = 0;
     std::uint32_t m_nameTableSize = 0;

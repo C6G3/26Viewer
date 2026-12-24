@@ -5,8 +5,6 @@
 
 #include <QDateTime>
 #include <QDir>
-#include <QFileIconProvider>
-#include <QFileInfo>
 #include <QLocale>
 #include <QMimeData>
 
@@ -21,17 +19,11 @@ QString sizeText(std::uint64_t bytes)
     return QLocale().formattedDataSize(static_cast<qint64>(bytes), 1, QLocale::DataSizeTraditionalFormat);
 }
 
-/// A game shows its own .exe icon at the top of the tree (Windows reads it
-/// from the executable's resources); otherwise a generic gamepad.
+/// A game shows its own .exe icon at the top of the tree; otherwise a generic gamepad.
 QIcon gameIcon(const Session& session)
 {
-    if (const std::string& exe = session.game->info().executable; !exe.empty()) {
-        const QFileInfo info(toQString(session.source / exe));
-        if (info.isFile())
-            if (QIcon icon = QFileIconProvider().icon(info); !icon.isNull())
-                return icon;
-    }
-    return icons::theme(QIcon::ThemeIcon::InputGaming, QStyle::SP_DirIcon);
+    const QIcon icon = icons::ofFile(session.source / session.game->info().executable);
+    return icon.isNull() ? icons::theme(QIcon::ThemeIcon::InputGaming, QStyle::SP_DirIcon) : icon;
 }
 
 } // namespace
@@ -260,6 +252,42 @@ QMimeData* VfsModel::mimeData(const QModelIndexList& indexes) const
     auto* mime = new QMimeData();
     mime->setText(paths.join('\n'));
     return mime;
+}
+
+// ---- Following a tree ------------------------------------------------------------------------
+
+void VfsModel::aboutToInsert(const VfsNode& parent, std::size_t first, std::size_t count)
+{
+    const QModelIndex index = indexForNode(&parent);
+    m_isShown = index.isValid();
+    if (m_isShown)
+        beginInsertRows(index, static_cast<int>(first), static_cast<int>(first + count) - 1);
+}
+
+void VfsModel::inserted()
+{
+    if (m_isShown)
+        endInsertRows();
+}
+
+void VfsModel::aboutToRemove(const VfsNode& parent, std::size_t first, std::size_t count)
+{
+    const QModelIndex index = indexForNode(&parent);
+    m_isShown = index.isValid();
+    if (m_isShown)
+        beginRemoveRows(index, static_cast<int>(first), static_cast<int>(first + count) - 1);
+}
+
+void VfsModel::removed()
+{
+    if (m_isShown)
+        endRemoveRows();
+}
+
+void VfsModel::changed(const VfsNode& node)
+{
+    if (const QModelIndex index = indexForNode(&node); index.isValid())
+        emit dataChanged(index, indexForNode(&node, ColumnCount - 1));
 }
 
 // ---- Filter / sort proxy ----------------------------------------------------------------
