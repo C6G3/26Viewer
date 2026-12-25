@@ -161,12 +161,16 @@ void FolderView::refresh()
     m_list->verticalScrollBar()->setValue(place);
 }
 
-void FolderView::addHeaderButton(QAction* action)
+void FolderView::addHeaderButton(QAction* action, bool withText)
 {
     auto* button = new QToolButton(this);
     button->setDefaultAction(action);
     button->setIconSize(m_up->iconSize());
-    button->setAutoRaise(true);
+    button->setAutoRaise(!withText);
+    if (withText)
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    button->setVisible(action->isVisible());
+    connect(action, &QAction::visibleChanged, button, [action, button] { button->setVisible(action->isVisible()); });
     m_titleRow->addWidget(button, 0, Qt::AlignTop);
 }
 

@@ -50,7 +50,7 @@ Options parseArguments(const QApplication& app)
     const QCommandLineOption tab(QStringLiteral("tab"),
                                  QStringLiteral("Preview tab to show: preview, structure, hex or properties "
                                                 "(or edit: open a text file in the editor; textures: a model's "
-                                                "Textures window)."),
+                                                "Textures window; finished: the car or track a package makes)."),
                                  QStringLiteral("name"));
     const QCommandLineOption theme(QStringLiteral("theme"),
                                    QStringLiteral("Theme for this run only: system, light or dark."),
@@ -95,7 +95,8 @@ Options parseArguments(const QApplication& app)
     o.dialog = parser.value(dialog).toLower();
     o.settings = parser.value(settings);
     o.wait = parser.value(wait).toInt();
-    const QStringList tabs{"preview", "structure", "hex", "properties", "edit", "textures", "animations"};
+    const QStringList tabs{"preview", "structure", "hex",      "properties",
+                           "edit",    "textures",  "animations", "finished"};
     o.tab = tabs.indexOf(parser.value(tab).toLower());
     return o;
 }
@@ -117,7 +118,7 @@ void capture(QWidget* target, const QString& file, int wait = 0)
 /// the preview of that file, or what the window asks about it.
 void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
 {
-    constexpr int kEditTab = 4, kTexturesTab = 5, kAnimationsTab = 6;
+    constexpr int kEditTab = 4, kTexturesTab = 5, kAnimationsTab = 6, kFinishedTab = 7;
     QObject::connect(&window, &viewer::app::MainWindow::sessionChanged, &window, [&window, o] {
         if (!o.dialog.isEmpty()) { // the dialog (or menu) itself, once it is up
             if (!o.select.isEmpty())
@@ -175,7 +176,7 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
                                                       QTimer::singleShot(0, pane, [pane] { pane->chooseAnimation(); });
                                                       return;
                                                   }
-                                                  if (o.tab >= 0)
+                                                  if (o.tab >= 0 && o.tab < kEditTab)
                                                       pane->setCurrentTab(o.tab);
                                                   if (!o.camera.isEmpty())
                                                       pane->setCamera(o.camera);
@@ -198,6 +199,10 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
                 (question ? question : &window)->grab().save(file);
                 std::exit(0); // (a question holds up everything else)
             });
+            return;
+        }
+        if (o.tab == kFinishedTab) { // (loads the game first, if it is known, and so comes here twice)
+            QTimer::singleShot(0, &window, [&window] { window.showForScreenshot(QStringLiteral("finished")); });
             return;
         }
         if (o.select.isEmpty() || !window.selectPath(o.select) || !*opened)

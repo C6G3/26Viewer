@@ -36,8 +36,8 @@ public:
     /// Something in the open folder may have come, gone or changed: brings the header and an empty list up to date
     /// (the rows follow the model). The selection and the place in the list stay.
     void refresh();
-    /// Puts a button for `action` into the corner next to the folder's name.
-    void addHeaderButton(QAction* action);
+    /// Puts a button for `action` into the corner next to the folder's name. It is there while the action is visible.
+    void addHeaderButton(QAction* action, bool withText = false);
     /// Shown above the list while no folder is set.
     void setPlaceholder(const QString& title, const QString& text);
 

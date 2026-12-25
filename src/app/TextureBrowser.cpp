@@ -90,6 +90,7 @@ bool writeBytes(const QString& path, ByteSpan bytes)
 {
     std::ofstream out(toPath(path), std::ios::binary);
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.close();
     return static_cast<bool>(out);
 }
 

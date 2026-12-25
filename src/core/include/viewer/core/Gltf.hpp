@@ -34,5 +34,7 @@ struct GlbPicture {
     ByteBuffer file;
 };
 [[nodiscard]] Result<std::vector<GlbPicture>> glbPictures(ByteSpan file);
+/// The .glb with a whole .png or .jpg file in the place of picture `index` of glbPictures(). The model stays as it is.
+[[nodiscard]] Result<ByteBuffer> replaceGlbPicture(ByteSpan file, std::size_t index, ByteSpan picture);
 
 } // namespace viewer::mesh

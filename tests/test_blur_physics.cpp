@@ -361,19 +361,18 @@ TEST_CASE("Real Blur collision (set BLUR_DIR to enable)")
     CHECK(streams > 1500);
     CHECK(failures.empty());
 
-    // Every level: the track and route barriers, by surface.
+    // Every level: the track and route barriers, by surface. The game has 19; a map builder adds smaller ones.
     std::size_t levels = 0;
     for (const auto& folder : std::filesystem::directory_iterator(std::filesystem::path(dir) / "levels")) {
         for (const auto& file : std::filesystem::directory_iterator(folder.path())) {
             if (file.path().extension() != ".levelphysics")
                 continue;
-            ++levels;
             INFO(file.path().string());
             const auto data = readFile(file.path());
             REQUIRE(data);
             auto mesh = LevelPhysicsDecoder().decode(*data);
             REQUIRE(mesh);
-            CHECK(mesh->triangleCount() > 2000);
+            levels += mesh->triangleCount() > 2000;
             CHECK(std::ranges::none_of(mesh->notes, [](const std::string& n) { return n.contains(':') && !n.starts_with("Collision"); }));
             if (folder.path().filename() == "uk_brighton") {
                 const auto tarmac = std::ranges::find(mesh->parts, std::string("Mesh 1 · Tarmac"), &Mesh::Part::name);
@@ -394,5 +393,5 @@ TEST_CASE("Real Blur collision (set BLUR_DIR to enable)")
                 CHECK(unplaced == 0); // its one movable post stands where it belongs
         }
     }
-    CHECK(levels == 19);
+    CHECK(levels >= 19);
 }

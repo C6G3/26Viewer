@@ -9,7 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <utility>
+#include <tuple>
 #include <vector>
 
 namespace viewer::games::blur {
@@ -43,8 +43,8 @@ public:
 
     /// A node to put parts on, whose middle is at `at`.
     int addNode(std::string name, int parent = -1, std::array<float, 3> at = {0, 0, 0});
-    /// Adds parts of `from`, moved by `place`. `nodeFor` gives the node for a part, or nothing to leave it out. Pictures
-    /// are taken along once for each `from`, which must stay where it is until the mesh is done.
+    /// Adds parts of `from`, moved by `place`. `nodeFor` gives the node for a part, or nothing to leave it out. Their
+    /// pictures come along, each once however often a model is added.
     void add(const Mesh& from, const Matrix43& place, const std::function<std::optional<int>(const Mesh::Part&)>& nodeFor,
              std::size_t levels = 1);
     /// Adds a sheet as a part in one colour. One without triangles isn't added.
@@ -54,7 +54,9 @@ private:
     [[nodiscard]] int textureOf(const Mesh& from, int texture);
 
     Mesh m_mesh;
-    std::map<std::pair<const Mesh*, int>, int> m_textures; ///< Of another mesh → of this one.
+    /// Pictures that are here already: where the pixels were and what the picture is called → its number. (Not which
+    /// model it came from: the next one can lie at the same address when that is gone.)
+    std::map<std::tuple<const void*, std::string, std::uint32_t, std::uint32_t>, int> m_textures;
 };
 
 /// The space that some parts of a mesh take up.

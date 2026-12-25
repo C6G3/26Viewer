@@ -8,8 +8,6 @@
 #include <QLocale>
 #include <QMimeData>
 
-#include <system_error>
-
 namespace viewer::app {
 
 namespace {
@@ -26,26 +24,27 @@ QIcon gameIcon(const Session& session)
     return icon.isNull() ? icons::theme(QIcon::ThemeIcon::InputGaming, QStyle::SP_DirIcon) : icon;
 }
 
+/// Of a folder or archive that was opened. A car or a track in one file has the icon of its kind.
+QIcon sourceIcon(const VfsNode& top)
+{
+    if (top.isBundle())
+        return {};
+    return top.kind() == VfsNode::Kind::Archive ? icons::archive() : icons::folder();
+}
+
 } // namespace
 
 /// The tree's top-level rows: the main mount, then everything opened alongside it.
 VfsModel::Root mainRoot(const Session& session)
 {
     const QString where = QDir::toNativeSeparators(toQString(session.source));
-    if (session.game)
-        return {&session.vfs.root(), session.title(), where, gameIcon(session)};
-    std::error_code ec;
-    const bool folder = std::filesystem::is_directory(session.source, ec);
-    return {&session.vfs.root(), session.title(), where, folder ? icons::folder() : icons::archive()};
+    return {&session.top(), session.title(), where, session.game ? gameIcon(session) : sourceIcon(session.top())};
 }
 
 VfsModel::Root extraRoot(const Session::Extra& extra)
 {
     const QString where = QDir::toNativeSeparators(toQString(extra.source));
-    const QIcon icon = extra.top->isBundle()                            ? QIcon() // that of its kind
-                       : extra.top->kind() == VfsNode::Kind::Archive ? icons::archive()
-                                                                     : icons::folder();
-    return {extra.top, toQString(extra.source.filename()), where, icon};
+    return {extra.top, toQString(extra.source.filename()), where, sourceIcon(*extra.top)};
 }
 
 VfsModel::VfsModel(QObject* parent) : QAbstractItemModel(parent) {}

@@ -32,9 +32,15 @@ int MeshBuilder::textureOf(const Mesh& from, int texture)
 {
     if (texture < 0 || static_cast<std::size_t>(texture) >= from.textures.size())
         return -1;
-    const auto [known, isNew] = m_textures.try_emplace({&from, texture}, static_cast<int>(m_mesh.textures.size()));
+    const Mesh::Texture& picture = from.textures[static_cast<std::size_t>(texture)];
+    const bool isDecoded = !picture.image.rgba.empty();
+    const void* pixels = isDecoded ? static_cast<const void*>(picture.image.rgba.data()) : picture.stored.data.data();
+    const auto [known, isNew] = m_textures.try_emplace({pixels, picture.name,
+                                                        isDecoded ? picture.image.width : picture.stored.width,
+                                                        isDecoded ? picture.image.height : picture.stored.height},
+                                                       static_cast<int>(m_mesh.textures.size()));
     if (isNew)
-        m_mesh.textures.push_back(from.textures[static_cast<std::size_t>(texture)]);
+        m_mesh.textures.push_back(picture);
     return known->second;
 }
 

@@ -543,7 +543,7 @@ Result<ReplaceReport> Vfs::replace(const VfsNode& node, ByteSpan data) const
     Result<ReplaceReport> report = ReplaceReport{};
     if (node.archive()) {
         report = node.archive()->replace(node.entryIndex(), data);
-    } else if (auto written = writeFile(node.diskPath(), data); written) {
+    } else if (auto written = replaceFile(node.diskPath(), data); written) {
         report->storage = "loose file";
         report->storedSize = data.size();
     } else {

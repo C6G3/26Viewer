@@ -13,6 +13,13 @@ QString Session::title() const
     return toQString(source.filename());
 }
 
+const VfsNode& Session::top() const
+{
+    // An archive on its own is shown itself, not the unnamed folder around it.
+    const auto& children = vfs.root().children();
+    return vfs.directory().empty() && children.size() == 1 ? *children.front() : vfs.root();
+}
+
 bool Session::isBeingRead() const noexcept
 {
     if (reading.use_count() > 1)

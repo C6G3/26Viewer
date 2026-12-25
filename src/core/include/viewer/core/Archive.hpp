@@ -91,8 +91,8 @@ public:
     /// Format-specific details about the archive as a whole.
     [[nodiscard]] virtual PropertyList describe() const { return {}; }
 
-    /// True for an archive that is one thing to look at: a car, say, in one file with its pictures and sounds.
-    /// Programs show it as that thing, and decoders get the archive's own bytes.
+    /// True for an archive that also is one thing to look at: a car, say, in one file with its pictures and sounds.
+    /// It opens like any other archive; to show it as that thing, decoders get the archive's own bytes.
     [[nodiscard]] virtual bool isBundle() const noexcept { return false; }
     /// The picture file (.png, .jpg…) that stands for a bundle, like a car's logo. Empty: it has none.
     [[nodiscard]] virtual ByteBuffer emblem() const { return {}; }
@@ -108,6 +108,10 @@ public:
     {
         return fail(ErrorCode::Unsupported, "{} archives cannot be modified yet", formatName());
     }
+
+    /// Why `data` can't become the contents of entry `index`, or nothing: the archive wouldn't open any more, say.
+    /// replace() refuses the same; this is to know it beforehand.
+    [[nodiscard]] virtual std::string refusal(std::size_t /*index*/, ByteSpan /*data*/) const { return {}; }
 
     /// True if this format implements change(): files and folders can be added,
     /// renamed and taken out.

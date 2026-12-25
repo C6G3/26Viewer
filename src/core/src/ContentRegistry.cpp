@@ -211,6 +211,76 @@ public:
     Result<Mesh> decode(ByteSpan data) const override { return mesh::fromGlb(data); }
 };
 
+/// The .png and .jpg pictures in a .glb file. Another one takes the size of the old one.
+class GlbPictures final : public TextureDictionaryFormat {
+public:
+    std::string_view name() const noexcept override { return "glTF model"; }
+    bool canRead(std::string_view, ByteSpan data) const override
+    {
+        return data.size() >= 4 && loadScalar<std::uint32_t>(data, 0) == 0x46546C67;
+    }
+    Result<std::vector<DictionaryTexture>> list(ByteSpan data) const override
+    {
+        const auto pictures = readable(data);
+        if (!pictures)
+            return std::unexpected(pictures.error());
+        std::vector<DictionaryTexture> out;
+        for (const Picture& p : *pictures)
+            out.push_back({p.name, image::PixelFormat::A8B8G8R8, p.size.width, p.size.height, 1});
+        return out;
+    }
+    Result<image::Surfaces> surfaces(ByteSpan data, std::size_t index) const override
+    {
+        const auto picture = at(data, index);
+        return picture ? image::pictureSurfaces(picture->file) : std::unexpected(picture.error());
+    }
+    std::vector<Result<image::Surfaces>> allSurfaces(ByteSpan data) const override
+    {
+        std::vector<Result<image::Surfaces>> out;
+        if (const auto pictures = readable(data))
+            for (const Picture& p : *pictures)
+                out.push_back(image::pictureSurfaces(p.file));
+        return out;
+    }
+    Result<ByteBuffer> replace(ByteSpan data, std::size_t index, const image::Surfaces& surfaces) const override
+    {
+        const auto picture = at(data, index);
+        if (!picture)
+            return std::unexpected(picture.error());
+        const auto image = image::decodeLevel(surfaces, 0, 0);
+        const auto file = image ? image::encodePng(*image) : Result<ByteBuffer>(std::unexpected(image.error()));
+        return file ? mesh::replaceGlbPicture(data, picture->place, *file) : std::unexpected(file.error());
+    }
+
+private:
+    struct Picture {
+        std::string name;
+        ByteBuffer file;
+        image::PictureSize size;
+        std::size_t place; ///< Among all in the file; other kinds of pictures are left out here.
+    };
+    static Result<std::vector<Picture>> readable(ByteSpan data)
+    {
+        auto pictures = mesh::glbPictures(data);
+        if (!pictures)
+            return std::unexpected(pictures.error());
+        std::vector<Picture> out;
+        for (std::size_t i = 0; i < pictures->size(); ++i)
+            if (const auto size = image::pictureSize((*pictures)[i].file))
+                out.push_back({std::move((*pictures)[i].name), std::move((*pictures)[i].file), *size, i});
+        return out;
+    }
+    static Result<Picture> at(ByteSpan data, std::size_t index)
+    {
+        auto pictures = readable(data);
+        if (!pictures)
+            return std::unexpected(pictures.error());
+        if (index >= pictures->size())
+            return fail(ErrorCode::NotFound, "no picture #{} in this model ({} pictures)", index + 1, pictures->size());
+        return std::move((*pictures)[index]);
+    }
+};
+
 } // namespace
 
 void registerBuiltinContent(ContentRegistry& registry)
@@ -237,6 +307,7 @@ void registerBuiltinContent(ContentRegistry& registry)
 
     registry.addImageDecoder(std::make_shared<DdsDecoder>());
     registry.addMeshDecoder(std::make_shared<GlbDecoder>());
+    registry.addTextureDictionary(std::make_shared<GlbPictures>());
     registry.addSoundBankFormat(audio::wavFormat());
 }
 

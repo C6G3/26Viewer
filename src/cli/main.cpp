@@ -278,6 +278,16 @@ int cmdExtract(const fs::path& target, const fs::path& outDir, const std::string
     return failed == 0 ? 0 : 1;
 }
 
+/// A path in an archive as somebody typed it: without the archive's own name in front, which `list` shows with it.
+std::string pathInside(const VfsNode& top, std::string_view typed)
+{
+    std::string path = normalizeArchivePath(typed);
+    const std::string own = toLower(top.name()) + '/';
+    if (toLower(path).starts_with(own) && !top.child(top.name()))
+        path.erase(0, own.size());
+    return path;
+}
+
 int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::path& newFile, bool anyway)
 {
     Session s;
@@ -286,7 +296,7 @@ int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::
         std::println(stderr, "error: {}", node.error().message);
         return 1;
     }
-    const std::string wanted = toLower(normalizeArchivePath(entryPath));
+    const std::string wanted = toLower(pathInside(**node, entryPath));
     const VfsNode* target = nullptr;
     for (const VfsNode* f : Vfs::collectFiles(**node))
         if (toLower(f->pathRelativeTo(*node)) == wanted)
@@ -422,8 +432,9 @@ int cmdChange(const std::string& command, const std::vector<std::string>& args, 
         std::println(stderr, "error: {} (--anyway changes it all the same; copy-to-mods makes the copy)", warning);
         return 1;
     }
+    inner = pathInside(**top, inner);
     if (command == "add") {
-        const std::string into = args.size() > 2 ? args[2] : std::string{};
+        const std::string into = args.size() > 2 ? pathInside(**top, args[2]) : std::string{};
         const auto [folder, rest] = folderFor(**top, into);
         const fs::path source = toPath(args[1]);
         auto changes = pack::files(std::span(&source, 1), rest, s.content);

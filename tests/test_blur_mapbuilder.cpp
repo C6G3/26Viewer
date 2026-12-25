@@ -374,6 +374,35 @@ TEST_CASE("Custom tracks in 3D: roads, hills and what is placed on them")
     CHECK_FALSE(CustomTrackDecoder().decode(trackFile(R"({"points": []})")));
 }
 
+TEST_CASE("Models put together: every part keeps the pictures of its own model")
+{
+    // A car's body and then its wheels, one after the other in the same place: they once got each other's pictures.
+    MeshBuilder builder;
+    const int node = builder.addNode("all");
+    const auto onNode = [&](const Mesh::Part&) { return std::optional(node); };
+    std::optional<Mesh> model;
+    for (const char* name : {"headlight", "tyre"}) {
+        model.emplace();
+        model->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        model->indices = {0, 1, 2};
+        model->textures.push_back({name, Image{1, 1, {1, 2, 3, 255}, "", 1, 1}, {}});
+        Mesh::Part part;
+        part.textures = {{"color", 0}};
+        part.lods = {{0, 3}};
+        model->parts = {part};
+        builder.add(*model, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, onNode);
+        builder.add(*model, {1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0}, onNode); // (the same again: no second picture)
+    }
+    const Mesh& mesh = builder.mesh();
+    REQUIRE(mesh.parts.size() == 4);
+    REQUIRE(mesh.textures.size() == 2);
+    const auto pictureOf = [&](std::size_t part) {
+        return mesh.textures[static_cast<std::size_t>(mesh.parts[part].textures.front().texture)].name;
+    };
+    CHECK((pictureOf(0) == "headlight" && pictureOf(1) == "headlight"));
+    CHECK((pictureOf(2) == "tyre" && pictureOf(3) == "tyre"));
+}
+
 TEST_CASE("Blur Map Builder: the pictures in a file")
 {
     const MapBuilderPictures format;
@@ -421,8 +450,8 @@ TEST_CASE("Blur Map Builder: a file in the tree is one thing, and an archive")
     CHECK(vfs.read(*node) == car);
     CHECK(vfs.read(*node, 100)->size() == 100);
     CHECK(Vfs::source(*node).value()->size() == car.size());
-    CHECK_FALSE(Vfs::canReplace(*node));
-    CHECK_FALSE(Vfs::canChange(*node));
+    CHECK_FALSE(Vfs::canReplace(*node)); // (as a whole; what is in it can be)
+    CHECK(Vfs::canChange(*node));
     CHECK(node->archive()->formatName() == "Custom car");
     CHECK(linesOf(node->archive()->describe()).front() == "Kind: Custom car");
     CHECK(node->archive()->emblem() == smallPng(200));
@@ -444,6 +473,68 @@ TEST_CASE("Blur Map Builder: a file in the tree is one thing, and an archive")
     const auto structure = content.findStructureParser("blurcar", car)->parse(car);
     REQUIRE(structure);
     CHECK(test::descend(*structure, {"car.json", "stats", "speed"}).detail == "8");
+}
+
+TEST_CASE("Blur Map Builder: editing what is in a file")
+{
+    const test::TempDir dir("mapbuilder-edit");
+    const auto path = dir.path / "My Car.blurcar";
+    REQUIRE(writeFile(path, carFile()));
+    ContentRegistry content;
+    registerBuiltinContent(content);
+    content.addArchiveFormat(std::make_shared<MapBuilderFormat>());
+    const auto open = [&] {
+        auto vfs = std::make_unique<Vfs>();
+        REQUIRE(vfs->mountDirectory(dir.path, content).archives == 1);
+        return vfs;
+    };
+    const auto fileIn = [](const Vfs& vfs, std::string_view folder, std::string_view name) {
+        const VfsNode* node = vfs.root().child("my car.blurcar");
+        REQUIRE(node);
+        if (!folder.empty())
+            node = node->child(folder);
+        return node ? node->child(name) : nullptr;
+    };
+    const auto vfs = open();
+    const VfsNode* json = fileIn(*vfs, "", "car.json");
+    REQUIRE(json);
+    REQUIRE(Vfs::canReplace(*json));
+
+    // The description, edited as text. Whoever has the file open keeps the old one until it is opened again.
+    const ByteBuffer text = bytesOf(R"({"name": "Faster", "body_glb": "my car!.glb", "stats": {"speed": 10}})");
+    const auto report = vfs->replace(*json, text);
+    REQUIRE(report);
+    CHECK(vfs->read(*json) == bytesOf(kCar));
+    const auto after = open();
+    CHECK(after->read(*fileIn(*after, "", "car.json")) == text);
+    CHECK(after->read(*fileIn(*after, "body", "my car_.glb")) == boxModel());
+    CHECK(linesOf(after->root().child("my car.blurcar")->archive()->describe())[1] == "Name: Faster");
+    CHECK_FALSE(std::filesystem::exists(dir.path / "My Car.blurcar.new"));
+
+    // A slip in the text is told of with its line, and nothing is written.
+    const ByteBuffer slip = bytesOf("{\n  \"name\": \"Faster\"\n  \"class\": 1\n}");
+    const VfsNode* now = fileIn(*after, "", "car.json");
+    CHECK(now->archive()->refusal(now->entryIndex(), slip).contains("car.json: line 3"));
+    CHECK(now->archive()->refusal(now->entryIndex(), text).empty());
+    CHECK(now->archive()->refusal(now->entryIndex(), bytesOf("[1]")).contains("doesn't describe"));
+    CHECK_FALSE(after->replace(*now, slip));
+    CHECK(readFile(path).value() == after->read(*after->root().child("my car.blurcar")).value());
+    // Other files can hold anything.
+    const VfsNode* info = fileIn(*after, "", "info.json");
+    CHECK(info->archive()->refusal(info->entryIndex(), slip).empty());
+
+    // Without its description it isn't a car any more.
+    const VfsNode& car = *after->root().child("my car.blurcar");
+    CHECK_FALSE(after->change(car, {Vfs::removing(*now)}));
+    CHECK_FALSE(after->change(car, {Vfs::renaming(*now, "mine.json")}));
+    // New files, new names.
+    REQUIRE(after->change(*car.child("logo"), {{.kind = ArchiveChange::Kind::Write, .path = "second.png", .name = {},
+                                                 .data = smallPng(9)},
+                                                Vfs::renaming(*car.child("logo")->child("logo.png"), "first.png")}));
+    const auto last = open();
+    CHECK(last->read(*fileIn(*last, "logo", "second.png")) == smallPng(9));
+    CHECK(last->read(*fileIn(*last, "logo", "first.png")) == smallPng(200));
+    CHECK_FALSE(fileIn(*last, "logo", "logo.png"));
 }
 
 TEST_CASE("Custom cars on the game's own wheels (set BLUR_DIR to enable)")

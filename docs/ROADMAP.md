@@ -144,6 +144,9 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
     - [ ] Shared with the other players in a network: built, tried with two programs on one PC only
 11. [x] Cars, tracks and skins in one file (`.blurcar`, `.blurmap`, `.blurskin`, as Blur Map Builder writes them) shown as
     what they are, with their stats and what they replace; in the app, the CLI and the MCP server
+    - [x] They open like folders: the models, pictures, sounds and texts in them can be looked at, taken out and edited;
+      a button shows the finished car or track
+    - [x] The pictures in a `.glb` model: browse, export, replace
     - [x] Cars with their own body, fitted as in the game, on the wheels of the game's car they name, rims and all
     - [ ] The rims on the game's own cars, too: they are files of their own (`models/vehicles/wheels`)
     - [x] Tracks: road, bridges, branches, hills, ramps, objects, power-ups; the road checked against the map builder's code

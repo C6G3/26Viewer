@@ -131,4 +131,13 @@ Result<Image> decodePicture(ByteSpan file)
     return fail(ErrorCode::Unsupported, "only .png and .jpg pictures can be read here");
 }
 
+Result<Surfaces> pictureSurfaces(ByteSpan file)
+{
+    auto image = decodePicture(file);
+    if (!image)
+        return std::unexpected(image.error());
+    const ByteSpan pixels = std::as_bytes(std::span(image->rgba));
+    return Surfaces{PixelFormat::A8B8G8R8, image->width, image->height, 1, 1, ByteBuffer(pixels.begin(), pixels.end())};
+}
+
 } // namespace viewer::image

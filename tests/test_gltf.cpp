@@ -3,6 +3,7 @@
 #include "TestUtil.hpp"
 
 #include "viewer/core/Compression.hpp"
+#include "viewer/core/ContentRegistry.hpp"
 #include "viewer/core/Gltf.hpp"
 #include "viewer/core/Json.hpp"
 
@@ -507,6 +508,59 @@ TEST_CASE("Reading .glb: materials")
     REQUIRE(files->size() == 1); // the other one isn't in the file
     CHECK((*files)[0].name == "picture 1");
     CHECK((*files)[0].file == picture);
+}
+
+TEST_CASE("Another picture in a .glb")
+{
+    const ByteBuffer jpeg = test::jpegPicture(), png = image::encodePng(Image{2, 1, {9, 8, 7, 255, 1, 2, 3, 4}, "", 1, 1}).value();
+    const std::string model = kOneTriangle + R"("nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], )";
+    const auto contentsOf = [](const ByteBuffer& file) {
+        std::vector<ByteBuffer> files;
+        for (const mesh::GlbPicture& p : mesh::glbPictures(file).value())
+            files.push_back(p.file);
+        return files;
+    };
+    const ByteBuffer before = squareGlb(model + R"("images": [{"uri": "beside.png"}, {"name": "logo", "bufferView": 2, "mimeType": "image/jpeg"}])", jpeg);
+    const auto after = mesh::replaceGlbPicture(before, 0, png);
+    REQUIRE(after);
+    CHECK(contentsOf(*after) == std::vector<ByteBuffer>{png});
+    CHECK(after->size() < before.size()); // the old one is gone
+    const Glb glb(*after);
+    CHECK(glb.at("images", 1)["mimeType"].asString() == "image/png");
+    CHECK(glb.at("images", 1)["name"].asString() == "logo");
+    CHECK(glb.at("buffers", 0)["byteLength"].asNumber() <= static_cast<double>(glb.binary.size()));
+    const auto first = mesh::fromGlb(before), second = mesh::fromGlb(*after);
+    REQUIRE((first && second));
+    CHECK(first->positions == second->positions);
+    CHECK(first->indices == second->indices);
+    CHECK(contentsOf(mesh::replaceGlbPicture(*after, 0, jpeg).value()) == std::vector<ByteBuffer>{jpeg});
+
+    // Two pictures that share their data: only the one that was meant changes.
+    const ByteBuffer shared = squareGlb(model + R"("images": [{"bufferView": 2}, {"bufferView": 2}])", jpeg);
+    CHECK(contentsOf(mesh::replaceGlbPicture(shared, 1, png).value()) == std::vector<ByteBuffer>{jpeg, png});
+
+    CHECK_FALSE(mesh::replaceGlbPicture(before, 1, png)); // (that one is beside the file)
+    CHECK_FALSE(mesh::replaceGlbPicture(before, 0, test::sampleData(50)));
+    CHECK_FALSE(mesh::replaceGlbPicture(jpeg, 0, png));
+
+    // The same as a file of textures: browse, export and replace them in the program.
+    ContentRegistry content;
+    registerBuiltinContent(content);
+    const TextureDictionaryFormat* format = content.findTextureDictionary("glb", ByteSpan(before).first(100));
+    REQUIRE(format);
+    const auto textures = format->list(before);
+    REQUIRE(textures);
+    REQUIRE(textures->size() == 1);
+    CHECK((*textures)[0].name == "logo");
+    auto surfaces = format->surfaces(before, 0);
+    REQUIRE(surfaces);
+    CHECK((surfaces->width == 16 && surfaces->height == (*textures)[0].height));
+    CHECK(format->allSurfaces(before).size() == 1);
+    surfaces->data[0] ^= std::byte{0x55};
+    const auto changed = format->replace(before, 0, *surfaces);
+    REQUIRE(changed);
+    CHECK(format->surfaces(*changed, 0)->data == surfaces->data);
+    CHECK_FALSE(format->replace(before, 1, *surfaces));
 }
 
 TEST_CASE("Broken .glb files are refused, not read past their end")

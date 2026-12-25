@@ -49,15 +49,9 @@ std::optional<Kind> kindOf(std::string_view extension) noexcept
     return it == kKinds.end() ? std::nullopt : std::optional(static_cast<Kind>(it - kKinds.begin()));
 }
 
-Result<json::Value> readJson(const ZipFile& zip, std::string_view path)
+Result<json::Value> parseJson(ByteSpan bytes, std::string_view path)
 {
-    const ZipFile::Entry* entry = zip.find(path);
-    if (!entry)
-        return fail(ErrorCode::NotFound, "{} is missing", path);
-    const auto bytes = zip.read(*entry);
-    if (!bytes)
-        return std::unexpected(bytes.error());
-    std::string_view text(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+    std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     if (text.starts_with("\xEF\xBB\xBF"))
         text.remove_prefix(3);
     auto value = json::parse(text);
@@ -66,6 +60,17 @@ Result<json::Value> readJson(const ZipFile& zip, std::string_view path)
     if (!value->isObject())
         return fail(ErrorCode::InvalidFormat, "{} doesn't describe anything", path);
     return value;
+}
+
+Result<json::Value> readJson(const ZipFile& zip, std::string_view path)
+{
+    const ZipFile::Entry* entry = zip.find(path);
+    if (!entry)
+        return fail(ErrorCode::NotFound, "{} is missing", path);
+    const auto bytes = zip.read(*entry);
+    if (!bytes)
+        return std::unexpected(bytes.error());
+    return parseJson(*bytes, path);
 }
 
 std::string fileName(std::string_view path)
@@ -230,16 +235,6 @@ std::vector<Picture> picturesIn(const MapBuilderFile& file)
     return out;
 }
 
-Result<image::Surfaces> surfacesOf(const Picture& picture)
-{
-    auto image = image::decodePicture(picture.file);
-    if (!image)
-        return std::unexpected(image.error());
-    const ByteSpan pixels = std::as_bytes(std::span(image->rgba));
-    return image::Surfaces{image::PixelFormat::A8B8G8R8,       image->width, image->height, 1, 1,
-                           ByteBuffer(pixels.begin(), pixels.end())};
-}
-
 // ---- Structure -----------------------------------------------------------------------------------------
 
 /// A value of the description with everything in it. Long lists (the heights of hills) are cut.
@@ -312,6 +307,47 @@ public:
         return all;
     }
 
+    std::span<const std::string> emptyFolders() const noexcept override { return m_file.zip.emptyFolders(); }
+
+    // ---- Changing it: the whole file is written anew, so nothing is left over in it. ----
+
+    bool canReplace() const noexcept override { return true; }
+    bool canChange() const noexcept override { return true; }
+
+    std::string refusal(std::size_t index, ByteSpan data) const override
+    {
+        return index < m_entries.size() ? refusal(writing(index, data)) : std::string();
+    }
+
+    Result<ReplaceReport> replace(std::size_t index, ByteSpan data) const override
+    {
+        if (index >= m_entries.size())
+            return fail(ErrorCode::NotFound, "there is no file #{} in {}", index + 1, m_path.filename().string());
+        const ArchiveChange change = writing(index, data);
+        return this->change(std::span(&change, 1));
+    }
+
+    Result<ReplaceReport> change(std::span<const ArchiveChange> changes) const override
+    {
+        for (const ArchiveChange& change : changes)
+            if (std::string why = refusal(change); !why.empty())
+                return fail(ErrorCode::InvalidFormat, "{}", why);
+        const auto changed = m_file.zip.changed(changes);
+        if (!changed)
+            return std::unexpected(changed.error());
+        // The old file only goes once the new one is known to open.
+        const auto opened = MapBuilderFile::open(ByteSpan(*changed), infoOf(m_file.kind).extension);
+        if (!opened)
+            return std::unexpected(opened.error());
+        if (auto ok = replaceFile(m_path, *changed); !ok)
+            return std::unexpected(ok.error());
+        ReplaceReport report;
+        const ZipFile::Entry* written = changes.empty() ? nullptr : opened->zip.find(changes.back().path);
+        report.storage = written ? ZipFile::methodName(*written) : "a .zip";
+        report.storedSize = written ? written->packedSize : 0;
+        return report;
+    }
+
     bool isBundle() const noexcept override { return true; }
 
     ByteBuffer emblem() const override
@@ -328,6 +364,25 @@ public:
     }
 
 private:
+    ArchiveChange writing(std::size_t index, ByteSpan data) const
+    {
+        return {.kind = ArchiveChange::Kind::Write, .path = m_entries[index].path, .name = {},
+                .data = ByteBuffer(data.begin(), data.end())};
+    }
+
+    /// Without its description this isn't a car or a track any more, and neither the game's tools nor this one open it.
+    std::string refusal(const ArchiveChange& change) const
+    {
+        const std::string_view content = infoOf(m_file.kind).content;
+        if (toLower(normalizeArchivePath(change.path)) != content || change.kind == ArchiveChange::Kind::AddFolder)
+            return {};
+        if (change.kind != ArchiveChange::Kind::Write)
+            return std::format("{} says what is in the file. Without it, or under another name, the file can't be used",
+                               content);
+        const auto parsed = parseJson(change.data, content);
+        return parsed ? std::string() : "The text isn't complete. " + parsed.error().message;
+    }
+
     std::filesystem::path m_path;
     MapBuilderFile m_file;
     std::vector<ArchiveEntry> m_entries;
@@ -534,7 +589,7 @@ Result<image::Surfaces> MapBuilderPictures::surfaces(ByteSpan data, std::size_t 
     const auto pictures = picturesIn(*file);
     if (index >= pictures.size())
         return fail(ErrorCode::NotFound, "there is no picture #{} in this file ({} pictures)", index + 1, pictures.size());
-    return surfacesOf(pictures[index]);
+    return image::pictureSurfaces(pictures[index].file);
 }
 
 std::vector<Result<image::Surfaces>> MapBuilderPictures::allSurfaces(ByteSpan data) const
@@ -542,13 +597,13 @@ std::vector<Result<image::Surfaces>> MapBuilderPictures::allSurfaces(ByteSpan da
     std::vector<Result<image::Surfaces>> out;
     if (const auto file = openAny(data))
         for (const Picture& picture : picturesIn(*file))
-            out.push_back(surfacesOf(picture));
+            out.push_back(image::pictureSurfaces(picture.file));
     return out;
 }
 
 Result<ByteBuffer> MapBuilderPictures::replace(ByteSpan, std::size_t, const image::Surfaces&) const
 {
-    return fail(ErrorCode::Unsupported, "26Viewer only shows this kind of file");
+    return fail(ErrorCode::Unsupported, "go into the file and replace the picture itself, or that of the model it belongs to");
 }
 
 bool MapBuilderStructure::canParse(std::string_view extension, ByteSpan data) const

@@ -34,7 +34,7 @@ is what lets new games reuse everything that isn't specific to them.
 | `RandomAccessFile` | Positional reads (`ReadFile`+`OVERLAPPED` / `pread`), safe from many threads with no lock. |
 | `Archive` | An opened archive: `entries()`, `read(i)`, `describeEntry(i)`. Must be thread-safe for reads. `openNested(i)` opens an archive that lies in it. |
 | `ArchiveFormat` | Factory: `extensions()`, `probe(header)`, `open(path)`; `emptyArchive()` for formats that can be made, `usesGameFiles()` for those that need the game to be shown whole. |
-| Bundle | An archive that is one thing to look at, such as a car in one file (`Archive::isBundle()`). See below. |
+| Bundle | An archive that also is one thing to look at, such as a car in one file (`Archive::isBundle()`). See below. |
 | `ImageDecoder` / `StructureParser` | Turn file bytes into an `Image` (RGBA8) or a `StructureNode` tree. |
 | `TextureDictionaryFormat` | Files with several textures. `canRebuild()`: they can be written anew, so textures may change size, come and go. |
 | `FileTypeRegistry` | Extension → description + `FileCategory` (drives icons and previewers). |
@@ -43,19 +43,25 @@ is what lets new games reuse everything that isn't specific to them.
 | `GameRegistry` | Games compiled into this build. |
 | `Vfs` / `VfsNode` | The browsable tree. Mirrors the install folder; recognised archives become expandable nodes, also those inside others (`container()` is the archive around a node). `findByName` finds a file anywhere, the one the game would use. |
 
-### Bundles: an archive that is one thing
+### Bundles: an archive that is one thing, too
 
-A `.blurcar` holds a model, pictures and sounds, but whoever opens it wants to see the car. Its archive says
-`isBundle()`, and from then on its node is both: a container whose files can be browsed and taken out, and something to
-read. `VfsNode::isReadable()` is true for files and bundles, `Vfs::read()` gives a bundle's own bytes, and the ordinary
-decoders (`MeshDecoder`, `TextureDictionaryFormat`, `StructureParser`) take it from there by its extension.
-`Vfs::collectReadable()` lists both kinds, `collectFiles()` only the files.
+A `.blurcar` holds a model, pictures, sounds and a description, which together make a car. Its archive says
+`isBundle()`, and from then on its node is both: a container whose files can be browsed, edited and taken out like those
+of any other archive, and something to read as a whole. `VfsNode::isReadable()` is true for files and bundles,
+`Vfs::read()` gives a bundle's own bytes, and the ordinary decoders (`MeshDecoder`, `TextureDictionaryFormat`,
+`StructureParser`) take it from there by its extension. `Vfs::collectReadable()` lists both kinds, `collectFiles()` only
+the files.
 
-The app previews a bundle on a double-click, with what `describe()` and `emblem()` say about it beside the 3D view
-(`DetailsPanel`; a `Property` can have a `level` for a bar or a `color`). *Show Contents* and a click in the tree list its
-files. *Export* takes a bundle with a model as that model. What it needs from the game it asks for through the
-`DecompileContext`, so it has to be open beside the game: `MainWindow::openArchive()` opens the game along with it when
-it knows where that is.
+The app opens a bundle like a folder, with everything in it unfolded (`MainWindow::showNewPackage`). While one is open or
+selected, a button beside its name shows the whole: *Show Car in 3D*, *Show Track in 3D* or *Show All Pictures*
+(`MainWindow::showFinished`), with what `describe()` and `emblem()` say about it beside the 3D view (`DetailsPanel`; a
+`Property` can have a `level` for a bar or a `color`). What it needs from the game it asks for through the
+`DecompileContext`, so the game has to be open beside it: `showFinished()` opens that along with it when it knows where
+it is. *Export* takes a bundle with a model as that model.
+
+Some files in an archive can't hold just anything: a `.blurcar` with a mistake in its `car.json` wouldn't open any more.
+`Archive::refusal(index, data)` says so beforehand, and `replace()` and `change()` refuse the same. The text editor
+shows the reason and goes to the line it names.
 
 ### Global vs game-specific
 
@@ -127,7 +133,8 @@ The Properties tab says how long each step took ("Opened in").
   (see "Keeping up with the disk").
 - `Vfs::replace(node, data)` temporarily clears the read-only flag
   (`ScopedWritable`; game installs often mark archives read-only), then writes
-  via the archive or as a loose file. It **never backs up by itself** —
+  via the archive or as a loose file (`replaceFile`: beside the old one, then in its
+  place, so that an interrupted save leaves the old one). It **never backs up by itself** —
   backups are explicit: `ensureBackup(file, root)` copies the file once into the
   game's backup folder (`<root>/backup/<path under root>`, `root` being
   `Vfs::backupRoot()`, the mounted install) and never overwrites it. Older

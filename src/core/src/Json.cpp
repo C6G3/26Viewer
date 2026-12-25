@@ -33,7 +33,9 @@ private:
 
     std::unexpected<Error> error(std::string_view what) const
     {
-        return fail(ErrorCode::InvalidFormat, "JSON: {} at character {}", what, m_at);
+        const std::string_view before = m_s.substr(0, m_at);
+        const auto line = std::ranges::count(before, '\n') + 1;
+        return fail(ErrorCode::InvalidFormat, "line {}, character {}: {}", line, m_at - (before.rfind('\n') + 1) + 1, what);
     }
 
     void space()

@@ -128,6 +128,8 @@ Result<Image> decodeJpeg(ByteSpan file);
 
 /// Reads a .png or .jpg file, whichever it is by its first bytes.
 Result<Image> decodePicture(ByteSpan file);
+/// The same as a texture: A8B8G8R8, without smaller levels.
+Result<Surfaces> pictureSurfaces(ByteSpan file);
 
 struct PictureSize {
     std::uint32_t width = 0;

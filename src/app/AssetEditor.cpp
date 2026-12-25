@@ -111,6 +111,10 @@ Result<ReplacePlan> planReplaceData(const Session& session, const VfsNode& node,
     plan.sourceFile = sourceName;
     plan.data = std::move(data);
 
+    if (node.archive())
+        if (const std::string why = node.archive()->refusal(node.entryIndex(), plan.data); !why.empty())
+            return fail(ErrorCode::InvalidFormat, "{}", why);
+
     // If we know how to decode this type, make sure the new file decodes too —
     // catches e.g. a renamed PNG pretending to be a .texture.
     const std::string ext = extensionOf(node.name());

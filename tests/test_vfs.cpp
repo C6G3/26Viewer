@@ -105,6 +105,39 @@ TEST_CASE("Loose files: mount, replace with backup, restore")
     CHECK(std::string(reinterpret_cast<const char*>(older.data()), older.size()) == "older");
 }
 
+TEST_CASE("Loose files: a new one takes the place of the old one in one step")
+{
+    const TempDir dir("vfs_replace");
+    const fs::path path = dir.path / "a.txt";
+    REQUIRE(writeFile(path, asBytes("original")));
+    fs::permissions(path, fs::perms::owner_write, fs::perm_options::remove); // as game installs often do
+    ContentRegistry content;
+    registerBuiltinContent(content);
+    Vfs vfs;
+    REQUIRE(vfs.mountDirectory(dir.path, content).files == 1);
+    const VfsNode& file = *vfs.root().child("a.txt");
+    const auto textOf = [](const Result<ByteBuffer>& data) {
+        REQUIRE(data);
+        return std::string(reinterpret_cast<const char*>(data->data()), data->size());
+    };
+
+    // Whoever has the file open reads on in the old one.
+    const auto open = RandomAccessFile::open(path);
+    REQUIRE(open);
+    REQUIRE(vfs.replace(file, asBytes("new contents")));
+    CHECK(textOf((*open)->read(0, 8)) == "original");
+    CHECK(textOf(readFile(path)) == "new contents");
+    CHECK((fs::status(path).permissions() & fs::perms::owner_write) == fs::perms::none);
+    CHECK_FALSE(fs::exists(dir.path / "a.txt.new")); // nothing left over
+
+    // When the new one can't be written, the old one stays.
+    fs::create_directories(dir.path / "a.txt.new" / "in the way");
+    CHECK_FALSE(vfs.replace(file, asBytes("third")));
+    CHECK(textOf(readFile(path)) == "new contents");
+    CHECK(fs::exists(dir.path / "a.txt.new" / "in the way"));
+    fs::permissions(path, fs::perms::owner_write, fs::perm_options::add); // so that it can be cleared away
+}
+
 TEST_CASE("Loose files: folders with nothing in them show, skipped ones don't")
 {
     TempDir dir("vfs_empty_folders");

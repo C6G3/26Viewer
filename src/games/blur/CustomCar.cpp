@@ -365,7 +365,7 @@ private:
     const json::Value& m_car;
     const DecompileContext& m_context;
     MeshBuilder m_builder;
-    std::optional<Rims> m_rims; ///< (the builder wants it to stay where it is)
+    std::optional<Rims> m_rims;
     std::vector<std::string> m_notes;
 };
 

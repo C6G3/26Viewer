@@ -127,9 +127,35 @@ Result<void> writeFile(const std::filesystem::path& path, ByteSpan data)
     if (!out)
         return fail(ErrorCode::Io, "cannot create '{}'", displayPath(path));
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    out.close(); // the last piece is written here: a full disk only shows now
     if (!out)
-        return fail(ErrorCode::Io, "write failed for '{}'", displayPath(path));
+        return fail(ErrorCode::Io, "write failed for '{}' (is the disk full?)", displayPath(path));
     return {};
+}
+
+Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data)
+{
+    // Beside it, so that it is on the same disk. The name is free, or left over from an interrupted attempt.
+    std::filesystem::path fresh = path;
+    fresh += ".new";
+    std::error_code ec;
+    if (auto ok = writeFile(fresh, data); !ok) {
+        if (std::filesystem::is_regular_file(fresh, ec))
+            std::filesystem::remove(fresh, ec);
+        return ok;
+    }
+#ifdef _WIN32
+    // Unlike a rename, this works while the old file is open here, and keeps its rights and its day of birth.
+    constexpr DWORD kLenient = REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS;
+    if (::ReplaceFileW(path.c_str(), fresh.c_str(), nullptr, kLenient, nullptr, nullptr))
+        return {};
+#endif
+    std::filesystem::rename(fresh, path, ec);
+    if (!ec)
+        return {};
+    const std::string why = ec.message();
+    std::filesystem::remove(fresh, ec);
+    return fail(ErrorCode::Io, "could not write '{}' (is another program using it?): {}", displayPath(path), why);
 }
 
 bool isBeingWritten(const std::filesystem::path& path) noexcept
@@ -222,8 +248,9 @@ Result<std::filesystem::path> ensureBackup(const std::filesystem::path& file, co
     if (!ec)
         fs::rename(temp, backup, ec);
     if (ec) {
+        const std::string why = ec.message();
         fs::remove(temp, ec);
-        return fail(ErrorCode::Io, "could not back up '{}': {}", displayPath(file), ec.message());
+        return fail(ErrorCode::Io, "could not back up '{}': {}", displayPath(file), why);
     }
     return backup;
 }
@@ -249,6 +276,7 @@ Result<void> restoreBackup(const std::filesystem::path& file, const std::filesys
         in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         out.write(buffer.data(), in.gcount());
     }
+    out.close();
     if (!out || in.bad())
         return fail(ErrorCode::Io, "could not restore '{}': write failed", displayPath(file));
     return {};

@@ -103,8 +103,9 @@ protected:
 private:
     void buildActions();
     void buildUi();
-    /// `alongside`: an archive to be opened with it, besides those that were open with it last time.
-    void openGame(const Game& game, const std::filesystem::path& directory, const std::filesystem::path& alongside = {});
+    /// `alongside`: files and folders to be open with it, besides those that were the last time.
+    void openGame(const Game& game, const std::filesystem::path& directory,
+                  const std::vector<std::filesystem::path>& alongside = {});
     /// Loads a new session (game, or else folder / archive) with `extras`
     /// mounted alongside, then selects `select`.
     void openSource(const Game* game, const std::filesystem::path& source,
@@ -114,10 +115,15 @@ private:
     /// Settings key listing the archives/folders opened alongside `game`
     /// (per game; standalone sessions share one list).
     [[nodiscard]] static QString extrasKey(const Game* game);
-    /// Opens it alongside the current session, or on its own; what needs its game to be shown whole, with that.
+    /// Opens it alongside the current session, or on its own.
     void openArchive(const std::filesystem::path& file);
-    /// Shows what openArchive() opened, if it is one thing to look at: a car or a track in one file.
-    void previewNewBundle();
+    /// Goes to the package (a car or a track in one file) that openArchive() opened, with everything in it unfolded.
+    void showNewPackage();
+    /// The package that is selected, or the one the open folder lies in; null when there is none.
+    [[nodiscard]] const VfsNode* currentPackage() const;
+    /// Previews what the files of a package make together: the car on its wheels, the whole track. What it needs of
+    /// the game is there when that is open, so that is opened first if its folder is known.
+    void showFinished(const VfsNode* package);
     void openFolder(const std::filesystem::path& directory);
     /// Opens an archive or folder alongside the current session (in the background).
     void addMount(const std::filesystem::path& source);
@@ -314,7 +320,8 @@ private:
     QString m_extractTarget;
     bool m_exporting = false; ///< The running extraction job is an Export.
     QString m_pendingSelect; ///< Selected once the next session finishes loading.
-    std::filesystem::path m_toPreview; ///< The file being opened, see previewNewBundle.
+    std::filesystem::path m_toShow; ///< The file being opened, see showNewPackage.
+    bool m_toShowFinished = false;  ///< And whether to show what it makes, see showFinished.
     struct Reopen {
         const Game* game = nullptr; ///< Null for a standalone archive or folder.
         std::filesystem::path source;
@@ -364,6 +371,7 @@ private:
     QAction* m_restoreAction = nullptr;
     ArchiveActions m_archiveActions;
     QAction* m_editTextAction = nullptr;
+    QAction* m_finishedAction = nullptr; ///< See showFinished.
     QAction* m_reopenAction = nullptr;
     QMenu* m_recentMenu = nullptr;
     QAction* m_editModeAction = nullptr;

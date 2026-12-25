@@ -964,6 +964,10 @@ turned into `_`.
 
 `info.json` says when it was made; for a track also its name, its location and, under `settings`, the light.
 
+26Viewer writes the whole `.zip` anew when something in it changes. What wasn't changed keeps its place, its date and its
+packed data; new contents are deflated if that makes them smaller. The description has to stay, under its name and
+readable: without it neither program opens the file. The old file is only replaced once the new one is known to open.
+
 ### Cars
 
 `car.json` names cars as the game does (`Dodge_ViperACR_Stock`). `base` is the car it is made from, `replace` the one

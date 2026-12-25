@@ -145,6 +145,65 @@ public:
         return out;
     }
 
+    Result<ByteBuffer> withPicture(ByteSpan file, std::size_t index, ByteSpan picture)
+    {
+        if (auto ok = openFile(file); !ok)
+            return std::unexpected(ok.error());
+        const bool isPng = picture.size() > 4 && loadScalar<std::uint32_t>(picture, 0) == 0x474E5089;
+        if (!isPng && (picture.size() < 4 || (loadScalar<std::uint32_t>(picture, 0) & 0xFFFFFF) != 0xFFD8FF))
+            return fail(ErrorCode::Unsupported, "only .png and .jpg pictures can be put into a .glb file");
+        json::Array images = m_file["images"].asArray(), views = m_file["bufferViews"].asArray();
+        Value* image = nullptr;
+        for (std::size_t seen = 0; Value& one : images)
+            if (const Value* view = entry(m_file["bufferViews"], one["bufferView"]); view && bytesOf(*view) && seen++ == index)
+                image = &one;
+        if (!image)
+            return fail(ErrorCode::NotFound, "there is no picture #{} in this .glb file", index + 1);
+
+        // The block of data is put together anew, view by view, so that the old picture leaves nothing behind.
+        const std::size_t old = *count((*image)["bufferView"]);
+        const auto users = [&](const json::Array& list) {
+            return std::ranges::count_if(list, [&](const Value& one) { return count(one["bufferView"]) == old; });
+        };
+        const std::size_t place = users(images) + users(m_file["accessors"].asArray()) > 1 ? views.size() : old;
+        if (place == views.size())
+            views.push_back(json::Object{{"buffer", 0}});
+        ByteBuffer binary;
+        for (std::size_t i = 0; i < views.size(); ++i) {
+            if (!views[i]["extensions"].isNull())
+                return fail(ErrorCode::Unsupported, "the model's data is packed in a way that can't be changed");
+            const auto data = i == place ? Result<ByteSpan>(picture) : bytesOf(views[i]);
+            if (!data) // (in a file of its own, or past the end: it stays as it is)
+                continue;
+            binary.resize((binary.size() + 7) / 8 * 8);
+            views[i].set("byteOffset", binary.size());
+            views[i].set("byteLength", data->size());
+            binary.append_range(*data);
+        }
+        json::Array buffers = m_file["buffers"].asArray();
+        buffers.front().set("byteLength", binary.size());
+        image->set("bufferView", place);
+        image->set("mimeType", isPng ? "image/png" : "image/jpeg");
+        m_file.set("images", std::move(images));
+        m_file.set("bufferViews", std::move(views));
+        m_file.set("buffers", std::move(buffers));
+
+        std::string text = json::write(m_file);
+        text.resize((text.size() + 3) / 4 * 4, ' ');
+        binary.resize((binary.size() + 3) / 4 * 4);
+        ByteBuffer out;
+        const auto put = [&](std::initializer_list<std::size_t> values) {
+            for (const std::size_t value : values)
+                for (int shift = 0; shift < 32; shift += 8)
+                    out.push_back(static_cast<std::byte>(value >> shift));
+        };
+        put({kMagic, 2, 12 + 8 + text.size() + 8 + binary.size(), text.size(), kJson});
+        out.append_range(asBytes(text));
+        put({binary.size(), kBinary});
+        out.append_range(binary);
+        return out;
+    }
+
 private:
     static std::string pictureName(const Value& image, std::size_t index)
     {
@@ -522,6 +581,11 @@ Result<Mesh> fromGlb(ByteSpan file)
 Result<std::vector<GlbPicture>> glbPictures(ByteSpan file)
 {
     return Reader().pictures(file);
+}
+
+Result<ByteBuffer> replaceGlbPicture(ByteSpan file, std::size_t index, ByteSpan picture)
+{
+    return Reader().withPicture(file, index, picture);
 }
 
 } // namespace viewer::mesh

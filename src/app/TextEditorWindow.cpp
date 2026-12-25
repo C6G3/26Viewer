@@ -59,7 +59,7 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
 
     m_saveAction = new QAction(icons::theme(TI::DocumentSave, QStyle::SP_DialogSaveButton), tr("&Save"), this);
     m_saveAction->setShortcut(QKeySequence::Save);
-    m_saveAction->setStatusTip(tr("Write your changes back into the game (needs Edit Mode)"));
+    m_saveAction->setStatusTip(tr("Write your changes back to where the file came from (needs Edit Mode)"));
     connect(m_saveAction, &QAction::triggered, this, &TextEditorWindow::save);
 
     m_saveCopyAction =
@@ -257,17 +257,22 @@ void TextEditorWindow::save()
 {
     if (!m_node || m_saving)
         return;
-    auto bytes = encoded();
-    if (!bytes) {
-        if (m_decompiler) {
-            showErrorLine(toQString(bytes.error().message));
-            QMessageBox::warning(this, tr("Save"),
-                                 tr("Can't save %1:\n\n%2").arg(m_name, toQString(bytes.error().message)));
-        } else {
-            QMessageBox::warning(this, tr("Save"),
-                                 tr("Can't save in %1: %2.\n\nPick another encoding in the status bar (e.g. UTF-8).")
-                                     .arg(m_encoding->currentText(), toQString(bytes.error().message)));
-        }
+    const auto bytes = encoded();
+    if (!bytes && !m_decompiler) {
+        QMessageBox::warning(this, tr("Save"),
+                             tr("Can't save in %1: %2.\n\nPick another encoding in the status bar (e.g. UTF-8).")
+                                 .arg(m_encoding->currentText(), toQString(bytes.error().message)));
+        m_closeAfterSave = false;
+        return;
+    }
+    // A slip in the text: the values can't be read, or the archive can't do without what was there.
+    const Archive* archive = m_node->archive();
+    const std::string slip = !bytes    ? bytes.error().message
+                             : archive ? archive->refusal(m_node->entryIndex(), *bytes)
+                                       : std::string();
+    if (!slip.empty()) {
+        showErrorLine(toQString(slip));
+        QMessageBox::warning(this, tr("Save"), tr("Can't save %1:\n\n%2").arg(m_name, toQString(slip)));
         m_closeAfterSave = false;
         return;
     }
@@ -281,7 +286,7 @@ void TextEditorWindow::saveFinished(bool ok)
     m_saving = false;
     if (ok) {
         m_view->editor()->document()->setModified(false);
-        statusBar()->showMessage(tr("Saved into the game"), 5000);
+        statusBar()->showMessage(tr("Saved %1").arg(m_name), 5000);
     }
     updateActions();
     if (std::exchange(m_closeAfterSave, false) && ok)
@@ -326,7 +331,7 @@ void TextEditorWindow::saveCopy()
 
 void TextEditorWindow::showErrorLine(const QString& message)
 {
-    static const QRegularExpression pattern(QStringLiteral("^line (\\d+):"));
+    static const QRegularExpression pattern(QStringLiteral("\\bline (\\d+)\\b"));
     const auto match = pattern.match(message);
     if (!match.hasMatch())
         return;

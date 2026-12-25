@@ -21,11 +21,13 @@ List supported games, inspect an archive, find textures, verify files, extract t
 26viewer-cli hash "[game folder]" VEH_MOD_VIPERACR
 ```
 
-Custom cars, tracks and skins (`.blurcar`, `.blurmap`, `.blurskin`): show what a file says about itself, copy out the files inside, or save its models as OBJ and its sounds as WAV:
+Custom cars, tracks and skins (`.blurcar`, `.blurmap`, `.blurskin`): show what a file says about itself, list the files inside, copy out all of them or only some, or save its models as OBJ and its sounds as WAV:
 
 ```bash
 26viewer-cli info "My Car.blurcar"
+26viewer-cli list "My Car.blurcar"
 26viewer-cli extract "My Car.blurcar" out/
+26viewer-cli extract "My Car.blurcar" out/ car.json
 26viewer-cli media "My Track.blurmap" "" out/
 ```
 

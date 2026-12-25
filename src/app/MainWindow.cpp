@@ -282,6 +282,10 @@ void MainWindow::buildActions()
             openTextEditor(nodes.front());
     });
 
+    m_finishedAction = new QAction(this); // (its text says what it shows, see updateActions)
+    m_finishedAction->setVisible(false);
+    connect(m_finishedAction, &QAction::triggered, this, [this] { showFinished(currentPackage()); });
+
     m_editModeAction = new QAction(icons::editMode(), tr("Edit &Mode"), this);
     m_editModeAction->setCheckable(true);
     m_editModeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
@@ -380,6 +384,7 @@ void MainWindow::buildActions()
     view->addSeparator();
     view->addAction(goTo);
     view->addAction(m_backAction);
+    view->addAction(m_finishedAction);
     view->addAction(m_propertiesAction);
     view->addSeparator();
     view->addAction(m_refreshAction);
@@ -533,7 +538,7 @@ void MainWindow::buildUi()
         updateActions();
     });
     connect(m_tree, &QTreeView::activated, this, [this](const QModelIndex& index) {
-        if (const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index)); node && node->isReadable())
+        if (const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index)); node && node->isReadable() && !node->isBundle())
             openPreview(node); // folders just expand on double-click
     });
     // Files dragged from Explorer onto a file in the tree replace it too.
@@ -563,6 +568,7 @@ void MainWindow::buildUi()
     connect(m_folderView->banner(), &BackupBanner::backupRequested, this,
             [this] { backupNode(m_folderView->folder()); });
     m_folderView->addAction(m_backAction);
+    m_folderView->addHeaderButton(m_finishedAction, /*withText=*/true);
     m_folderView->addHeaderButton(m_refreshAction);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
@@ -642,17 +648,17 @@ void MainWindow::openPath(const QString& path)
         QMessageBox::warning(this, appName(), tr("%1 does not exist.").arg(QDir::toNativeSeparators(path)));
 }
 
-void MainWindow::openGame(const Game& game, const std::filesystem::path& directory, const std::filesystem::path& alongside)
+void MainWindow::openGame(const Game& game, const std::filesystem::path& directory,
+                          const std::vector<std::filesystem::path>& alongside)
 {
     // Each game remembers the archives/folders opened alongside it.
     std::vector<std::filesystem::path> extras;
     for (const QString& extra : QSettings().value(extrasKey(&game)).toStringList())
         extras.push_back(toPath(extra));
     std::error_code ec;
-    if (!alongside.empty() && std::ranges::none_of(extras, [&](const auto& extra) {
-            return std::filesystem::equivalent(extra, alongside, ec);
-        }))
-        extras.push_back(alongside);
+    for (const std::filesystem::path& file : alongside)
+        if (std::ranges::none_of(extras, [&](const auto& extra) { return std::filesystem::equivalent(extra, file, ec); }))
+            extras.push_back(file);
     openSource(&game, directory, std::move(extras), {});
 }
 
@@ -742,7 +748,7 @@ void MainWindow::openArchive(const std::filesystem::path& file)
     const bool isKnown = m_session && m_session->content.findArchiveFormat(file);
     const Owner owner = isKnown ? Owner{} : ownerOf(m_games, file);
     if (m_session && !owner.game) {
-        m_toPreview = file;
+        m_toShow = file;
         addMount(file);
         return;
     }
@@ -757,16 +763,17 @@ void MainWindow::openArchive(const std::filesystem::path& file)
             != QMessageBox::Open)
             return;
     }
-    m_toPreview = file;
-    if (hasGame && (m_session || owner.usesGameFiles))
-        openGame(*owner.game, folder, file);
+    m_toShow = file;
+    if (hasGame && m_session)
+        openGame(*owner.game, folder, {file});
     else
         openSource(nullptr, file, {}, {});
 }
 
-void MainWindow::previewNewBundle()
+void MainWindow::showNewPackage()
 {
-    const std::filesystem::path file = std::exchange(m_toPreview, {});
+    const std::filesystem::path file = std::exchange(m_toShow, {});
+    const bool finished = std::exchange(m_toShowFinished, false);
     if (file.empty() || !m_session)
         return;
     std::error_code ec;
@@ -774,13 +781,48 @@ void MainWindow::previewNewBundle()
     for (const auto& extra : m_session->extras)
         if (std::filesystem::equivalent(extra->source, file, ec))
             top = extra->top;
-    if (!top && std::filesystem::equivalent(m_session->source, file, ec) && !m_session->vfs.root().children().empty())
-        top = m_session->vfs.root().children().front().get();
+    if (!top && std::filesystem::equivalent(m_session->source, file, ec))
+        top = &m_session->top();
     if (!top || !top->isBundle())
         return;
     addRecent("archive", {}, file);
     navigateTo(top);
-    openPreview(top);
+    m_tree->expandRecursively(m_treeFilter->mapFromSource(m_model->indexForNode(top)));
+    if (finished)
+        openPreview(top);
+}
+
+const VfsNode* MainWindow::currentPackage() const
+{
+    if (!m_session)
+        return nullptr;
+    const auto nodes = selectedNodes();
+    if (nodes.size() == 1 && nodes.front()->isBundle())
+        return nodes.front();
+    const VfsNode* node = m_folderView->folder();
+    while (node && !node->isBundle())
+        node = node->parent();
+    return node;
+}
+
+void MainWindow::showFinished(const VfsNode* package)
+{
+    if (!m_session || !package || m_loadWatcher->isRunning())
+        return;
+    const std::filesystem::path file = package->diskPath();
+    const Owner owner = m_session->game || file.empty() ? Owner{} : ownerOf(m_games, file);
+    if (owner.usesGameFiles) {
+        const auto folder = toPath(knownFolder(*owner.game));
+        if (!folder.empty() && owner.game->detectInstall(folder)) {
+            std::vector<std::filesystem::path> open{m_session->source};
+            open.append_range(m_session->extraSources());
+            m_toShow = file;
+            m_toShowFinished = true;
+            openGame(*owner.game, folder, open);
+            return;
+        }
+    }
+    openPreview(package);
 }
 
 void MainWindow::openFolder(const std::filesystem::path& directory)
@@ -806,13 +848,13 @@ void MainWindow::addMount(const std::filesystem::path& source)
     for (std::size_t i = 0; i < m_session->extras.size(); ++i) {
         if (std::filesystem::equivalent(m_session->extras[i]->source, source, ec)) {
             navigateTo(m_session->extras[i]->top);
-            previewNewBundle();
+            showNewPackage();
             return;
         }
     }
     if (std::filesystem::equivalent(m_session->source, source, ec)) {
-        navigateTo(&m_session->vfs.root());
-        previewNewBundle();
+        navigateTo(&m_session->top());
+        showNewPackage();
         return;
     }
 
@@ -856,7 +898,7 @@ void MainWindow::onMountFinished()
         addRecent(std::filesystem::is_directory(extra.source, ec) ? "folder" : "archive", {}, extra.source);
         updateUnreadable();
         watchFolders();
-        previewNewBundle();
+        showNewPackage();
     }
     updateActions();
 }
@@ -879,7 +921,7 @@ void MainWindow::closeMount(const VfsNode* top)
         if (w->node() && m_model->topOf(w->node()) == top)
             w->rebind(nullptr, nullptr);
     if (m_folderView->folder() && m_model->topOf(m_folderView->folder()) == top)
-        navigateTo(&m_session->vfs.root());
+        navigateTo(&m_session->top());
     m_model->removeRoot(m_model->rootRow(top));
     m_session->extras.erase(it);
     watchFolders();
@@ -922,7 +964,7 @@ void MainWindow::onLoadFinished()
         QMessageBox::warning(this, appName(),
                              tr("Some archives could not be opened:\n\n%1").arg(lines.mid(0, 15).join('\n')));
     }
-    previewNewBundle();
+    showNewPackage();
 }
 
 QStringList MainWindow::unreadableArchives() const
@@ -1058,6 +1100,8 @@ void MainWindow::showForScreenshot(const QString& name)
 {
     if (name == "goto") {
         goToPath();
+    } else if (name == "finished") {
+        showFinished(currentPackage());
     } else if (name == "recent") {
         populateRecentMenu();
         m_recentMenu->popup(mapToGlobal(QPoint(40, 40)));
@@ -1188,16 +1232,12 @@ bool MainWindow::selectPath(const QString& location, bool openFile)
     const VfsNode* node = findLocation(location);
     if (!node)
         return false;
-    if (!node->isReadable()) {
+    if (!node->isReadable() || node->isBundle()) {
         navigateTo(node);
         return true;
     }
-    if (m_model->isRoot(node)) { // a car or a track in one file, opened alongside: its contents
-        navigateTo(node);
-    } else {
-        navigateTo(node->parent());
-        m_folderView->selectNode(node);
-    }
+    navigateTo(node->parent());
+    m_folderView->selectNode(node);
     if (openFile)
         openPreview(node);
     return true;
@@ -1229,7 +1269,7 @@ void MainWindow::activateNode(const VfsNode* node)
 {
     if (!node)
         return;
-    if (node->isReadable())
+    if (node->isReadable() && !node->isBundle())
         openPreview(node);
     else
         navigateTo(node);
@@ -2060,6 +2100,16 @@ void MainWindow::updateActions()
     m_revealAction->setEnabled(single && !single->diskPath().empty());
     m_openAction->setEnabled(single != nullptr);
     m_propertiesAction->setEnabled(single != nullptr);
+    const VfsNode* package = loading ? nullptr : currentPackage();
+    m_finishedAction->setVisible(package != nullptr);
+    if (package) {
+        const FileTypeInfo type = m_session->content.fileTypes().lookup(package->name());
+        m_finishedAction->setText(type.category == FileCategory::Level     ? tr("Show Track in &3D")
+                                  : type.category == FileCategory::Texture ? tr("Show &All Pictures")
+                                                                           : tr("Show Car in &3D"));
+        m_finishedAction->setIcon(icons::forCategory(type.category));
+        m_finishedAction->setToolTip(tr("What the files of this package make together, with its details beside it"));
+    }
     updateArchiveActions(busy, nodes);
     const VfsNode* folder = m_folderView->folder();
     m_backAction->setEnabled(folder && !m_model->isRoot(folder));
@@ -2074,7 +2124,10 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     updateActions();
     QMenu menu(this);
     const VfsNode* node = treeNode();
-    if (node && node->isReadable()) {
+    if (node && node->isBundle()) {
+        menu.addAction(m_finishedAction);
+        menu.addSeparator();
+    } else if (node && node->isReadable()) {
         m_openAction->setText(tr("&Preview"));
         menu.addAction(m_openAction);
         menu.setDefaultAction(m_openAction);
@@ -2094,7 +2147,7 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     menu.addSeparator();
     menu.addAction(m_propertiesAction);
     // Archives and folders opened alongside the game can be closed again.
-    if (m_session && node && m_model->isRoot(node) && node != &m_session->vfs.root()) {
+    if (m_session && node && m_model->isRoot(node) && node != &m_session->top()) {
         menu.addSeparator();
         QAction* close = menu.addAction(icons::theme(QIcon::ThemeIcon::WindowClose, QStyle::SP_DialogCloseButton),
                                         tr("&Close %1").arg(m_model->data(m_model->indexForNode(node)).toString()));
@@ -2113,12 +2166,11 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
     const auto nodes = m_folderView->selectedNodes();
     if (nodes.size() == 1) {
         const VfsNode* node = nodes.front();
-        m_openAction->setText(node->isReadable() ? tr("&Preview") : tr("&Open"));
+        m_openAction->setText(node->isReadable() && !node->isBundle() ? tr("&Preview") : tr("&Open"));
         menu.addAction(m_openAction);
         menu.setDefaultAction(m_openAction);
         if (node->isBundle())
-            connect(menu.addAction(icons::folder(), tr("Show C&ontents")), &QAction::triggered, this,
-                    [this, node] { navigateTo(node); });
+            menu.addAction(m_finishedAction);
         menu.addSeparator();
     }
     if (nodes.size() == 1 && isEditableText(nodes.front(), /*sniff=*/true)) {
