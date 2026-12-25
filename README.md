@@ -42,17 +42,21 @@ In a 3D preview, rotate the model, hide individual parts or turn on **Collision*
 
 ## Custom cars and tracks for Blur
 
-Did someone send you a `.blurcar`, `.blurmap` or `.blurskin` file and you want to know what’s inside? Drop it on the 26Viewer window, or choose **Open Archive…**. The car or track opens in 3D with its details beside it:
+Did someone send you a `.blurcar`, `.blurmap` or `.blurskin` file and you want to know what’s inside? Drop it on the 26Viewer window, or choose **Open Archive…**. It opens like a folder: you see its 3D models, pictures, sounds and text files, and a double-click shows any of them.
 
-- **Cars:** class, top speed, acceleration, drift, grip and strength, the car it takes the place of, and whose wheels and engine sound it uses.
-- **Tracks:** laps, length, road width, branches, hills, objects and power-ups.
-- **Skins:** the car they belong to, with every picture in a grid.
+![A custom car opened like a folder, with its 3D model, pictures and text files, and the button Show Car in 3D](docs/images/blur-custom-files.png)
+
+To see everything put together, click the button at the top right of the list:
+
+- **Show Car in 3D:** the car on its wheels, with its class, top speed, acceleration, drift, grip and strength, the car it takes the place of, and whose wheels and engine sound it uses.
+- **Show Track in 3D:** the whole track, with its laps, length, road width, branches, hills, objects and power-ups.
+- **Show All Pictures:** every picture of a skin in a grid, and the car it belongs to.
 
 | A custom car | A custom track |
 | --- | --- |
 | ![A blue custom car with its class, stats, wheels and engine sound](docs/images/blur-custom-car.png) | ![A custom track in the shape of an 8 with its laps, hills and objects](docs/images/blur-custom-track.png) |
 
-If you’ve opened Blur in 26Viewer before, it opens along with the file, so cars stand on their real wheels and tracks have their scenery. To look through the single files inside, right-click the car or track in the list and choose **Show Contents**.
+If you’ve opened Blur in 26Viewer before, the button opens the game along with the file, so cars stand on their real wheels and tracks have their scenery.
 
 ## Saving a copy
 
