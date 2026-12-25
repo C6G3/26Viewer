@@ -103,7 +103,8 @@ protected:
 private:
     void buildActions();
     void buildUi();
-    void openGame(const Game& game, const std::filesystem::path& directory);
+    /// `alongside`: an archive to be opened with it, besides those that were open with it last time.
+    void openGame(const Game& game, const std::filesystem::path& directory, const std::filesystem::path& alongside = {});
     /// Loads a new session (game, or else folder / archive) with `extras`
     /// mounted alongside, then selects `select`.
     void openSource(const Game* game, const std::filesystem::path& source,
@@ -113,7 +114,10 @@ private:
     /// Settings key listing the archives/folders opened alongside `game`
     /// (per game; standalone sessions share one list).
     [[nodiscard]] static QString extrasKey(const Game* game);
+    /// Opens it alongside the current session, or on its own; what needs its game to be shown whole, with that.
     void openArchive(const std::filesystem::path& file);
+    /// Shows what openArchive() opened, if it is one thing to look at: a car or a track in one file.
+    void previewNewBundle();
     void openFolder(const std::filesystem::path& directory);
     /// Opens an archive or folder alongside the current session (in the background).
     void addMount(const std::filesystem::path& source);
@@ -310,6 +314,7 @@ private:
     QString m_extractTarget;
     bool m_exporting = false; ///< The running extraction job is an Export.
     QString m_pendingSelect; ///< Selected once the next session finishes loading.
+    std::filesystem::path m_toPreview; ///< The file being opened, see previewNewBundle.
     struct Reopen {
         const Game* game = nullptr; ///< Null for a standalone archive or folder.
         std::filesystem::path source;

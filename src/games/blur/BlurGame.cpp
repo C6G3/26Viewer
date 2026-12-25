@@ -4,11 +4,14 @@
 #include "BafBank.hpp"
 #include "ChunkFile.hpp"
 #include "Animation.hpp"
+#include "CustomCar.hpp"
 #include "FlaskTable.hpp"
 #include "FontFile.hpp"
 #include "HashTool.hpp"
 #include "Level.hpp"
 #include "Localisation.hpp"
+#include "MapBuilder.hpp"
+#include "TrackModel.hpp"
 #include "UiFontTable.hpp"
 #include "UiLayout.hpp"
 #include "UiPack.hpp"
@@ -75,6 +78,12 @@ public:
         registry.addDecompiler(std::make_shared<FlaskDecompiler>());
         registry.addDecompiler(std::make_shared<LocTableDecompiler>());
         registry.addHashTool(std::make_shared<BlurHashTool>());
+        // Cars, tracks and skins that players give to each other
+        registry.addArchiveFormat(std::make_shared<MapBuilderFormat>());
+        registry.addMeshDecoder(std::make_shared<CustomCarDecoder>());
+        registry.addMeshDecoder(std::make_shared<CustomTrackDecoder>());
+        registry.addTextureDictionary(std::make_shared<MapBuilderPictures>());
+        registry.addStructureParser(std::make_shared<MapBuilderStructure>());
 
         auto& t = registry.fileTypes();
         t.add({"pak", "Blur package", FileCategory::Archive});
@@ -101,6 +110,9 @@ public:
         t.add({"wbl", "Audio bank list", FileCategory::Text});
         t.add({"raw", "Raw data", FileCategory::Data});
         t.add({"sig", "Signature", FileCategory::Data});
+        t.add({"blurcar", "Custom car", FileCategory::Model});
+        t.add({"blurmap", "Custom track", FileCategory::Level});
+        t.add({"blurskin", "Car skins", FileCategory::Texture});
     }
 };
 

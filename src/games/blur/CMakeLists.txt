@@ -10,6 +10,8 @@ add_library(viewer_game_blur STATIC
     BlurGame.cpp
     ChunkFile.cpp
     ChunkFile.hpp
+    CustomCar.cpp
+    CustomCar.hpp
     FlaskTable.cpp
     HashTool.cpp
     HashTool.hpp
@@ -18,6 +20,10 @@ add_library(viewer_game_blur STATIC
     FontFile.hpp
     Localisation.cpp
     Localisation.hpp
+    MapBuilder.cpp
+    MapBuilder.hpp
+    MeshBuilder.cpp
+    MeshBuilder.hpp
     ModelDecoder.cpp
     ModelDecoder.hpp
     Level.cpp
@@ -26,6 +32,10 @@ add_library(viewer_game_blur STATIC
     Physics.hpp
     PakArchive.cpp
     PakArchive.hpp
+    TrackModel.cpp
+    TrackModel.hpp
+    TrackRoad.cpp
+    TrackRoad.hpp
     UiFontTable.cpp
     UiFontTable.hpp
     UiLayout.cpp

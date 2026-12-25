@@ -4,7 +4,9 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace viewer::games::blur {
@@ -74,6 +76,16 @@ struct FlaskPack {
 
 /// Reads (and checks) a pack. `data` must outlive the result.
 [[nodiscard]] Result<FlaskPack> readFlask(ByteSpan data);
+
+/// A text that a record itself holds ("Filename" of a GameModel); nothing if it has no such field.
+[[nodiscard]] std::optional<std::string> flaskText(const FlaskPack& pack, const FlaskPack::Record& record,
+                                                   std::string_view field);
+/// The same for a number ("wheelScaleFront" of an AmaxVehicle).
+[[nodiscard]] std::optional<float> flaskNumber(const FlaskPack& pack, const FlaskPack::Record& record,
+                                               std::string_view field);
+/// The id of the record that a field of a record refers to ("Model" of a DynamicObjDef).
+[[nodiscard]] std::optional<std::uint32_t> flaskReference(const FlaskPack& pack, const FlaskPack::Record& record,
+                                                          std::string_view field);
 
 /// Undoes the scrambling of a version 2 pack's names and texts.
 [[nodiscard]] std::string unscrambleFlaskText(ByteSpan data);

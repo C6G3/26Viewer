@@ -82,6 +82,12 @@ QIcon editMode()
     return icon;
 }
 
+QIcon support()
+{
+    static const QIcon icon(QStringLiteral(":/icons/support.svg"));
+    return icon;
+}
+
 QIcon textures()
 {
     static const QIcon icon(QStringLiteral(":/icons/textures.svg"));

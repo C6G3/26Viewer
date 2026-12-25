@@ -27,7 +27,8 @@ int countFiles(const QSortFilterProxyModel& model, const QModelIndex& parent)
     for (int row = 0; row < model.rowCount(parent); ++row) {
         const QModelIndex index = model.index(row, 0, parent);
         const VfsNode* node = VfsModel::nodeFromIndex(model.mapToSource(index));
-        files += node && node->isFile() ? 1 : countFiles(model, index);
+        const int inside = countFiles(model, index);
+        files += inside == 0 && node && node->isReadable() ? 1 : inside;
     }
     return files;
 }

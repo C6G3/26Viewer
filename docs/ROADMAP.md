@@ -139,8 +139,15 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
     of its own, has the game read add-ons from its folder `addons`, loose or as one `.pak`
     - [x] Model, class and choice before a race (raced on 24 Dec 2026)
     - [x] Its name, logo, picture, handling and sound in the running game (24 Dec 2026)
+    - [ ] A picture for every car, no longer only for 5: built, tried with 100 outside of the game only
     - [ ] The choice of cars in split screen: built, not tried in the game yet
     - [ ] Shared with the other players in a network: built, tried with two programs on one PC only
+11. [x] Cars, tracks and skins in one file (`.blurcar`, `.blurmap`, `.blurskin`, as Blur Map Builder writes them) shown as
+    what they are, with their stats and what they replace; in the app, the CLI and the MCP server
+    - [x] Cars with their own body, fitted as in the game, on the wheels of the game's car they name, rims and all
+    - [ ] The rims on the game's own cars, too: they are files of their own (`models/vehicles/wheels`)
+    - [x] Tracks: road, bridges, branches, hills, ramps, objects, power-ups; the road checked against the map builder's code
+    - [ ] The sky, pictures on the road, and what the map builder adds by itself (lamps, arrow boards, arches)
 
 ## Phase 5 — Multi-game platform
 

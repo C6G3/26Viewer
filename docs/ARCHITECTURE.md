@@ -33,7 +33,8 @@ is what lets new games reuse everything that isn't specific to them.
 | `BinaryReader` | Bounds-checked reads from a byte span. Parsers never index raw memory unchecked. |
 | `RandomAccessFile` | Positional reads (`ReadFile`+`OVERLAPPED` / `pread`), safe from many threads with no lock. |
 | `Archive` | An opened archive: `entries()`, `read(i)`, `describeEntry(i)`. Must be thread-safe for reads. `openNested(i)` opens an archive that lies in it. |
-| `ArchiveFormat` | Factory: `extensions()`, `probe(header)`, `open(path)`; `emptyArchive()` for formats that can be made. |
+| `ArchiveFormat` | Factory: `extensions()`, `probe(header)`, `open(path)`; `emptyArchive()` for formats that can be made, `usesGameFiles()` for those that need the game to be shown whole. |
+| Bundle | An archive that is one thing to look at, such as a car in one file (`Archive::isBundle()`). See below. |
 | `ImageDecoder` / `StructureParser` | Turn file bytes into an `Image` (RGBA8) or a `StructureNode` tree. |
 | `TextureDictionaryFormat` | Files with several textures. `canRebuild()`: they can be written anew, so textures may change size, come and go. |
 | `FileTypeRegistry` | Extension → description + `FileCategory` (drives icons and previewers). |
@@ -42,12 +43,27 @@ is what lets new games reuse everything that isn't specific to them.
 | `GameRegistry` | Games compiled into this build. |
 | `Vfs` / `VfsNode` | The browsable tree. Mirrors the install folder; recognised archives become expandable nodes, also those inside others (`container()` is the archive around a node). `findByName` finds a file anywhere, the one the game would use. |
 
+### Bundles: an archive that is one thing
+
+A `.blurcar` holds a model, pictures and sounds, but whoever opens it wants to see the car. Its archive says
+`isBundle()`, and from then on its node is both: a container whose files can be browsed and taken out, and something to
+read. `VfsNode::isReadable()` is true for files and bundles, `Vfs::read()` gives a bundle's own bytes, and the ordinary
+decoders (`MeshDecoder`, `TextureDictionaryFormat`, `StructureParser`) take it from there by its extension.
+`Vfs::collectReadable()` lists both kinds, `collectFiles()` only the files.
+
+The app previews a bundle on a double-click, with what `describe()` and `emblem()` say about it beside the 3D view
+(`DetailsPanel`; a `Property` can have a `level` for a bar or a `color`). *Show Contents* and a click in the tree list its
+files. *Export* takes a bundle with a model as that model. What it needs from the game it asks for through the
+`DecompileContext`, so it has to be open beside the game: `MainWindow::openArchive()` opens the game along with it when
+it knows where that is.
+
 ### Global vs game-specific
 
 Anything that more than one game could use goes in `src/core` (or a future
 `src/games/shared/<family>` for engine families). Examples:
 
-- **Global**: DDS/BC decoding, zlib/deflate, text detection, VFS, extraction, every UI widget.
+- **Global**: DDS/BC, PNG and JPEG decoding, zlib/deflate, `.zip`, glTF (`.glb`), text detection, VFS, extraction, every
+  UI widget.
 - **Blur-specific**: the 2KAP container, the XOR name key, `.texture` wrapper.
 - **GTA V-specific**: the locked archives (`Cipher`, `KeyFinder`, `Rpf*`), resources (`Resource`), models,
   textures, sounds, game data (`GameData`).

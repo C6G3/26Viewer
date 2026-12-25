@@ -27,6 +27,7 @@ add_library(viewer_core STATIC
     include/viewer/core/Text.hpp
     include/viewer/core/TextEdit.hpp
     include/viewer/core/Vfs.hpp
+    include/viewer/core/Zip.hpp
     src/Animation.cpp
     src/Archive.cpp
     src/Audio.cpp
@@ -40,9 +41,11 @@ add_library(viewer_core STATIC
     src/Font.cpp
     src/GameRegistry.cpp
     src/Gltf.cpp
+    src/GltfRead.cpp
     src/Hash.cpp
     src/Image.cpp
     src/ImageEncode.cpp
+    src/Jpeg.cpp
     src/Json.cpp
     src/Mesh.cpp
     src/Pack.cpp
@@ -53,10 +56,11 @@ add_library(viewer_core STATIC
     src/Vfs.cpp
     src/VfsBuilder.hpp
     src/VfsUpdate.cpp
+    src/Zip.cpp
 )
 add_library(viewer::core ALIAS viewer_core)
 
 target_include_directories(viewer_core PUBLIC include)
 target_link_libraries(viewer_core
     PUBLIC  viewer::options
-    PRIVATE ZLIB::ZLIB)
+    PRIVATE ZLIB::ZLIB JPEG::JPEG)

@@ -14,6 +14,9 @@ class QPushButton;
 
 namespace viewer::app {
 
+/// Where the game was last time, else the first of its usual places that has it; empty if there is none.
+[[nodiscard]] QString knownFolder(const Game& game);
+
 /// Startup dialog: pick which game to browse and where it is installed.
 /// Remembers the last game and each game's folder between runs. A game whose
 /// folder is right shows its own .exe icon.

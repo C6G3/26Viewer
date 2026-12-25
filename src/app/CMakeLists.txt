@@ -54,6 +54,8 @@ qt_add_executable(viewer_app WIN32
     preview/AnimationSupport.hpp
     preview/Checkerboard.cpp
     preview/Checkerboard.hpp
+    preview/DetailsPanel.cpp
+    preview/DetailsPanel.hpp
     preview/FontView.cpp
     preview/FontView.hpp
     preview/HexView.cpp
@@ -86,6 +88,7 @@ qt_add_resources(viewer_app "app_resources"
     FILES
         "${PROJECT_SOURCE_DIR}/resources/icons/app.svg"
         "${PROJECT_SOURCE_DIR}/resources/icons/edit-mode.svg"
+        "${PROJECT_SOURCE_DIR}/resources/icons/support.svg"
         "${PROJECT_SOURCE_DIR}/resources/icons/textures.svg"
         ${_type_icons})
 
@@ -128,6 +131,7 @@ endif()
 # the folder self-contained (see cmake/Deploy.cmake and docs/BUILDING.md).
 install(TARGETS viewer_app RUNTIME DESTINATION .)
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION . RENAME LICENSE.txt)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/packaging/licenses/" DESTINATION licenses) # of code that ours follows
 
 if(WIN32)
     find_program(VIEWER_WINDEPLOYQT NAMES windeployqt6 windeployqt HINTS "${_qt_bin}")

@@ -5,6 +5,7 @@
 #include "../QtConvert.hpp"
 #include "../SettingsDialog.hpp"
 #include "AnimationSupport.hpp"
+#include "DetailsPanel.hpp"
 #include "HexView.hpp"
 #include "ImageView.hpp"
 #include "FontView.hpp"
@@ -52,6 +53,8 @@ struct PreviewResult {
     std::shared_ptr<const TexturePackView::Pack> pack; ///< Several textures in one file.
 
     std::string extension;
+    PropertyList details; ///< What a bundle says about itself…
+    QImage emblem;        ///< …and its picture.
     bool structured = false;  ///< The file's structure can be read (see PreviewPane::showStructure).
     QString decompileError;
 
@@ -99,6 +102,16 @@ QString exactSize(std::uint64_t bytes)
     return QStringLiteral("%1 bytes (%2)")
         .arg(locale.toString(static_cast<qulonglong>(bytes)),
              locale.formattedDataSize(static_cast<qint64>(bytes), 1, QLocale::DataSizeTraditionalFormat));
+}
+
+/// "its body isn't there" → "Its body isn't there."
+QString asSentence(QString text)
+{
+    if (!text.isEmpty())
+        text[0] = text[0].toUpper();
+    if (!text.isEmpty() && !text.endsWith(QLatin1Char('.')))
+        text += QLatin1Char('.');
+    return text;
 }
 
 /// A vector drawing as a picture (`pixels` across), on a transparent background.
@@ -257,12 +270,18 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
         return r;
     }
 
-    if (node->archive() && node->size() > limits.packedPreviewLimit()) {
+    if (node->isBundle()) {
+        r->details = node->archive()->describe();
+        const ByteBuffer emblem = node->archive()->emblem();
+        r->emblem = QImage::fromData(reinterpret_cast<const uchar*>(emblem.data()), static_cast<int>(emblem.size()));
+    }
+    const std::uint64_t size = node->isBundle() ? node->packedSize() : node->size();
+    if (node->archive() && size > limits.packedPreviewLimit()) {
         r->error = QObject::tr("This file is too large to preview (%1). Extract it instead.")
-                       .arg(QLocale().formattedDataSize(static_cast<qint64>(node->size())));
+                       .arg(QLocale().formattedDataSize(static_cast<qint64>(size)));
         return r;
     }
-    auto data = session->vfs.read(*node, limits.looseReadLimit());
+    auto data = session->vfs.read(*node, node->isBundle() ? size : limits.looseReadLimit());
     if (!data) {
         r->error = toQString(data.error().message);
         return r;
@@ -310,9 +329,11 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
     if (const MeshDecoder* decoder = session->content.findMeshDecoder(ext, span)) {
         if (auto mesh = decoder->decodeWith(span, session->vfs.decompileContext(*node))) {
             r->mesh = std::make_shared<const Mesh>(std::move(*mesh));
-            r->skeleton = findSkeleton(*session, *node, *r->mesh);
-        } else
+            if (!node->isBundle())
+                r->skeleton = findSkeleton(*session, *node, *r->mesh);
+        } else {
             r->meshError = toQString(mesh.error().message);
+        }
     }
 
     // Font
@@ -370,7 +391,8 @@ PreviewPane::PreviewPane(QWidget* parent)
       m_structureWatcher(new QFutureWatcher<std::shared_ptr<StructureResult>>(this)),
       m_title(new QLabel(this)), m_subtitle(new QLabel(this)),
       m_banner(new BackupBanner(this)), m_tabs(new QTabWidget(this)),
-      m_previewStack(new QStackedWidget(this)), m_message(new QLabel(this)), m_image(new ImageView(this)),
+      m_previewStack(new QStackedWidget(this)), m_details(new DetailsPanel(this)), m_message(new QLabel(this)),
+      m_image(new ImageView(this)),
       m_pack(new TexturePackView(this)), m_fontView(new FontView(this)), m_bankView(new SoundBankView(this)),
       m_text(new TextView(this)), m_structure(new QTreeWidget(this)),
       m_hexPanel(new HexPanel(this)), m_hex(m_hexPanel->view()),
@@ -400,6 +422,12 @@ PreviewPane::PreviewPane(QWidget* parent)
     m_previewStack->addWidget(m_text);
     m_previewStack->addWidget(m_fontView);
     m_previewStack->addWidget(m_bankView);
+    auto* preview = new QWidget(this);
+    auto* sideBySide = new QHBoxLayout(preview);
+    sideBySide->setContentsMargins(0, 0, 0, 0);
+    sideBySide->setSpacing(0);
+    sideBySide->addWidget(m_previewStack, 1);
+    sideBySide->addWidget(m_details);
 
     // Structure tab
     m_structure->setHeaderLabels({tr("Chunk"), tr("Offset"), tr("Size"), tr("Details")});
@@ -419,7 +447,7 @@ PreviewPane::PreviewPane(QWidget* parent)
     m_properties->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
 
     m_tabs->setDocumentMode(true);
-    m_tabs->addTab(m_previewStack, tr("Preview"));
+    m_tabs->addTab(preview, tr("Preview"));
     m_tabs->addTab(m_structure, tr("Structure"));
     m_tabs->addTab(m_hexPanel, tr("Hex"));
     m_tabs->addTab(m_properties, tr("Properties"));
@@ -554,7 +582,7 @@ void PreviewPane::display(const VfsNode* node, int forcedTab)
     if (type.category == FileCategory::Model || type.category == FileCategory::Level)
         modelView();
 
-    if (node->isContainer()) {
+    if (!node->isReadable()) { // a folder or an archive
         const QString kind = node->kind() == VfsNode::Kind::Archive
                                  ? toQString(node->archive() ? node->archive()->formatName() : "Archive")
                                  : tr("Folder");
@@ -589,7 +617,7 @@ void PreviewPane::reload()
 {
     if (!m_node || !m_session)
         return;
-    if (m_node->isContainer() || !m_result || m_result->bank || m_result->isVideo) { // nothing to keep, or it plays
+    if (!m_node->isReadable() || !m_result || m_result->bank || m_result->isVideo) { // nothing to keep, or it plays
         display(m_node, m_forcedTab);
         return;
     }
@@ -623,6 +651,8 @@ void PreviewPane::clearViews(const PreviewResult* next)
         m_model->clear();
     if (!next)
         m_hex->clear();
+    if (!next || next->details.empty())
+        m_details->clear();
     m_pack->clear();
     m_fontView->clear();
     m_bankView->clear();
@@ -663,6 +693,14 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
     m_hex->verticalScrollBar()->setValue(hexLine);
     if (!result.decompileError.isEmpty() && !result.structured)
         new QTreeWidgetItem(m_structure, {tr("Could not read the contents"), {}, {}, result.decompileError});
+
+    if (!result.details.empty()) {
+        QStringList notes;
+        if (result.mesh)
+            for (const std::string& note : result.mesh->notes)
+                notes << asSentence(toQString(note));
+        m_details->setDetails(result.details, result.emblem, notes);
+    }
 
     bool hasPreview = true;
     if (!result.error.isEmpty()) {
@@ -714,7 +752,8 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
         if (!result.bankError.isEmpty())
             showMessage(tr("Could not read the audio: %1").arg(result.bankError));
         else if (!result.meshError.isEmpty())
-            showMessage(tr("Could not read the model: %1").arg(result.meshError));
+            showMessage(result.details.empty() ? tr("Could not read the model: %1").arg(result.meshError)
+                                               : asSentence(result.meshError)); // the file itself is fine
         else if (!result.fontError.isEmpty())
             showMessage(tr("Could not read the font: %1").arg(result.fontError));
         else if (result.isVideo)
@@ -729,7 +768,7 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
     int tab = m_forcedTab >= 0 ? m_forcedTab : m_preferredTab;
     if (tab == StructureTab && !result.structured)
         tab = PreviewTab;
-    if (tab == PreviewTab && !hasPreview)
+    if (tab == PreviewTab && !hasPreview && result.details.empty())
         tab = result.structured ? StructureTab : HexTab;
     m_tabs->setCurrentIndex(tab);
     if (tab == StructureTab)

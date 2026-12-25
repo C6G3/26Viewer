@@ -19,6 +19,7 @@ namespace viewer::app {
 
 class BackupBanner;
 class BusyOverlay;
+class DetailsPanel;
 class HexPanel;
 class HexView;
 class ImageView;
@@ -123,6 +124,7 @@ private:
     BusyOverlay* m_busy; ///< "Loading …" popup over the tabs while a file loads.
     QTabWidget* m_tabs;
     QStackedWidget* m_previewStack;
+    DetailsPanel* m_details; ///< Beside it: what a car or a track in one file says about itself.
     QLabel* m_message;
     ImageView* m_image;
     TexturePackView* m_pack;

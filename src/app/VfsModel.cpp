@@ -42,8 +42,10 @@ VfsModel::Root mainRoot(const Session& session)
 VfsModel::Root extraRoot(const Session::Extra& extra)
 {
     const QString where = QDir::toNativeSeparators(toQString(extra.source));
-    const bool archive = extra.top->kind() == VfsNode::Kind::Archive;
-    return {extra.top, toQString(extra.source.filename()), where, archive ? icons::archive() : icons::folder()};
+    const QIcon icon = extra.top->isBundle()                            ? QIcon() // that of its kind
+                       : extra.top->kind() == VfsNode::Kind::Archive ? icons::archive()
+                                                                     : icons::folder();
+    return {extra.top, toQString(extra.source.filename()), where, icon};
 }
 
 VfsModel::VfsModel(QObject* parent) : QAbstractItemModel(parent) {}
@@ -200,7 +202,8 @@ QVariant VfsModel::data(const QModelIndex& index, int role) const
             return root->icon;
         switch (node->kind()) {
         case VfsNode::Kind::Folder: return icons::folder();
-        case VfsNode::Kind::Archive: return icons::archive();
+        case VfsNode::Kind::Archive:
+            return node->isBundle() ? icons::forCategory(typeInfo().category) : icons::archive();
         case VfsNode::Kind::File: return icons::forCategory(typeInfo().category);
         }
         break;
@@ -313,10 +316,10 @@ bool VfsFilterModel::lessThan(const QModelIndex& left, const QModelIndex& right)
         return left.row() < right.row(); // top-level mounts stay in the order they were opened
     const VfsNode* a = VfsModel::nodeFromIndex(left);
     const VfsNode* b = VfsModel::nodeFromIndex(right);
-    if (a && b && a->isContainer() != b->isContainer()) {
-        // Folders stay on top in both sort directions.
+    if (a && b && a->isReadable() != b->isReadable()) {
+        // Folders and archives stay on top in both sort directions.
         const bool ascending = sortOrder() == Qt::AscendingOrder;
-        return ascending ? a->isContainer() : b->isContainer();
+        return ascending ? b->isReadable() : a->isReadable();
     }
     return QSortFilterProxyModel::lessThan(left, right);
 }
@@ -331,7 +334,7 @@ bool VfsFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourcePa
     if (pattern.isEmpty())
         return true;
     // Only files are matched directly; folders appear when a descendant matches.
-    return node && node->isFile() && filterRegularExpression().match(toQString(node->name())).hasMatch();
+    return node && node->isReadable() && filterRegularExpression().match(toQString(node->name())).hasMatch();
 }
 
 } // namespace viewer::app

@@ -341,3 +341,206 @@ TEST_CASE("Broken PNG files are refused, not read past their end")
     CHECK(refused(pngFile(1, 1, 4, 2, false, bytesOf({0, 0, 0}))).find("header") != std::string::npos);
     CHECK(refused(pngFile(70'000, 1, 8, 0, false, bytesOf({0}))).find("at most") != std::string::npos);
 }
+
+// ---- Reading .glb ----------------------------------------------------------------------------------------
+
+namespace {
+
+/// The corners of a part's triangles, three numbers each, in the order they are drawn.
+std::vector<std::array<float, 3>> cornersOf(const Mesh& mesh, const Mesh::Part& part)
+{
+    std::vector<std::array<float, 3>> out;
+    const Mesh::Range& range = part.lods.at(0);
+    for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i) {
+        const std::size_t v = 3 * std::size_t{mesh.indices.at(i)};
+        out.push_back({mesh.positions.at(v), mesh.positions.at(v + 1), mesh.positions.at(v + 2)});
+    }
+    return out;
+}
+
+using Corners = std::vector<std::array<float, 3>>;
+
+void checkNear(const Corners& found, const Corners& wanted)
+{
+    REQUIRE(found.size() == wanted.size());
+    for (std::size_t i = 0; i < found.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            INFO("corner " << i << ", axis " << axis);
+            CHECK(found[i][axis] == Approx(wanted[i][axis]).margin(1e-5));
+        }
+}
+
+/// Four corners of a square of 1 m in the x-y plane, then four indices as bytes. Views: 0 the corners, 1 the indices,
+/// 2 what follows them.
+ByteBuffer square(ByteSpan more = {})
+{
+    test::Writer w;
+    for (const float v : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f})
+        w.put(v);
+    for (const std::uint8_t i : {0, 1, 2, 3})
+        w.put(i);
+    w.put(more);
+    return w.bytes;
+}
+
+/// A .glb with the square; `parts` are the members of the description that differ.
+ByteBuffer squareGlb(const std::string& parts, ByteSpan more = {})
+{
+    return test::glbFile(R"({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}], "bufferViews": [
+        {"buffer": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": 4},
+        {"buffer": 0, "byteOffset": 52, "byteLength": )"
+                             + std::to_string(more.size()) + R"(}], "accessors": [
+        {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+        {"bufferView": 1, "componentType": 5121, "count": 4, "type": "SCALAR"},
+        {"bufferView": 1, "componentType": 5121, "count": 3, "type": "SCALAR"}], )"
+                             + parts + "}",
+                         square(more));
+}
+
+const std::string kOneTriangle =
+    R"("meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 2}]}], )";
+
+} // namespace
+
+TEST_CASE("A .glb that was written here reads back as the same model")
+{
+    const Mesh mesh = twoParts();
+    const auto back = mesh::fromGlb(mesh::toGlb(mesh).value());
+    REQUIRE(back);
+    CHECK_FALSE(back->leftHanded); // as glTF has it: x is mirrored
+    REQUIRE(back->parts.size() == 2);
+    REQUIRE(back->nodes.size() == 2);
+    CHECK(back->nodes[1].name == "door");
+    CHECK(back->nodes[1].parent == 0);
+    CHECK(back->nodes[1].transform[9] == Approx(-1));
+    CHECK(back->nodes[1].transform[10] == Approx(5));
+    CHECK(back->nodes[1].transform[11] == Approx(2));
+    checkNear(cornersOf(*back, back->parts[1]), {{-1, 5, 2}, {-1, 6, 2}, {-1, 5, 1}});
+
+    // The door's picture and where it lies; its material says how it takes the light.
+    const Mesh::Part& door = back->parts[1];
+    CHECK(door.material == "veh_Alpha_4");
+    REQUIRE(mesh::colourTexture(door) >= 0);
+    const Mesh::Texture& texture = back->textures.at(static_cast<std::size_t>(mesh::colourTexture(door)));
+    CHECK(texture.name == "paint_1");
+    CHECK(texture.image.rgba == mesh.textures[0].image.rgba);
+    CHECK(door.surface.has_value());
+    CHECK(back->uvs.size() == 2 * back->vertexCount());
+    const auto pictures = mesh::glbPictures(mesh::toGlb(mesh).value());
+    REQUIRE(pictures);
+    REQUIRE(pictures->size() == 1);
+    CHECK((*pictures)[0].name == "paint_1");
+}
+
+TEST_CASE("Reading .glb: nodes in nodes, mirrored ones, and other ways to store triangles")
+{
+    // Moved, turned a quarter around y and made twice as big; the inner node moves in the outer one's space.
+    const auto placed = mesh::fromGlb(squareGlb(
+        kOneTriangle + R"("nodes": [{"name": "outer", "translation": [10, 0, 0], "rotation": [0, 0.70710678, 0, 0.70710678],
+        "scale": [2, 2, 2], "children": [1]}, {"mesh": 0, "translation": [0, 0, 1]}], "scenes": [{"nodes": [0]}], "scene": 0)"));
+    REQUIRE(placed);
+    REQUIRE(placed->parts.size() == 1);
+    // (x, y, z) → 2 (x, y, z + 1) → turned: z goes to x, x to -z.
+    checkNear(cornersOf(*placed, placed->parts[0]), {{12, 0, 0}, {12, 0, -2}, {12, 2, 0}});
+    CHECK(placed->nodes[1].name == "Mesh");
+    CHECK(placed->parts[0].node == 1);
+
+    // A mirrored node turns its triangles inside out: they are turned back.
+    const auto mirrored = mesh::fromGlb(
+        squareGlb(kOneTriangle + R"("nodes": [{"mesh": 0, "scale": [-1, 1, 1]}], "scenes": [{"nodes": [0]}])"));
+    REQUIRE(mirrored);
+    checkNear(cornersOf(*mirrored, mirrored->parts[0]), {{0, 0, 0}, {0, 1, 0}, {-1, 0, 0}});
+
+    // A strip and a fan of four corners; lines are left out, with a word on it. No scene: every node counts.
+    const auto kinds = mesh::fromGlb(squareGlb(R"("meshes": [{"name": "Shape", "primitives": [
+        {"attributes": {"POSITION": 0}, "indices": 1, "mode": 5}, {"attributes": {"POSITION": 0}, "mode": 6},
+        {"attributes": {"POSITION": 0}, "mode": 1}]}], "nodes": [{"mesh": 0}])"));
+    REQUIRE(kinds);
+    REQUIRE(kinds->parts.size() == 2);
+    checkNear(cornersOf(*kinds, kinds->parts[0]), {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}});
+    checkNear(cornersOf(*kinds, kinds->parts[1]), {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    CHECK(kinds->parts[0].name == "Shape");
+    REQUIRE(kinds->notes.size() == 1);
+    CHECK(kinds->notes[0].contains("lines"));
+
+    // Around in a circle, or in two places: each node once.
+    const auto circle = mesh::fromGlb(squareGlb(
+        kOneTriangle + R"("nodes": [{"mesh": 0, "children": [1]}, {"children": [0]}], "scenes": [{"nodes": [0, 0, 1]}])"));
+    REQUIRE(circle);
+    CHECK(circle->parts.size() == 1);
+}
+
+TEST_CASE("Reading .glb: materials")
+{
+    const ByteBuffer picture = test::jpegPicture();
+    const auto mesh = mesh::fromGlb(squareGlb(R"("meshes": [{"primitives": [
+        {"attributes": {"POSITION": 0}, "indices": 2, "material": 0}, {"attributes": {"POSITION": 0}, "indices": 2, "material": 1},
+        {"attributes": {"POSITION": 0}, "indices": 2, "material": 2}, {"attributes": {"POSITION": 0}, "indices": 2}]}],
+        "materials": [
+            {"name": "Chrome", "pbrMetallicRoughness": {"baseColorFactor": [1, 0.5, 0, 1], "metallicFactor": 1, "roughnessFactor": 0.1}},
+            {"name": "Glass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.25]}},
+            {"name": "Badge", "alphaMode": "MASK", "emissiveFactor": [1, 1, 1], "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}], "images": [{"name": "logo", "bufferView": 2, "mimeType": "image/jpeg"}],
+        "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}])",
+                                              picture));
+    REQUIRE(mesh);
+    REQUIRE(mesh->parts.size() == 4);
+    const Mesh::Part &chrome = mesh->parts[0], &glass = mesh->parts[1], &badge = mesh->parts[2];
+    CHECK(chrome.material == "Chrome");
+    CHECK(chrome.color == 0xFFBC00); // half the light is a value of 188 on the screen
+    REQUIRE(chrome.surface);
+    CHECK(chrome.surface->metallic == 1);
+    CHECK(chrome.surface->roughness == Approx(0.1));
+    CHECK(chrome.surface->opacity == 1);
+    CHECK(glass.color == 0x010101); // 0 would mean that it has no colour
+    CHECK(glass.surface->opacity == Approx(0.25)); // all over: there is no picture whose alpha would say where
+    CHECK(glass.alpha == Mesh::Part::Alpha::Opaque);
+    CHECK(badge.alpha == Mesh::Part::Alpha::CutOut);
+    CHECK(badge.surface->glow > 0.5f);
+    REQUIRE(mesh->textures.size() == 1);
+    CHECK(mesh->textures[0].name == "logo");
+    CHECK(mesh->textures[0].image.width == 16);
+    CHECK(mesh::colourTexture(badge) == 0);
+    CHECK(mesh::colourTexture(chrome) == -1);
+    const auto files = mesh::glbPictures(squareGlb(R"("images": [{"bufferView": 2}, {"uri": "beside.png"}])", picture));
+    REQUIRE(files);
+    REQUIRE(files->size() == 1); // the other one isn't in the file
+    CHECK((*files)[0].name == "picture 1");
+    CHECK((*files)[0].file == picture);
+}
+
+TEST_CASE("Broken .glb files are refused, not read past their end")
+{
+    const std::string scene = R"("nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}])";
+    const ByteBuffer fine = squareGlb(kOneTriangle + scene);
+    REQUIRE(mesh::fromGlb(fine));
+    for (std::size_t size = 0; size < fine.size(); ++size)
+        CHECK_FALSE(mesh::fromGlb(ByteSpan(fine).first(size)));
+
+    const auto refused = [&](const std::string& parts) {
+        const auto mesh = mesh::fromGlb(squareGlb(parts));
+        return mesh ? std::string("(it was read)") : mesh.error().message;
+    };
+    CHECK(refused(R"("meshes": [], "nodes": [], "scenes": [])").contains("no triangles"));
+    CHECK(refused(kOneTriangle + scene + R"(, "extensionsRequired": ["KHR_draco_mesh_compression"])").contains("compressed"));
+    // Corners that aren't there, more numbers than the file has, a list of another kind, one that is missing.
+    const auto withPrimitive = [&](std::string_view primitive) {
+        return refused(R"("meshes": [{"primitives": [{)" + std::string(primitive) + "}]}], " + scene);
+    };
+    CHECK(withPrimitive(R"("attributes": {"POSITION": 0}, "indices": 0)").contains("unexpected") == false);
+    CHECK(withPrimitive(R"("attributes": {"POSITION": 1})").contains("unexpected kind"));
+    CHECK(withPrimitive(R"("attributes": {"POSITION": 9})").contains("isn't there"));
+    CHECK(mesh::fromGlb(test::glbFile(R"({"buffers": [{}], "bufferViews": [{"buffer": 0, "byteLength": 48}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 400000000, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "nodes": [{"mesh": 0}]})",
+                                      square()))
+              .error()
+              .message.contains("too big"));
+    CHECK(mesh::fromGlb(test::glbFile(R"({"buffers": [{}], "bufferViews": [{"buffer": 0, "byteLength": 4800}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "nodes": [{"mesh": 0}]})",
+                                      square()))
+              .error()
+              .message.contains("past its end"));
+    CHECK(mesh::fromGlb(asBytes("glTF")).error().message == "this isn't a .glb file");
+}

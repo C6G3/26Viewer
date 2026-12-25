@@ -136,6 +136,19 @@ struct Look {
     float shininess = 24.0f; ///< Tight (chrome, glass) to broad (rubber) highlights.
 };
 
+/// The look of a material that says in numbers how it takes the light.
+Look lookFor(const Mesh::Part::Surface& surface, const QVector3D& color)
+{
+    const float smooth = 1.0f - surface.roughness;
+    const float shine = smooth * smooth;
+    Look look{color, 0.05f + 0.75f * shine, 0.05f + (surface.metallic > 0.5f ? 0.8f : 0.5f) * shine};
+    look.alpha = surface.opacity;
+    look.lit = 1.0f - surface.glow;
+    look.shininess = 8.0f + 150.0f * shine;
+    look.known = true;
+    return look;
+}
+
 Look lookFor(const std::string& shader, const QVector3D& paint)
 {
     std::string s = shader;
@@ -754,11 +767,13 @@ void ModelCanvas::paintGL()
         const QVector3D text = rgb(palette().color(QPalette::Text));
         const QVector3D back = rgb(background);
         m_program.setUniformValue("lit", 0.0f);
+        glDepthMask(GL_FALSE); // the model covers it, also where it lies on the ground (a road)
         bindVertices(m_gridLines);
         m_program.setUniformValue("color", back + (text - back) * 0.13f);
         glDrawArrays(GL_LINES, 0, m_gridMinorPoints);
         m_program.setUniformValue("color", back + (text - back) * 0.3f);
         glDrawArrays(GL_LINES, m_gridMinorPoints, m_gridMajorPoints);
+        glDepthMask(GL_TRUE);
     }
 
     bindVertices(m_vertices);
@@ -875,7 +890,10 @@ void ModelCanvas::paintGL()
             if (!partVisible(p) || !lodRange(p))
                 continue;
             const Mesh::Part& part = mesh.parts[p];
-            Look look = m_materials && !part.shadow && !part.collision ? lookFor(part.shader, m_paint) : Look{};
+            Look look;
+            if (m_materials && !part.shadow && !part.collision)
+                look = part.surface ? lookFor(*part.surface, part.color ? ownColor(part.color) : base)
+                                    : lookFor(part.shader, m_paint);
             if (!look.known)
                 look.color = part.shadow ? hull : part.color ? ownColor(part.color) : base;
             if (m_materials && part.tint == Mesh::Part::Tint::Paint)
@@ -1381,7 +1399,9 @@ void ModelView::setMesh(std::shared_ptr<const Mesh> mesh, bool keepView)
     const bool effects = m_mesh && std::ranges::any_of(m_mesh->parts, [](const Mesh::Part& part) {
                              return !part.shader.empty();
                          });
-    m_materials->setVisible(effects);
+    m_materials->setVisible(effects || (m_mesh && std::ranges::any_of(m_mesh->parts, [](const Mesh::Part& part) {
+                                            return part.surface.has_value();
+                                        })));
     m_paint->setVisible(effects);
     m_textureFiles->setMesh(m_mesh.get());
     buildTree();

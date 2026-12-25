@@ -350,6 +350,8 @@ Result<ByteBuffer> Vfs::readBackup(const VfsNode& node, const ContentRegistry& c
 
 Result<ByteBuffer> Vfs::read(const VfsNode& node, std::uint64_t limit) const
 {
+    if (node.isBundle())
+        return node.isNestedArchive() ? readWhole(node) : readFile(node.diskPath(), limit);
     if (!node.isFile())
         return fail(ErrorCode::InvalidFormat, "'{}' is not a file", node.name());
     if (node.archive())
@@ -484,28 +486,33 @@ DecompileContext Vfs::decompileContext(const VfsNode& node) const
 
 Result<std::shared_ptr<const ByteSource>> Vfs::source(const VfsNode& node)
 {
-    if (!node.isFile())
+    if (!node.isReadable())
         return fail(ErrorCode::InvalidFormat, "'{}' is not a file", node.name());
-    if (node.archive())
-        return node.archive()->openEntry(node.entryIndex());
+    if (const VfsNode* around = node.container())
+        return around->archive()->openEntry(node.entryIndex());
     return fileSource(node.diskPath());
 }
 
-std::vector<const VfsNode*> Vfs::collectFiles(const VfsNode& node)
+std::vector<const VfsNode*> Vfs::collectReadable(const VfsNode& node)
 {
     std::vector<const VfsNode*> out;
     std::vector<const VfsNode*> stack{&node};
     while (!stack.empty()) {
         const VfsNode* n = stack.back();
         stack.pop_back();
-        if (n->isFile()) {
+        if (n->isReadable())
             out.push_back(n);
-            continue;
-        }
         for (const auto& child : n->children() | std::views::reverse)
             stack.push_back(child.get());
     }
     return out;
+}
+
+std::vector<const VfsNode*> Vfs::collectFiles(const VfsNode& node)
+{
+    auto files = collectReadable(node);
+    std::erase_if(files, [](const VfsNode* n) { return !n->isFile(); });
+    return files;
 }
 
 bool Vfs::canReplace(const VfsNode& node) noexcept

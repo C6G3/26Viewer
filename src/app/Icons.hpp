@@ -22,6 +22,8 @@ QIcon forCategory(FileCategory category);
 QIcon ofFile(const std::filesystem::path& file);
 QIcon appIcon();
 QIcon editMode();
+/// A heart.
+QIcon support();
 /// A stack of texture sheets: the 3D view's "Textures" button.
 QIcon textures();
 

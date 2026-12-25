@@ -945,6 +945,82 @@ of the names give the ids. A name that is in two tables has the same id in both
 `~crc32(name)`, moved on past ids in use (`newTextId`). Text names are what data
 tables can be edited with (`LocString = VEH_MOD_VIPERACR`).
 
+## `.blurcar`, `.blurmap`, `.blurskin` — files of Blur Map Builder ✅
+
+Not of the game: [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT licence) writes a car, a
+track or the skins of a car into one file, which players give to each other. Its source defines the format; what is said
+here was checked against version 2.9.0 by running its code on the same files (`Bmb.Core`: `Packs.cs`, `Ui.cs`, `Cars.cs`,
+`Road.cs`, `Network.cs`, `GenAid.cs`, `Terrain.cs`). In C++: `MapBuilder.cpp` (the files), `CustomCar.cpp`,
+`TrackRoad.cpp` and `TrackModel.cpp` (what they look like).
+
+Each is a plain `.zip`. Names inside are those of the maker's files with everything but letters, digits and `-_. ()`
+turned into `_`.
+
+| File | Description | Beside it |
+|---|---|---|
+| `.blurcar` | `car.json` | `body/` (a `.glb`), `logo/`, `icon/` (pictures), `sounds/` (`.wav`) |
+| `.blurmap` | `map.json` | `picture_N.*` (menu picture, minimap), `imports/` (`.glb`, and `.glb.json` with what the program knows about each), `sky/`, `roadpic/` (pictures) |
+| `.blurskin` | `skins.json` (`car`, `made`, `pictures`: name of the car's picture → `{"on": true}`) | `pictures/<that name>.png` |
+
+`info.json` says when it was made; for a track also its name, its location and, under `settings`, the light.
+
+### Cars
+
+`car.json` names cars as the game does (`Dodge_ViperACR_Stock`). `base` is the car it is made from, `replace` the one
+whose place it takes, `wheels` and `sound` those it borrows. `class` is 0 to 3 for A to D. `stats` has the points the
+menu shows: `speed` and `acceleration` up to 10, `drift`, `grip` and `strength` up to 5 (the most any car has in
+`amax.bin`). `paint` is a list of two colours.
+
+With `body_glb` the car has a body of its own. The program writes it into the model of the Bowler Nemesis, whatever
+`base` is, so that is what it is fitted to. `glb_fit` says how:
+
+1. Mirrored from glTF's axes into the game's, then turned by `turn` degrees about the upright axis.
+2. Made as long as the painted part of the Nemesis (4.44141 m) times `size`.
+3. Its middle on the middle of that, its lowest point at y = −0.29858 plus `up`, moved forward by `fwd` (metres).
+
+The wheels come from the car `wheels` names, each with the middle of its tyre where the Nemesis has it: 0.84217 m to the
+side, 1.37415 m in front of and 1.37397 m behind the middle. `track` and `track_r` set the front and back pair that much
+wider apart, `wb` the axles. A `wheel_glb` is only named; the program doesn't put it into the file.
+
+The wheels of the game's cars are in two files. The car's own has the tyres, the inside of the rims and the brakes, on
+elements whose origin is the hub. The front of the rim with its spokes is in `models/vehicles/wheels/<fileName>.model`:
+`amax.bin` has the name in the record that the car's `wheelModel` refers to. That is a left wheel (its outside looks to
+-x), 1 high. The game draws it at all four hubs, `wheelScaleFront` or `wheelScaleRear` large and `wheelDepthFront` or
+`wheelDepthRear` further out; on the right it is turned round, not mirrored. Its element `DefaultElement` is the rim; the
+other one, mostly called `m_Alloy`, is a blurred picture for when the wheel turns fast.
+
+Without `body_glb` the car looks like `base`, in the colours of `paint`.
+
+### Tracks
+
+`map.json` has points, not a road. The program makes the road from them, and so does 26Viewer, in the same steps:
+
+* `points` (`x`, `z`; optional `w` width, `h` height, `tilt`, `corner`): a centripetal Catmull-Rom curve through them,
+  then a sample every 4 m. A `corner` above 0 is an even bend with that radius (25 m at least). Width, height and tilt
+  change smoothly from point to point. With `laps` the end joins the start.
+* Where the road crosses itself, the later part goes over the earlier one on a bridge 9 m high (`auto_bridges`).
+* `tilt` in degrees, 20 at most. The road stays level at the start and finish, at branches, lane splits and crossings;
+  its sides climb gently, and it rises as far as its low side needs to stay above the ground.
+* `branches` (`from_m`, `to_m`, `width`, `points`) leave and join the road at its own height. `splits` (`from_m`, `to_m`,
+  `lanes`) divide it with one or two barriers.
+* `start_m`, `finish_m`: kept away from the ends of the road and from each other; else sample 42, and 62 before the end.
+* `land.h`: heights for cells of 8 m (`"12,-7": 6.5`), smoothed with a cubic B-spline. Beside a road the ground is flat for
+  4 m and rises along the next 26 m. `land.paint` and `land.ground` say what it is made of; steep places are rock.
+* `surface.paint`: ground painted onto the road, in cells of 2 m, with a strength after a colon (`"sand:0.4"`).
+* `pickups`: power-ups, single or in rows across the road; without the list there is a row every `pickup_step` metres.
+* `objects` (`id`, `x`, `z`, `h`, `turn`) and `edits` (`"obj:3"`: moved, turned, scaled or hidden later). An `id` like
+  `scenery:011AFD8D` is a record in the game's `amax.bin`, whose model is in its field `Filename`, or in that of the
+  record its field `Model` points to. `import:<name>` is a model in the file, `ramp:<kind>` is made from its measures.
+* `walls`: lines the game stops cars at. They can't be seen, so they are shown with the collision.
+
+Checked on four tracks (straight, with branches and lane splits, two in the shape of an 8 with bridges, tilt and hills):
+every sample of every road, and the height of the hills in 400 places each, differ by less than 0.00001 m from what the
+program makes. One thing is different on purpose: it compares the sides of lane barriers with a limit they lie exactly on, so
+rounding moves some by up to 0.7 m; here they are where they belong.
+
+Not shown: what the program adds by itself when it builds a track (street lamps, arrow boards, arches), the sky, and
+pictures laid on the road.
+
 ## Other files
 
 | Ext | Magic / notes | Status |

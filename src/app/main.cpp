@@ -14,12 +14,14 @@
 #include <QSettings>
 #include <QTimer>
 
+#include <cstdlib>
 #include <memory>
 
 namespace {
 
 struct Options {
     QString path;
+    QString open;      ///< --open: another file for the window with `path` in it.
     QString select;
     QString screenshot;
     QString theme;
@@ -41,6 +43,10 @@ Options parseArguments(const QApplication& app)
     parser.addPositionalArgument(QStringLiteral("path"), QStringLiteral("Game folder or archive to open."));
     const QCommandLineOption select(QStringLiteral("select"), QStringLiteral("Virtual path to select after loading."),
                                     QStringLiteral("path"));
+    const QCommandLineOption open(QStringLiteral("open"),
+                                  QStringLiteral("Open this, too, once the first is loaded: as if dropped on the window "
+                                                 "(automation)."),
+                                  QStringLiteral("path"));
     const QCommandLineOption tab(QStringLiteral("tab"),
                                  QStringLiteral("Preview tab to show: preview, structure, hex or properties "
                                                 "(or edit: open a text file in the editor; textures: a model's "
@@ -74,12 +80,13 @@ Options parseArguments(const QApplication& app)
                                   QStringLiteral("Wait this many milliseconds before the screenshot (to see what the window "
                                                  "makes of changes on the disk)."),
                                   QStringLiteral("ms"));
-    parser.addOptions({select, tab, theme, screenshot, editMode, animation, camera, dialog, settings, wait});
+    parser.addOptions({select, open, tab, theme, screenshot, editMode, animation, camera, dialog, settings, wait});
     parser.process(app);
 
     Options o;
     o.path = parser.positionalArguments().value(0);
     o.select = parser.value(select);
+    o.open = parser.value(open);
     o.screenshot = parser.value(screenshot);
     o.theme = parser.value(theme).toLower();
     o.editMode = parser.isSet(editMode);
@@ -106,7 +113,8 @@ void capture(QWidget* target, const QString& file, int wait = 0)
 }
 
 /// --screenshot: once loaded, grab the main window — or, when --select names
-/// a file, its preview window once the file has loaded — and quit.
+/// a file, its preview window once the file has loaded — and quit. With --open:
+/// the preview of that file, or what the window asks about it.
 void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
 {
     constexpr int kEditTab = 4, kTexturesTab = 5, kAnimationsTab = 6;
@@ -181,6 +189,17 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
                                               Qt::SingleShotConnection);
                          },
                          Qt::SingleShotConnection);
+        if (!o.open.isEmpty()) {
+            QTimer::singleShot(0, &window, [&window, file = o.open] { window.openPath(file); });
+            QTimer::singleShot(8000, &window, [&window, file = o.screenshot, opened] {
+                QWidget* question = QApplication::activeModalWidget();
+                if (!question && *opened)
+                    return; // its preview is on its way into the picture
+                (question ? question : &window)->grab().save(file);
+                std::exit(0); // (a question holds up everything else)
+            });
+            return;
+        }
         if (o.select.isEmpty() || !window.selectPath(o.select) || !*opened)
             capture(&window, o.screenshot, o.wait); // nothing selected, or a folder: the main window is the picture
     });

@@ -11,6 +11,7 @@ add_executable(viewer_tests
     test_blur_physics.cpp
     test_blur_level.cpp
     test_blur_data.cpp
+    test_blur_mapbuilder.cpp
     test_blur_ui.cpp
     test_gltf.cpp
     test_mcp.cpp
@@ -19,6 +20,7 @@ add_executable(viewer_tests
     test_text.cpp
     test_vfs.cpp
     test_vfs_update.cpp
+    test_zip.cpp
     TestUtil.hpp
 )
 target_link_libraries(viewer_tests PRIVATE

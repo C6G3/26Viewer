@@ -64,9 +64,29 @@ namespace viewer::app {
 
 namespace {
 
+constexpr const char* kSupportPage = "https://patreon.com/C6g3?utm_medium=unknown&utm_source=join_link"
+                                     "&utm_campaign=creatorshare_creator&utm_content=copyLink";
+
 QString appName()
 {
     return QApplication::applicationDisplayName();
+}
+
+/// The game that has archives like `file`, and whether such a file needs the game to be shown whole.
+struct Owner {
+    const Game* game = nullptr;
+    bool usesGameFiles = false;
+};
+
+Owner ownerOf(const GameRegistry& games, const std::filesystem::path& file)
+{
+    for (const auto& game : games.games()) {
+        ContentRegistry content;
+        game->registerContent(content);
+        if (const ArchiveFormat* format = content.findArchiveFormat(file))
+            return {game.get(), format->usesGameFiles()};
+    }
+    return {};
 }
 
 /// Runs `job` on a worker thread while a small "please wait" dialog shows
@@ -389,6 +409,22 @@ void MainWindow::buildActions()
                                      tr("&About %1").arg(appName()));
     connect(about, &QAction::triggered, this, &MainWindow::showAbout);
     help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+
+    // At the other end of the menu bar, which gives it the height it asks for: that of the bar, to be in the middle.
+    auto* corner = new QWidget(this);
+    corner->setMinimumHeight(menuBar()->sizeHint().height());
+    auto* support = new QToolButton(corner);
+    support->setIcon(icons::support());
+    support->setText(tr("Support"));
+    support->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    support->setAutoRaise(true);
+    support->setToolTip(tr("Support 26Viewer on Patreon"));
+    connect(support, &QToolButton::clicked, this,
+            [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSupportPage))); });
+    auto* layout = new QHBoxLayout(corner);
+    layout->setContentsMargins(0, 0, 6, 0);
+    layout->addWidget(support, 0, Qt::AlignVCenter);
+    menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
 }
 
 QWidget* MainWindow::buildPlaceholder()
@@ -497,7 +533,7 @@ void MainWindow::buildUi()
         updateActions();
     });
     connect(m_tree, &QTreeView::activated, this, [this](const QModelIndex& index) {
-        if (const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index)); node && node->isFile())
+        if (const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index)); node && node->isReadable())
             openPreview(node); // folders just expand on double-click
     });
     // Files dragged from Explorer onto a file in the tree replace it too.
@@ -606,12 +642,17 @@ void MainWindow::openPath(const QString& path)
         QMessageBox::warning(this, appName(), tr("%1 does not exist.").arg(QDir::toNativeSeparators(path)));
 }
 
-void MainWindow::openGame(const Game& game, const std::filesystem::path& directory)
+void MainWindow::openGame(const Game& game, const std::filesystem::path& directory, const std::filesystem::path& alongside)
 {
     // Each game remembers the archives/folders opened alongside it.
     std::vector<std::filesystem::path> extras;
     for (const QString& extra : QSettings().value(extrasKey(&game)).toStringList())
         extras.push_back(toPath(extra));
+    std::error_code ec;
+    if (!alongside.empty() && std::ranges::none_of(extras, [&](const auto& extra) {
+            return std::filesystem::equivalent(extra, alongside, ec);
+        }))
+        extras.push_back(alongside);
     openSource(&game, directory, std::move(extras), {});
 }
 
@@ -695,10 +736,51 @@ void MainWindow::openFolderDialog()
 
 void MainWindow::openArchive(const std::filesystem::path& file)
 {
-    if (m_session)
+    if (m_loadWatcher->isRunning() || m_mountWatcher->isRunning())
+        return;
+    // The open game may not know this kind of file, or none is open: then look whose it is.
+    const bool isKnown = m_session && m_session->content.findArchiveFormat(file);
+    const Owner owner = isKnown ? Owner{} : ownerOf(m_games, file);
+    if (m_session && !owner.game) {
+        m_toPreview = file;
         addMount(file);
+        return;
+    }
+    const auto folder = owner.game ? toPath(knownFolder(*owner.game)) : std::filesystem::path{};
+    const bool hasGame = !folder.empty() && owner.game->detectInstall(folder);
+    if (m_session) {
+        const QString title = toQString(owner.game->info().title);
+        const QString text = tr("%1 belongs to %2, and %3 is open.\n\nClose %3 and open %4?")
+                                 .arg(toQString(file.filename()), title, m_session->title(),
+                                      hasGame ? title : tr("the file"));
+        if (QMessageBox::question(this, appName(), text, QMessageBox::Open | QMessageBox::Cancel, QMessageBox::Open)
+            != QMessageBox::Open)
+            return;
+    }
+    m_toPreview = file;
+    if (hasGame && (m_session || owner.usesGameFiles))
+        openGame(*owner.game, folder, file);
     else
         openSource(nullptr, file, {}, {});
+}
+
+void MainWindow::previewNewBundle()
+{
+    const std::filesystem::path file = std::exchange(m_toPreview, {});
+    if (file.empty() || !m_session)
+        return;
+    std::error_code ec;
+    const VfsNode* top = nullptr;
+    for (const auto& extra : m_session->extras)
+        if (std::filesystem::equivalent(extra->source, file, ec))
+            top = extra->top;
+    if (!top && std::filesystem::equivalent(m_session->source, file, ec) && !m_session->vfs.root().children().empty())
+        top = m_session->vfs.root().children().front().get();
+    if (!top || !top->isBundle())
+        return;
+    addRecent("archive", {}, file);
+    navigateTo(top);
+    openPreview(top);
 }
 
 void MainWindow::openFolder(const std::filesystem::path& directory)
@@ -724,11 +806,13 @@ void MainWindow::addMount(const std::filesystem::path& source)
     for (std::size_t i = 0; i < m_session->extras.size(); ++i) {
         if (std::filesystem::equivalent(m_session->extras[i]->source, source, ec)) {
             navigateTo(m_session->extras[i]->top);
+            previewNewBundle();
             return;
         }
     }
     if (std::filesystem::equivalent(m_session->source, source, ec)) {
         navigateTo(&m_session->vfs.root());
+        previewNewBundle();
         return;
     }
 
@@ -772,6 +856,7 @@ void MainWindow::onMountFinished()
         addRecent(std::filesystem::is_directory(extra.source, ec) ? "folder" : "archive", {}, extra.source);
         updateUnreadable();
         watchFolders();
+        previewNewBundle();
     }
     updateActions();
 }
@@ -837,6 +922,7 @@ void MainWindow::onLoadFinished()
         QMessageBox::warning(this, appName(),
                              tr("Some archives could not be opened:\n\n%1").arg(lines.mid(0, 15).join('\n')));
     }
+    previewNewBundle();
 }
 
 QStringList MainWindow::unreadableArchives() const
@@ -1102,12 +1188,16 @@ bool MainWindow::selectPath(const QString& location, bool openFile)
     const VfsNode* node = findLocation(location);
     if (!node)
         return false;
-    if (node->isContainer()) {
+    if (!node->isReadable()) {
         navigateTo(node);
         return true;
     }
-    navigateTo(node->parent());
-    m_folderView->selectNode(node);
+    if (m_model->isRoot(node)) { // a car or a track in one file, opened alongside: its contents
+        navigateTo(node);
+    } else {
+        navigateTo(node->parent());
+        m_folderView->selectNode(node);
+    }
     if (openFile)
         openPreview(node);
     return true;
@@ -1139,10 +1229,10 @@ void MainWindow::activateNode(const VfsNode* node)
 {
     if (!node)
         return;
-    if (node->isContainer())
-        navigateTo(node);
-    else
+    if (node->isReadable())
         openPreview(node);
+    else
+        navigateTo(node);
 }
 
 std::vector<PreviewWindow*> MainWindow::previewWindows() const
@@ -1983,6 +2073,13 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     m_tree->setFocus(); // the menu acts on the tree's folder, not the list selection
     updateActions();
     QMenu menu(this);
+    const VfsNode* node = treeNode();
+    if (node && node->isReadable()) {
+        m_openAction->setText(tr("&Preview"));
+        menu.addAction(m_openAction);
+        menu.setDefaultAction(m_openAction);
+        menu.addSeparator();
+    }
     menu.addAction(m_extractAction);
     menu.addAction(m_exportAction);
     if (m_replaceFolderAction->isEnabled())
@@ -1997,7 +2094,6 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     menu.addSeparator();
     menu.addAction(m_propertiesAction);
     // Archives and folders opened alongside the game can be closed again.
-    const VfsNode* node = treeNode();
     if (m_session && node && m_model->isRoot(node) && node != &m_session->vfs.root()) {
         menu.addSeparator();
         QAction* close = menu.addAction(icons::theme(QIcon::ThemeIcon::WindowClose, QStyle::SP_DialogCloseButton),
@@ -2016,9 +2112,13 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
     QMenu menu(this);
     const auto nodes = m_folderView->selectedNodes();
     if (nodes.size() == 1) {
-        m_openAction->setText(nodes.front()->isFile() ? tr("&Preview") : tr("&Open"));
+        const VfsNode* node = nodes.front();
+        m_openAction->setText(node->isReadable() ? tr("&Preview") : tr("&Open"));
         menu.addAction(m_openAction);
         menu.setDefaultAction(m_openAction);
+        if (node->isBundle())
+            connect(menu.addAction(icons::folder(), tr("Show C&ontents")), &QAction::triggered, this,
+                    [this, node] { navigateTo(node); });
         menu.addSeparator();
     }
     if (nodes.size() == 1 && isEditableText(nodes.front(), /*sniff=*/true)) {
@@ -2130,13 +2230,7 @@ void MainWindow::exportNodes(const std::vector<const VfsNode*>& nodes, QWidget* 
     if (!m_session || m_extractWatcher->isRunning())
         return;
     QWidget* parent = dialogParent ? dialogParent : this;
-    std::vector<ExtractItem> items;
-    if (nodes.size() == 1 && nodes.front() == &m_session->vfs.root()) {
-        for (const VfsNode* file : Vfs::collectFiles(m_session->vfs.root()))
-            items.push_back({file, file->virtualPath()});
-    } else {
-        items = planExtraction(nodes);
-    }
+    std::vector<ExtractItem> items = planExport(*m_session, nodes);
     if (items.empty())
         return;
 

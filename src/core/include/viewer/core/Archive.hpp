@@ -20,6 +20,10 @@ namespace viewer {
 struct Property {
     std::string name;
     std::string value;
+    /// How much that is of the most it can be, 0 to 1: drawn as a bar where there is room for one.
+    std::optional<float> level{};
+    /// The colour the value names (0xRRGGBB), to be shown beside it.
+    std::optional<std::uint32_t> color{};
 };
 using PropertyList = std::vector<Property>;
 
@@ -87,6 +91,12 @@ public:
     /// Format-specific details about the archive as a whole.
     [[nodiscard]] virtual PropertyList describe() const { return {}; }
 
+    /// True for an archive that is one thing to look at: a car, say, in one file with its pictures and sounds.
+    /// Programs show it as that thing, and decoders get the archive's own bytes.
+    [[nodiscard]] virtual bool isBundle() const noexcept { return false; }
+    /// The picture file (.png, .jpg…) that stands for a bundle, like a car's logo. Empty: it has none.
+    [[nodiscard]] virtual ByteBuffer emblem() const { return {}; }
+
     /// True if this format implements replace().
     [[nodiscard]] virtual bool canReplace() const noexcept { return false; }
 
@@ -135,6 +145,8 @@ public:
     [[nodiscard]] virtual Result<std::unique_ptr<Archive>> open(const std::filesystem::path& path) const = 0;
     /// The file of an archive with nothing in it, when this format can make new ones.
     [[nodiscard]] virtual std::optional<ByteBuffer> emptyArchive() const { return std::nullopt; }
+    /// True if these files need the game to be shown whole: a car whose wheels are one of the game's, say.
+    [[nodiscard]] virtual bool usesGameFiles() const noexcept { return false; }
 };
 
 /// Turns "\\Models\\a.model" or "/x//y" into "Models/a.model" / "x/y".

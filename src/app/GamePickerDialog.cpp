@@ -28,7 +28,13 @@ QString settingsKey(const Game& game)
     return QStringLiteral("games/%1/path").arg(toQString(game.info().id));
 }
 
-/// Where the game was last time, else the first of its usual places that has it.
+std::filesystem::path cleanPath(const QString& typed)
+{
+    return toPath(QDir::cleanPath(typed.trimmed()));
+}
+
+} // namespace
+
 QString knownFolder(const Game& game)
 {
     if (const QString saved = QSettings().value(settingsKey(game)).toString(); !saved.isEmpty())
@@ -38,13 +44,6 @@ QString knownFolder(const Game& game)
             return QDir::toNativeSeparators(toQString(candidate));
     return {};
 }
-
-std::filesystem::path cleanPath(const QString& typed)
-{
-    return toPath(QDir::cleanPath(typed.trimmed()));
-}
-
-} // namespace
 
 GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     : QDialog(parent), m_games(games), m_list(new QListWidget(this)), m_path(new QLineEdit(this)),

@@ -21,6 +21,14 @@ List supported games, inspect an archive, find textures, verify files, extract t
 26viewer-cli hash "[game folder]" VEH_MOD_VIPERACR
 ```
 
+Custom cars, tracks and skins (`.blurcar`, `.blurmap`, `.blurskin`): show what a file says about itself, copy out the files inside, or save its models as OBJ and its sounds as WAV:
+
+```bash
+26viewer-cli info "My Car.blurcar"
+26viewer-cli extract "My Car.blurcar" out/
+26viewer-cli media "My Track.blurmap" "" out/
+```
+
 ### GTA V (Legacy)
 
 Inspect an archive and find vehicle texture packs inside it:
@@ -101,3 +109,5 @@ Restart the assistant after changing its configuration.
 | `export_model` | A model as `.glb` with its parts, materials and pictures, for Blender |
 | `pictures` | The pictures in a file (menu, badges, model textures): lists them, or writes them out as PNG |
 | `extract` | Copy files out to a folder |
+
+These tools read custom cars, tracks and skins for Blur, too. When such a file lies outside the opened game, give the folder it is in as `other_folder`; wheels and scenery still come from the game. Ask, for example, *“What does the car in D:/Downloads/My Car.blurcar replace, and how fast is it?”*

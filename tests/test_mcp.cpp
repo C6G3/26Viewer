@@ -3,6 +3,7 @@
 #include "McpServer.hpp"
 #include "ModelTools.hpp"
 #include "Tables.hpp"
+#include "viewer/core/Image.hpp"
 #include "viewer/core/Json.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
@@ -777,4 +778,29 @@ TEST_CASE("A new model is compared with the one it replaces")
         CHECK(bad.find(expected) != std::string::npos);
     }
     CHECK(bad.find("no problems") == std::string::npos);
+}
+
+TEST_CASE("MCP server: a car's skins in one file are read as a whole, and file by file")
+{
+    Folder folder;
+    const ByteBuffer picture = image::encodePng(Image{1, 1, {9, 8, 7, 255}, "", 1, 1}).value();
+    const std::string_view about = R"({"car": "Ford_MustangGTR_Stock", "pictures": {"paint": {"on": true}}})";
+    const ByteSpan bytes = asBytes(about);
+    REQUIRE(writeFile(folder.path / "Night.blurskin",
+                      test::zipFile({{"skins.json", {bytes.begin(), bytes.end()}}, {"pictures/paint.png", picture}})));
+    mcp::Server server({folder.path, false, "1.2.3"});
+    const auto [list, failed] = tool(server, "list_files");
+    CHECK_FALSE(failed);
+    CHECK(list.contains("Night.blurskin  ("));
+    CHECK(list.contains("Night.blurskin/pictures/paint.png  ("));
+
+    json::Value path;
+    path.set("path", "night.blurskin");
+    const std::string whole = tool(server, "read_file", path).first;
+    CHECK(whole.contains("Name: Ford Mustang GTR"));
+    CHECK(whole.contains("Use pictures"));
+    CHECK(tool(server, "pictures", path).first.contains("paint  1x1"));
+    CHECK(tool(server, "structure", path).first.contains("car: Ford_MustangGTR_Stock"));
+    path.set("path", "Night.blurskin/skins.json");
+    CHECK(tool(server, "read_file", path).first.contains("Ford_MustangGTR_Stock"));
 }

@@ -68,7 +68,9 @@ file(WRITE "${_prefix}/licenses/LIBRARIES.txt"
 "The libraries that come with 26Viewer
 =====================================
 
-26Viewer's own code is under the MIT License: LICENSE.txt, one folder higher.
+26Viewer's own code is under the MIT License: LICENSE.txt, one folder higher. The part that works out the roads of custom
+tracks for Blur follows the source code of Blur Map Builder (https://github.com/MdPro64/blur-map-builder), Copyright (c)
+2026 MDPRO, also under the MIT License: blur-map-builder/LICENSE.
 
 The libraries are the work of others, taken unchanged from MSYS2 (https://www.msys2.org). Each is a file of its own, so
 you can put another version in its place. Below, for each: its licence, its home page, and its page at MSYS2, which links

@@ -29,7 +29,7 @@ Looking for a specific file? Press `Ctrl+F` to search the current folder and eve
 
 | Game | What to explore |
 | --- | --- |
-| **Blur** | Open `.pak` archives to view cars, textures and menu graphics. Explore entire tracks in 3D, see collision surfaces, play sounds and read handling settings or translations. |
+| **Blur** | Open `.pak` archives to view cars, textures and menu graphics. Explore entire tracks in 3D, see collision surfaces, play sounds and read handling settings or translations. View [custom cars, tracks and skins](#custom-cars-and-tracks-for-blur) that other players share. |
 | **GTA V (Legacy)** | Browse `.rpf` archives, including archives inside other archives. Inspect vehicles and props, see which texture packs they use, play sounds and read game data. |
 
 In a 3D preview, rotate the model, hide individual parts or turn on **Collision** to see the shapes the game uses for physics. Open several previews side by side to compare files.
@@ -40,6 +40,20 @@ In a 3D preview, rotate the model, hide individual parts or turn on **Collision*
 2. To show one spectator, uncheck **DefaultElement**, then check only rows **1, 6, 10, 16 and 19** beneath it. Count from the first **Material 0** row. Each row adds one body part.
 3. Click **Animation…**, search for `crwd_stand03_standing_elated01.cycle`, select it and click **Load**. Press **Play** or drag the timeline to inspect a pose.
 
+## Custom cars and tracks for Blur
+
+Did someone send you a `.blurcar`, `.blurmap` or `.blurskin` file and you want to know what’s inside? Drop it on the 26Viewer window, or choose **Open Archive…**. The car or track opens in 3D with its details beside it:
+
+- **Cars:** class, top speed, acceleration, drift, grip and strength, the car it takes the place of, and whose wheels and engine sound it uses.
+- **Tracks:** laps, length, road width, branches, hills, objects and power-ups.
+- **Skins:** the car they belong to, with every picture in a grid.
+
+| A custom car | A custom track |
+| --- | --- |
+| ![A blue custom car with its class, stats, wheels and engine sound](docs/images/blur-custom-car.png) | ![A custom track in the shape of an 8 with its laps, hills and objects](docs/images/blur-custom-track.png) |
+
+If you’ve opened Blur in 26Viewer before, it opens along with the file, so cars stand on their real wheels and tracks have their scenery. To look through the single files inside, right-click the car or track in the list and choose **Show Contents**.
+
 ## Saving a copy
 
 Both options save a copy without changing the original game files. Choose a destination outside the game folder.
@@ -49,6 +63,7 @@ Both options save a copy without changing the original game files. Choose a dest
 
 ## More resources
 
+- **Support:** If you enjoy 26Viewer, you can [support it on Patreon](https://patreon.com/C6g3?utm_medium=unknown&utm_source=join_link&utm_campaign=creatorshare_creator&utm_content=copyLink). The **Support** button at the top right of the window goes there, too.
 - **AI assistants:** Open **Tools → AI Assistant (MCP)** to copy the settings for your assistant and test the connection.
 - **Automation:** See the [command-line examples and AI setup guide](docs/CLI.md).
 - **Development:** [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [File formats](docs/formats/) · [Roadmap](docs/ROADMAP.md)
@@ -63,6 +78,8 @@ GTA V support would not exist without the people who worked out its formats over
 - [Sollumz](https://github.com/Sollumz/Sollumz): models and materials; its reader was used to check ours.
 - [bcdec](https://github.com/iOrange/bcdec) by Sergii Kudlai (MIT / public domain): the tables for reading BC7.
 - [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich (MIT): more file formats of the same engine.
+
+Custom cars and tracks for Blur look the way [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT) makes them: its source code shows how a road runs through its points and how a body is fitted onto its wheels.
 
 The code here is our own; the formats are described in [docs/formats/](docs/formats/).
 

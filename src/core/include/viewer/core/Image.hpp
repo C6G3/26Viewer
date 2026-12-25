@@ -121,5 +121,20 @@ Result<ByteBuffer> encodePng(const Image& image);
 /// channel; interlaced or not). Colours are taken as they are stored.
 Result<Image> decodePng(ByteSpan file);
 
+// ---- JPEG, and pictures of either kind (Jpeg.cpp) ----
+
+/// Reads a .jpg file (its colours grey or YCbCr, as nearly all are).
+Result<Image> decodeJpeg(ByteSpan file);
+
+/// Reads a .png or .jpg file, whichever it is by its first bytes.
+Result<Image> decodePicture(ByteSpan file);
+
+struct PictureSize {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+/// How large the picture in a .png or .jpg file is, from its header alone. Nothing for other files.
+[[nodiscard]] std::optional<PictureSize> pictureSize(ByteSpan file) noexcept;
+
 } // namespace image
 } // namespace viewer

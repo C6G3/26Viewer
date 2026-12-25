@@ -338,8 +338,8 @@ void MainWindow::followTree(const RefreshJob& job, const VfsUpdate& done, const 
                 window->close();
             else if (node)
                 window->showGone();
-        } else if (node->isContainer() || isChanged(node)
-                   || (archives.at(window) != node->archive() && window->pane()->needsFile())) {
+        } else if (!node->isReadable() || isChanged(node)
+                   || (archives.at(window) != node->archive() && (node->isBundle() || window->pane()->needsFile()))) {
             window->reload();
         }
     }

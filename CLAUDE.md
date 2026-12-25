@@ -1,7 +1,7 @@
 # 26Viewer — notes for Claude
 
 Modular game archive viewer: C++23 core (no Qt) + game modules + Qt 6 Widgets app + CLI.
-Games: Blur (install at `F:\Games\BLUR`); GTA V (install at `G:\Grand Theft Auto V`, 126 GB on a slow disk:
+Games: Blur (install at `F:\Games\BLUR_1_2`); GTA V (install at `G:\Grand Theft Auto V`, 126 GB on a slow disk:
 give commands one archive or a filter, and limit what you print).
 
 **This repository is public.** What isn't for everybody lies in the folder `private`, a private repository of its

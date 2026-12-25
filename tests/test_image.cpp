@@ -26,6 +26,33 @@ TEST_CASE("BC1 block decodes endpoint colours")
     CHECK(img->rgba[3] == 255);
 }
 
+TEST_CASE("JPEG pictures are read")
+{
+    const ByteBuffer file = test::jpegPicture();
+    const auto picture = image::decodePicture(file);
+    REQUIRE(picture);
+    CHECK(picture->width == 16);
+    CHECK(picture->height == 8);
+    REQUIRE(picture->rgba.size() == 16 * 8 * 4);
+    const auto pixel = [&](std::size_t x, std::size_t y) { return picture->rgba.data() + 4 * (16 * y + x); };
+    for (std::size_t y = 0; y < 8; ++y) {
+        CHECK((pixel(2, y)[0] > 250 && pixel(2, y)[1] < 5 && pixel(2, y)[2] < 5 && pixel(2, y)[3] == 255));
+        CHECK((pixel(13, y)[0] < 5 && pixel(13, y)[1] < 5 && pixel(13, y)[2] > 250 && pixel(13, y)[3] == 255));
+    }
+    const auto size = image::pictureSize(file);
+    REQUIRE(size);
+    CHECK((size->width == 16 && size->height == 8));
+
+    // Cut short: what is there of it, or a word on what is wrong, but no crash.
+    for (std::size_t end = 0; end < file.size(); ++end) {
+        (void)image::decodePicture(ByteSpan(file).first(end));
+        (void)image::pictureSize(ByteSpan(file).first(end));
+    }
+    CHECK_FALSE(image::decodeJpeg(ByteSpan(file).first(160)));
+    CHECK(image::decodePicture(asBytes("GIF89a")).error().message.contains(".png and .jpg"));
+    CHECK_FALSE(image::pictureSize(asBytes("GIF89a")));
+}
+
 TEST_CASE("BC1 three-colour mode has transparent index 3")
 {
     test::Writer w;

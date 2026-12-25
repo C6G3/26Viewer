@@ -235,6 +235,8 @@ struct Server::State {
         auto place = std::make_unique<Place>(folder);
         if (!place->mountError().empty())
             return fail(ErrorCode::NotFound, "other_folder: {}", place->mountError());
+        if (!place->game() && opened.game())
+            place->takeMissingFrom(opened);
         if (others.size() >= kMostOthers)
             others.clear();
         return others.emplace(folder, std::move(place)).first->second.get();
@@ -497,11 +499,11 @@ void Server::State::addTools()
             const std::size_t limit = number(a["limit"], 100, 2000);
             std::string out;
             std::size_t total = 0;
-            for (const VfsNode* f : Vfs::collectFiles(**folder)) {
+            for (const VfsNode* f : Vfs::collectReadable(**folder)) {
                 if (!passes(f->virtualPath(), filter))
                     continue;
                 if (++total <= limit)
-                    out += std::format("{}  ({}{}{})\n", f->virtualPath(), formatSize(f->size()),
+                    out += std::format("{}  ({}{}{})\n", f->virtualPath(), formatSize(f->isBundle() ? f->packedSize() : f->size()),
                                        (*place)->typeOf(*f).empty() ? "" : ", ", (*place)->typeOf(*f));
             }
             return std::format("{} file(s){}\n{}", total, total > limit ? std::format(" (first {} shown)", limit) : "",
@@ -535,10 +537,17 @@ void Server::State::addTools()
                 const std::string type = place.typeOf(file);
                 const bool model = place.content().findMeshDecoder(ext, data ? *data : ByteBuffer{});
                 const bool pictures = place.content().findTextureDictionary(ext, data ? *data : ByteBuffer{});
-                return std::format("{}: {} ({}), {} bytes, not text.{}{}\nFirst bytes:\n{}", file.virtualPath(),
-                                   type.empty() ? "binary file" : type, ext, file.size(),
-                                   model ? " Use model_info to describe it." : "",
-                                   pictures ? " Use pictures to list or export the pictures in it." : "", hex);
+                const std::string use = std::string(model ? " Use model_info to describe it." : "")
+                                        + (pictures ? " Use pictures to list or export the pictures in it." : "");
+                if (file.isBundle()) { // a car or a track in one file says what it is
+                    std::string about;
+                    for (const viewer::Property& p : file.archive()->describe())
+                        about += std::format("{}: {}\n", p.name, p.value);
+                    return std::format("{}: {} bytes, {} files in it (they can be read, too).{}\n{}", file.virtualPath(),
+                                       file.packedSize(), file.fileCount(), use, about);
+                }
+                return std::format("{}: {} ({}), {} bytes, not text.{}\nFirst bytes:\n{}", file.virtualPath(),
+                                   type.empty() ? "binary file" : type, ext, file.size(), use, hex);
             }
             const std::size_t first = number(a["start_line"], 1, kNoLine);
             const std::size_t count = number(a["max_lines"], 200, 2000);

@@ -28,6 +28,10 @@ public:
     [[nodiscard]] Kind kind() const noexcept { return m_kind; }
     [[nodiscard]] bool isFile() const noexcept { return m_kind == Kind::File; }
     [[nodiscard]] bool isContainer() const noexcept { return m_kind != Kind::File; }
+    /// An archive that is one thing to look at, see Archive::isBundle. It can be read like a file.
+    [[nodiscard]] bool isBundle() const noexcept { return m_kind == Kind::Archive && m_archive && m_archive->isBundle(); }
+    /// Whether Vfs::read() gives something to decode: a file or a bundle.
+    [[nodiscard]] bool isReadable() const noexcept { return isFile() || isBundle(); }
     [[nodiscard]] const std::string& name() const noexcept { return m_name; }
     [[nodiscard]] VfsNode* parent() const noexcept { return m_parent; }
     [[nodiscard]] const std::vector<std::unique_ptr<VfsNode>>& children() const noexcept { return m_children; }
@@ -184,7 +188,7 @@ public:
     /// Files that are called like archives but don't open as one, and why. They are in the tree as plain files.
     [[nodiscard]] std::vector<std::string> unreadableArchives() const;
 
-    /// Reads a file node. Reads at most `limit` bytes of loose files (archive
+    /// Reads a file node, or a bundle's own bytes. Reads at most `limit` bytes of loose files (archive
     /// entries are always read whole because they are compressed).
     [[nodiscard]] Result<ByteBuffer> read(const VfsNode& node, std::uint64_t limit = UINT64_MAX) const;
 
@@ -202,12 +206,14 @@ public:
     /// folder). The context must not outlive this Vfs.
     [[nodiscard]] HashToolContext hashToolContext() const;
 
-    /// Random access to a file node (big containers: read only what's needed).
+    /// Random access to a file node or a bundle's own bytes (big containers: read only what's needed).
     /// The source must not outlive this Vfs.
     [[nodiscard]] static Result<std::shared_ptr<const ByteSource>> source(const VfsNode& node);
 
     /// Every file node at or beneath `node`, in tree order.
     [[nodiscard]] static std::vector<const VfsNode*> collectFiles(const VfsNode& node);
+    /// The same, with each bundle before the files in it: everything that can be read and shown.
+    [[nodiscard]] static std::vector<const VfsNode*> collectReadable(const VfsNode& node);
 
     /// True if replace() can work on this node (loose file, or an entry of an
     /// archive format that supports writing).

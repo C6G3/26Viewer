@@ -19,7 +19,9 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <ranges>
 #include <set>
+#include <unordered_set>
 
 namespace viewer::app {
 
@@ -289,11 +291,42 @@ QFuture<ExtractSummary> startExport(std::shared_ptr<Session> session, std::vecto
                     {.threads = AppSettings::load().exportThreads, .exclusiveSize = 4ull << 20});
 }
 
+std::vector<ExtractItem> planExport(const Session& session, const std::vector<const VfsNode*>& selection)
+{
+    const auto isOneThing = [&](const VfsNode& node) {
+        if (!node.isBundle())
+            return node.isFile();
+        const auto start = head(session, node);
+        return start && session.content.findMeshDecoder(extensionOf(node.name()), *start) != nullptr;
+    };
+    std::vector<ExtractItem> items;
+    std::unordered_set<const VfsNode*> seen; // a file may be selected and inside a selected folder
+    for (const VfsNode* root : selection) {
+        std::vector<const VfsNode*> stack;
+        if (root)
+            stack.push_back(root);
+        while (!stack.empty()) {
+            const VfsNode* node = stack.back();
+            stack.pop_back();
+            if (!isOneThing(*node)) {
+                for (const auto& child : node->children() | std::views::reverse)
+                    stack.push_back(child.get());
+            } else if (seen.insert(node).second) {
+                items.push_back({node, node->pathRelativeTo(root->parent())});
+            }
+        }
+    }
+    return items;
+}
+
 bool hasTextures(const Session& session, const std::vector<ExtractItem>& items)
 {
+    // Pictures that any program opens are copied as they are.
+    constexpr std::string_view kOrdinary[] = {"png", "jpg", "jpeg", "tga", "bmp"};
     return std::ranges::any_of(items, [&](const ExtractItem& item) {
-        const FileTypeInfo* type = session.content.fileTypes().find(extensionOf(item.node->name()));
-        return type && type->category == FileCategory::Texture;
+        const std::string extension = extensionOf(item.node->name());
+        const FileTypeInfo* type = session.content.fileTypes().find(extension);
+        return type && type->category == FileCategory::Texture && !std::ranges::contains(kOrdinary, extension);
     });
 }
 
@@ -479,7 +512,7 @@ Result<ByteBuffer> buildTextureImport(const Session& session, const VfsNode& nod
 
 const TextureDictionaryFormat* textureDictionary(const Session& session, const VfsNode& node)
 {
-    if (!node.isFile())
+    if (!node.isReadable())
         return nullptr;
     const auto h = head(session, node);
     return h ? session.content.findTextureDictionary(extensionOf(node.name()), *h) : nullptr;

@@ -705,7 +705,7 @@ int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& 
     std::size_t banks = 0, sounds = 0, models = 0, triangles = 0, failures = 0;
     double seconds = 0;
     const auto start = std::chrono::steady_clock::now();
-    for (const VfsNode* node : Vfs::collectFiles(**root)) {
+    for (const VfsNode* node : Vfs::collectReadable(**root)) {
         if (!matches(*node, filter))
             continue;
         const std::string ext = extensionOf(node->name());

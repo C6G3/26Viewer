@@ -6,7 +6,7 @@
 2. In an **MSYS2 UCRT64** shell, install the toolchain and libraries:
 
    ```bash
-   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
+   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
    ```
 
 Tested with GCC 15.2, CMake 4.2, Qt 6.10.1. Minimums: C++23 compiler
@@ -33,8 +33,8 @@ the presets), `C:\msys64\ucrt64\bin` must be on `PATH` so the Qt DLLs are found.
 Integration tests against real files (optional), with a Blur or GTA V install:
 
 ```bash
-BLUR_DIR="F:/Games/BLUR" ctest --preset debug
-GTA5_DIR="G:/Grand Theft Auto V" ctest --preset debug
+BLUR_DIR="[Blur folder]" ctest --preset debug
+GTA5_DIR="[GTA V folder]" ctest --preset debug
 ```
 
 For a whole GTA V install there are the commands `verify`, `media` and `decompile` of the
@@ -100,7 +100,7 @@ GitHub builds releases (`.github/workflows/build.yml`):
 ## UI screenshots from the command line
 
 ```bash
-build/release/bin/26Viewer.exe "F:/Games/BLUR" --select "cache/root.pak/graphics/textures/flags/amboyflag.texture" --theme dark --screenshot docs/images/screenshot-dark.png
+build/release/bin/26Viewer.exe "[Blur folder]" --select "cache/root.pak/graphics/textures/flags/amboyflag.texture" --theme dark --screenshot docs/images/screenshot-dark.png
 ```
 
 The window is rendered off-screen, so nothing flashes on the desktop. `--wait 6000` takes the picture that many

@@ -28,11 +28,14 @@ struct ExportOptions {
     ImageExport images = ImageExport::Png;
 };
 
+/// What Export does with `selection`: as planExtraction(), but a car or a track in one file stays one thing.
+std::vector<ExtractItem> planExport(const Session& session, const std::vector<const VfsNode*>& selection);
+
 /// Same progress / cancel behaviour as startExtraction.
 QFuture<ExtractSummary> startExport(std::shared_ptr<Session> session, std::vector<ExtractItem> items,
                                     std::filesystem::path outputDir, ExportOptions options);
 
-/// Whether any of `items` is a texture (Export then asks which picture format).
+/// Whether any of `items` is a texture that gets converted (Export then asks which picture format).
 [[nodiscard]] bool hasTextures(const Session& session, const std::vector<ExtractItem>& items);
 
 /// What Import does for `node`.

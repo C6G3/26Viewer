@@ -60,6 +60,14 @@ struct Mesh {
         std::vector<std::string> bones;
         /// The game draws it only while the camera is this near (metres); none: from anywhere.
         std::optional<float> drawnWithin{};
+        /// How it takes the light, when the file says so in numbers (glTF) instead of by naming an effect.
+        struct Surface {
+            float metallic = 0;  ///< 1: reflects in its own colour, like chrome.
+            float roughness = 1; ///< From 0, a mirror, to 1, chalk.
+            float opacity = 1;   ///< Below 1 it is see-through all over, like glass.
+            float glow = 0;      ///< 1: it shines by itself and has its colour whatever the light, like a lamp.
+        };
+        std::optional<Surface> surface{};
     };
     /// A named node of the model's hierarchy ("e_exterior" > "e_door_left" > "e_mirror_left").
     struct Node {

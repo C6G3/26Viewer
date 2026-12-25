@@ -23,4 +23,16 @@ struct GlbOptions {
 /// masks in them, which other programs would multiply into the colour.
 [[nodiscard]] Result<ByteBuffer> toGlb(const Mesh& mesh, const GlbOptions& options = {});
 
+/// Reads a binary glTF 2.0 file: every triangle of its scene in the pose the nodes give it, the tree of nodes, and
+/// materials with their colour pictures (.png and .jpg). y is up, right-handed. What can't be shown is said in
+/// Mesh::notes: pictures of other kinds, lines and points. Compressed geometry (Draco, meshopt) isn't read.
+[[nodiscard]] Result<Mesh> fromGlb(ByteSpan file);
+
+/// A picture file (.png, .jpg…) that is stored in a .glb.
+struct GlbPicture {
+    std::string name;
+    ByteBuffer file;
+};
+[[nodiscard]] Result<std::vector<GlbPicture>> glbPictures(ByteSpan file);
+
 } // namespace viewer::mesh

@@ -38,6 +38,9 @@ public:
 
     /// A file in it was written, or may have been: what is different on the disk is read again.
     void reload();
+    /// What this folder's files ask for and isn't in it is looked up in `game`: a car's wheels, say. (`game` has to
+    /// stay as long as this does.)
+    void takeMissingFrom(const Place& game) noexcept { m_missingFrom = &game; }
 
     [[nodiscard]] const std::filesystem::path& target() const noexcept { return m_target; }
     [[nodiscard]] const Game* game() const noexcept { return m_game; }
@@ -54,7 +57,7 @@ public:
         return m_mountError;
     }
 
-    /// A file by its path ("cache/root.pak/models/a.model"; any case, / or \);
+    /// A file by its path ("cache/root.pak/models/a.model"; any case, / or \), or a car or a track in one file;
     /// or the one whose path ends with what was given. With `folders`, a folder
     /// or an archive as well.
     [[nodiscard]] Result<const VfsNode*> find(std::string_view path, bool folders = false) const;
@@ -76,6 +79,7 @@ private:
     GameRegistry m_games;
     ContentRegistry m_content;
     const Game* m_game = nullptr;
+    const Place* m_missingFrom = nullptr;
     mutable std::unique_ptr<Vfs> m_vfs; ///< Empty until it is needed.
     mutable std::string m_mountError;
     std::map<std::string, std::string> m_texts; ///< virtual path -> its text (decompiled), cached

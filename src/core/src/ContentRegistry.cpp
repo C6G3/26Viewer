@@ -1,4 +1,6 @@
 #include "viewer/core/ContentRegistry.hpp"
+
+#include "viewer/core/Gltf.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <algorithm>
@@ -199,6 +201,16 @@ public:
     }
 };
 
+class GlbDecoder final : public MeshDecoder {
+public:
+    std::string_view name() const noexcept override { return "glTF model"; }
+    bool canDecode(std::string_view, ByteSpan data) const override
+    {
+        return data.size() >= 4 && loadScalar<std::uint32_t>(data, 0) == 0x46546C67; // "glTF"
+    }
+    Result<Mesh> decode(ByteSpan data) const override { return mesh::fromGlb(data); }
+};
+
 } // namespace
 
 void registerBuiltinContent(ContentRegistry& registry)
@@ -212,6 +224,7 @@ void registerBuiltinContent(ContentRegistry& registry)
     for (const char* ext : {"txt", "ini", "cfg", "csv", "tsv", "xml", "json", "lua", "log", "html", "htm", "md",
                             "yaml", "yml", "toml", "bms", "fx", "fxh", "hlsl", "glsl", "bat", "cmd"})
         t.add({ext, "Text document (." + std::string(ext) + ")", FileCategory::Text});
+    t.add({"glb", "glTF model", FileCategory::Model});
     t.add({"bik", "Bink video", FileCategory::Video});
     t.add({"bk2", "Bink 2 video", FileCategory::Video});
     t.add({"wav", "Wave audio", FileCategory::Audio});
@@ -223,6 +236,7 @@ void registerBuiltinContent(ContentRegistry& registry)
     t.add({"zip", "ZIP archive", FileCategory::Archive});
 
     registry.addImageDecoder(std::make_shared<DdsDecoder>());
+    registry.addMeshDecoder(std::make_shared<GlbDecoder>());
     registry.addSoundBankFormat(audio::wavFormat());
 }
 

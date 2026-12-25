@@ -119,7 +119,7 @@ Result<const VfsNode*> Place::find(std::string_view raw, bool folders) const
         if (!node)
             break;
     }
-    if (node && (folders || node->isFile()))
+    if (node && (folders || node->isReadable()))
         return node;
     // The end of a path: "dodge_viperacr_stock.model", "xt/amax.bin", "root.pak".
     const std::string tail = "/" + toLower(path);
@@ -128,7 +128,7 @@ Result<const VfsNode*> Place::find(std::string_view raw, bool folders) const
     while (!stack.empty()) {
         const VfsNode* n = stack.back();
         stack.pop_back();
-        if ((folders || n->isFile()) && ("/" + toLower(n->virtualPath())).ends_with(tail))
+        if ((folders || n->isReadable()) && ("/" + toLower(n->virtualPath())).ends_with(tail))
             hits.push_back(n);
         for (const auto& child : n->children() | std::views::reverse)
             stack.push_back(child.get());
@@ -172,6 +172,20 @@ DecompileContext Place::contextFor(const VfsNode& file)
             it = m_folders.emplace(std::move(key), read(folder)).first;
         return it->second;
     };
+    if (m_missingFrom) {
+        const auto game = [this] { // (opened only now)
+            const Vfs& files = m_missingFrom->vfs();
+            return files.decompileContext(files.root());
+        };
+        context.findFile = [own = std::move(context.findFile), game](std::string_view name) {
+            auto found = own(name);
+            return found ? std::move(found) : game().findFile(name);
+        };
+        context.findFiles = [own = std::move(context.findFiles), game](std::string_view name) {
+            auto found = own(name);
+            return found.empty() ? game().findFiles(name) : std::move(found);
+        };
+    }
     return context;
 }
 

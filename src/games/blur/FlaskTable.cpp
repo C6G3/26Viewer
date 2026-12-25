@@ -571,6 +571,50 @@ Result<FlaskPack> readFlask(ByteSpan d)
     return pack;
 }
 
+namespace {
+
+/// The four bytes that a record's own object has in `field`, if it is one of the wanted kind.
+template <typename Wanted>
+std::optional<std::uint32_t> ownField(const FlaskPack& pack, const FlaskPack::Record& record, std::string_view field,
+                                      const Wanted& wanted)
+{
+    if (record.block >= pack.blocks.size())
+        return std::nullopt;
+    const FlaskPack::Block& b = pack.blocks[record.block];
+    std::optional<std::uint32_t> value;
+    eachField(pack, b.layouts[0].type, b.layouts[0].start, [&](const FlaskPack::Field& f, std::size_t at) {
+        if (const std::size_t p = at + f.offset;
+            !value && f.name == field && !f.array && wanted(f) && p + 4 <= b.objects.size())
+            value = loadScalar<std::uint32_t>(b.objects, p);
+    });
+    return value;
+}
+
+} // namespace
+
+std::optional<std::string> flaskText(const FlaskPack& pack, const FlaskPack::Record& record, std::string_view field)
+{
+    const auto at = ownField(pack, record, field, [&](const FlaskPack::Field& f) {
+        return f.kind == 0 && pack.types[f.type].primitive == 12;
+    });
+    const std::string* texts = at ? &pack.blocks[record.block].strings : nullptr;
+    return texts && *at < texts->size() ? std::optional(nameAt(*texts, *at)) : std::nullopt;
+}
+
+std::optional<float> flaskNumber(const FlaskPack& pack, const FlaskPack::Record& record, std::string_view field)
+{
+    const auto bits = ownField(pack, record, field, [&](const FlaskPack::Field& f) {
+        return f.kind == 0 && pack.types[f.type].primitive == 10;
+    });
+    return bits ? std::optional(std::bit_cast<float>(*bits)) : std::nullopt;
+}
+
+std::optional<std::uint32_t> flaskReference(const FlaskPack& pack, const FlaskPack::Record& record, std::string_view field)
+{
+    const auto index = ownField(pack, record, field, [](const FlaskPack::Field& f) { return f.kind == 5; });
+    return index && *index < pack.records.size() ? std::optional(pack.records[*index].id) : std::nullopt;
+}
+
 bool FlaskDecompiler::canDecompile(std::string_view, ByteSpan data) const
 {
     return data.size() >= 0x48 && loadScalar<std::uint32_t>(data, 0) == kMagic;
