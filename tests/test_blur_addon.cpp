@@ -20,6 +20,7 @@
 #include "viewer/core/Audio.hpp"
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
+#include "viewer/core/Vfs.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -175,6 +176,56 @@ TEST_CASE("Archives that Blur doesn't take back changed stay as they are")
         CHECK(root->replace(i, change).has_value() != isInBoth);
     }
     CHECK(openAt(cache / "boot.pak")->replace(0, change));
+}
+
+TEST_CASE("Two names of one archive: a change goes only into the one that is meant")
+{
+    // Blur Map Builder fills its folder "rebrn" with hard links to the game's own archives.
+    const Folder folder;
+    const auto cache = folder.path / "cache", rebrn = folder.path / "rebrn";
+    std::filesystem::create_directories(cache);
+    std::filesystem::create_directories(rebrn);
+    std::ofstream(folder.path / "Blur.exe") << "MZ";
+    REQUIRE(writePak(cache / "gamedata.pak", std::vector{source("gamedata/a.txt", bytesOf("one"))}, {}));
+    std::error_code ec;
+    std::filesystem::create_hard_link(cache / "gamedata.pak", rebrn / "gamedata.pak", ec);
+    if (ec)
+        SKIP("this disk has no hard links");
+    const auto bytesAt = [](const std::filesystem::path& path) { return readFile(path).value(); };
+    const ByteBuffer original = bytesAt(cache / "gamedata.pak");
+
+    ContentRegistry content;
+    content.addArchiveFormat(std::make_shared<PakFormat>());
+    for (const bool isReadOnly : {false, true}) {
+        INFO(isReadOnly);
+        std::filesystem::remove(rebrn / "gamedata.pak");
+        std::filesystem::create_hard_link(cache / "gamedata.pak", rebrn / "gamedata.pak");
+        if (isReadOnly)
+            std::filesystem::permissions(cache / "gamedata.pak", std::filesystem::perms::owner_write, std::filesystem::perm_options::remove);
+        Vfs vfs;
+        vfs.mountDirectory(folder.path, content);
+        const auto fileIn = [&](const char* place) {
+            for (const VfsNode* file : Vfs::collectFiles(vfs.root()))
+                if (file->virtualPath().starts_with(place) && file->name() == "a.txt")
+                    return file;
+            return static_cast<const VfsNode*>(nullptr);
+        };
+        REQUIRE(fileIn("cache"));
+        REQUIRE(fileIn("rebrn"));
+        CHECK_FALSE(vfs.replace(*fileIn("cache"), bytesOf("two"))); // (that one stays as it is)
+        const auto done = vfs.replace(*fileIn("rebrn"), bytesOf("two"));
+        if (!done)
+            FAIL(done.error().message);
+        CHECK(bytesAt(cache / "gamedata.pak") == original);
+        CHECK(bytesAt(rebrn / "gamedata.pak") != original);
+        CHECK(::fileIn(*PakArchive::open(rebrn / "gamedata.pak").value(), "gamedata/a.txt") == bytesOf("two"));
+        CHECK(std::filesystem::hard_link_count(rebrn / "gamedata.pak") == 1);
+        const auto mayWrite = std::filesystem::status(rebrn / "gamedata.pak").permissions() & std::filesystem::perms::owner_write;
+        CHECK((mayWrite == std::filesystem::perms::none) == isReadOnly);
+        for (const auto& place : {cache, rebrn}) // (or they couldn't be deleted)
+            std::filesystem::permissions(place / "gamedata.pak", std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+        CHECK(std::distance(std::filesystem::directory_iterator(rebrn), {}) == 1); // nothing is left over
+    }
 }
 
 TEST_CASE("Pictures change their size without a dark edge")

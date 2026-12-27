@@ -135,11 +135,16 @@ bytes; the changed `gamedata.pak` also with the build of 28,898,304 bytes, which
 The game never repairs or changes these files itself.
 
 `boot.pak` (718 files) and `lut_rampak.pak` (5) hold nothing but copies of files that `root.pak` has as well, and **the game takes
-the copies**: with a different model in each of the two, the one in `boot.pak` was in the race. A change of the same file in
-`root.pak` does nothing.
+the copies**: with a different model in each of the two, the one in `boot.pak` was in the race, and with nonsense in all 723 of them in
+`root.pak`, the game starts and races as always, with every power-up. A change of the same file in `root.pak` does nothing.
 
 So 26Viewer keeps `cache/gamedata.pak` and `cache/gamedata_boot.pak` read-only (`PakArchive::lockReason`) and refuses changes of the
 doubled files in `cache/root.pak` (`PakArchive::refusal`). The same archives in any other folder can be changed.
+
+[Blur Map Builder](https://github.com/MdPro64/blur-map-builder) has such a folder, `rebrn`: its program `Blur REBORN.exe` takes `gamedata.pak`
+and `root.pak` from there, without the check (its `paths.py` and `setup_game.py` say so; not tried by us). Until its first build these are
+hard links to the game's own files, one file under two names. Writing into one of them would change the game's, too, so 26Viewer gives a file
+with several names a copy of its own before it changes it (`ScopedWritable`).
 
 A new archive with files of any kind can be written as well: `tools/make_pak.py` of the plugin project
 [BlurAddOns](https://github.com/C6G3/BlurAddOns) packs add-ons that way, and the game reads them.

@@ -133,17 +133,20 @@ Result<void> writeFile(const std::filesystem::path& path, ByteSpan data)
     return {};
 }
 
-Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data)
+namespace {
+
+/// The name for a new file that is to take the place of the one at `path`. Beside it, so that it is on the same disk. The name is
+/// free, or left over from an interrupted attempt.
+std::filesystem::path nameForNew(const std::filesystem::path& path)
 {
-    // Beside it, so that it is on the same disk. The name is free, or left over from an interrupted attempt.
     std::filesystem::path fresh = path;
     fresh += ".new";
+    return fresh;
+}
+
+Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path)
+{
     std::error_code ec;
-    if (auto ok = writeFile(fresh, data); !ok) {
-        if (std::filesystem::is_regular_file(fresh, ec))
-            std::filesystem::remove(fresh, ec);
-        return ok;
-    }
 #ifdef _WIN32
     // Unlike a rename, this works while the old file is open here, and keeps its rights and its day of birth.
     constexpr DWORD kLenient = REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS;
@@ -156,6 +159,35 @@ Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data)
     const std::string why = ec.message();
     std::filesystem::remove(fresh, ec);
     return fail(ErrorCode::Io, "could not write '{}' (is another program using it?): {}", displayPath(path), why);
+}
+
+/// A file can have several names (hard links), and whoever writes into it changes it under all of them. Gives this name a file of
+/// its own.
+Result<void> separate(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (const auto names = std::filesystem::hard_link_count(path, ec); ec || names < 2)
+        return {};
+    const std::filesystem::path fresh = nameForNew(path);
+    if (std::filesystem::copy_file(path, fresh, std::filesystem::copy_options::overwrite_existing, ec))
+        return takePlace(fresh, path);
+    const std::string why = ec.message();
+    std::filesystem::remove(fresh, ec);
+    return fail(ErrorCode::Io, "'{}' is the same file as another one, and there can't be a copy of its own to change: {}", displayPath(path), why);
+}
+
+} // namespace
+
+Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data)
+{
+    const std::filesystem::path fresh = nameForNew(path);
+    if (auto ok = writeFile(fresh, data); !ok) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(fresh, ec))
+            std::filesystem::remove(fresh, ec);
+        return ok;
+    }
+    return takePlace(fresh, path);
 }
 
 bool isBeingWritten(const std::filesystem::path& path) noexcept
@@ -185,12 +217,14 @@ ScopedWritable::ScopedWritable(std::filesystem::path path) : m_path(std::move(pa
     if ((perms & fs::perms::owner_write) == fs::perms::none) {
         // On Windows this clears the FILE_ATTRIBUTE_READONLY flag.
         fs::permissions(m_path, fs::perms::owner_write, fs::perm_options::add, ec);
-        if (ec)
+        if (ec) {
             m_status = fail(ErrorCode::Io, "'{}' is read-only and could not be unlocked: {}", displayPath(m_path),
                             ec.message());
-        else
-            m_wasReadOnly = true;
+            return;
+        }
+        m_wasReadOnly = true;
     }
+    m_status = separate(m_path);
 }
 
 ScopedWritable::~ScopedWritable()

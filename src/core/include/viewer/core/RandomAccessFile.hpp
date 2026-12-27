@@ -59,6 +59,8 @@ Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data);
 
 /// Makes a file writable for the lifetime of the object, then restores its
 /// read-only flag. Game installs often mark their archives read-only.
+/// If the file has other names, too (hard links), it is a file of its own afterwards: Blur Map Builder's folder "rebrn" can have
+/// the very files of the game's folder "cache", and those must not change along.
 class ScopedWritable {
 public:
     explicit ScopedWritable(std::filesystem::path path);

@@ -85,7 +85,7 @@ Do changes last, and can they break the game? We tried every archive of Blur in 
 | `gamedata.pak` | Blur checks this one and closes itself when anything in it is different. |
 | `gamedata_boot.pak` | Blur ignores changes. |
 
-That’s why 26Viewer keeps the last two read-only. Copies of them in other folders can be edited.
+That’s why 26Viewer keeps the last two read-only. Copies of them in other folders can be edited, such as the ones Blur Map Builder keeps in `[game folder]/rebrn`.
 
 ## Saving a copy
 
