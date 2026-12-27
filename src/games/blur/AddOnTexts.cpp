@@ -121,7 +121,7 @@ constexpr std::string_view kAnimations = R"(MOVEMENTS OF THIS CAR'S PARTS
 
 This folder is for clips: .cycle files, the game's own kind of animation. A clip moves parts by the names they have in the 3D model, such as
 e_Wing_Top, each in its own way: a roof that lifts, slides back and lies down, for example. 26Viewer plays them: open the 3D model and choose the
-clip.
+clip. They are made in Blender: https://github.com/C6G3/Blender-Blur-Import-export says how.
 
 A click plays a clip, with these lines in BlurTriggers.ini:
 
