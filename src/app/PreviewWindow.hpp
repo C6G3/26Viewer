@@ -13,6 +13,7 @@ class QMimeData;
 namespace viewer::app {
 
 class PreviewPane;
+struct EditNotice;
 class TextureBrowser;
 
 /// A separate window showing one file (opened by double-clicking it in the
@@ -47,7 +48,7 @@ public:
 
     /// Enables Replace (Edit Mode).
     void setEditMode(bool on);
-    void setBackupWarning(const QString& fileName);
+    void setEditNotice(const EditNotice& notice);
     void setBackupInProgress(bool running);
     /// Checks a file dropped on the window: returns why it can't replace this
     /// window's file, or an empty string if it can.

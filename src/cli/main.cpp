@@ -7,6 +7,7 @@
 #include "viewer/core/Mesh.hpp"
 #include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
+#include "viewer/core/Trash.hpp"
 #include "viewer/core/Vfs.hpp"
 
 #include <algorithm>
@@ -94,6 +95,9 @@ Usage:
                                                   loader looks first (GTA V: the "mods" folder)
   26viewer-cli textures <folder> <new file>       Make a texture file (.ytd) of the .dds and .png in a
                                                   folder
+  26viewer-cli addon   list|pack|unpack|convert|cars|new <game dir> ...
+                                                  Add-ons for a game's plugin (Blur: BlurAddOns).
+                                                  `addon` alone explains them
   26viewer-cli backup  <file>                     Save the original in the game's backup folder
                                                   (<game>/backup/...; once, never overwritten)
   26viewer-cli media   <archive|game dir> [filter] [out]
@@ -305,6 +309,10 @@ int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::
         std::println(stderr, "error: '{}' not found in the archive", entryPath);
         return 1;
     }
+    if (const std::string lock = Vfs::lockReason(*target); !lock.empty()) {
+        std::println(stderr, "error: {}", lock);
+        return 1;
+    }
     if (const std::string warning = target->archive() ? target->archive()->changeWarning() : std::string{};
         !warning.empty() && !anyway) {
         std::println(stderr, "error: {} (--anyway changes it all the same; copy-to-mods makes the copy)", warning);
@@ -511,6 +519,105 @@ int cmdPack(const fs::path& folder, const fs::path& target)
         return 1;
     }
     std::println("made {} ({})", toUtf8(target), formatSize(fs::file_size(target, ec)));
+    return 0;
+}
+
+int addOnUsage()
+{
+    std::println(stderr, R"(26viewer-cli addon — add-ons for a game's plugin (Blur: BlurAddOns)
+
+  addon list    <game dir>                    What lies in the game's folder for add-ons
+  addon pack    <game dir> <name or path>     Make a single file (.pak) of an add-on's folder
+  addon unpack  <game dir> <name or path>     Make a folder of an add-on's file
+  addon convert <game dir> <file.blurcar>     Make an add-on of a car for Blur Map Builder
+  addon cars    <game dir>                    What a new add-on can start as: the cars of the game and of its add-ons
+  addon new     <game dir> <car> <name>       Start a new add-on: that car under another name. <car> can also be the
+                                              path of an add-on: its folder or its .pak
+
+  --pak          convert, new: as a single file instead of a folder
+  --to <folder>  convert, new: where it goes. Without this, into the game's folder for add-ons
+  --replace      one that is there under the same name goes into the Recycle Bin
+
+pack and unpack put the original into the Recycle Bin if it was in the game's folder for add-ons; one from anywhere
+else stays where it is.)");
+    return 2;
+}
+
+int cmdAddOn(std::vector<std::string> args)
+{
+    const bool asFile = std::erase(args, "--pak") > 0, replace = std::erase(args, "--replace") > 0;
+    fs::path destination;
+    if (const auto option = std::ranges::find(args, "--to"); option != args.end()) {
+        if (option + 1 == args.end())
+            return addOnUsage();
+        destination = fs::absolute(toPath(*(option + 1)));
+        args.erase(option, option + 2);
+    }
+    if (args.size() < 2)
+        return addOnUsage();
+    const std::string& what = args[0];
+    const fs::path install = toPath(args[1]);
+    GameRegistry games;
+    registerBuiltinGames(games);
+    const Game* game = games.detect(install);
+    const AddOnTools* tools = game ? game->addOnTools() : nullptr;
+    if (!tools) {
+        std::println(stderr, "error: {} is not the folder of a game that has add-ons", args[1]);
+        return 1;
+    }
+    const auto remove = [](const fs::path& path) {
+        const auto done = moveToTrash(path);
+        return done ? std::string() : done.error().message;
+    };
+    const auto progress = [](const std::string& step) { std::println(stderr, "  {}", step); };
+    const AddOnTarget to{destination.empty() ? tools->folder(install) : destination, asFile, replace ? AddOnRemover(remove) : AddOnRemover()};
+
+    if (what == "list" && args.size() == 2) {
+        const auto addOns = tools->list(install);
+        for (const AddOn& addOn : addOns)
+            std::println("{:<6} {:>10}  {}{}{}", addOn.isPacked ? "file" : "folder", formatSize(addOn.size), addOn.name,
+                         addOn.about.empty() ? "" : "  (" + addOn.about + ")", addOn.isOff ? "  [switched off]" : "");
+        std::println(stderr, "{} add-on(s) in {}", addOns.size(), toUtf8(tools->folder(install)));
+        return 0;
+    }
+    if (what == "cars" && args.size() == 2) {
+        const auto starts = tools->starts(install);
+        if (!starts) {
+            std::println(stderr, "error: {}", starts.error().message);
+            return 1;
+        }
+        for (const AddOnStart& start : *starts)
+            std::println("{:<38} {:<8} {}", start.id, start.group, start.name);
+        return 0;
+    }
+    Result<AddOnResult> made = fail(ErrorCode::Unsupported, "");
+    if ((what == "pack" || what == "unpack") && args.size() == 3) {
+        fs::path place = toPath(args[2]);
+        std::error_code ec;
+        if (!fs::exists(place, ec)) // one of the game's, by its name
+            place = tools->folder(install) / toPath(args[2] + (what == "unpack" && !args[2].ends_with(".pak") ? ".pak" : ""));
+        const auto addOn = tools->look(place);
+        if (!addOn || addOn->isPacked != (what == "unpack")) {
+            std::println(stderr, "error: {} is no add-on in a {}", toUtf8(place), what == "pack" ? "folder" : "file");
+            return 1;
+        }
+        made = changeForm(*tools, install, place, replace, remove, progress);
+    } else if (what == "convert" && args.size() == 3) {
+        made = tools->convert(install, toPath(args[2]), to, progress);
+    } else if (what == "new" && args.size() == 4) {
+        std::error_code ec;
+        const fs::path base = toPath(args[2]);
+        made = tools->create(install, fs::exists(base, ec) ? toUtf8(fs::absolute(base)) : args[2], args[3], to, progress);
+    } else {
+        return addOnUsage();
+    }
+    if (!made) {
+        std::println(stderr, "error: {}", made.error().message);
+        return 1;
+    }
+    std::println("made {}", toUtf8(made->path));
+    for (const std::string& note : made->notes)
+        std::println("  {}", note);
     return 0;
 }
 
@@ -799,6 +906,8 @@ int main(int argc, char** argv)
 
     if (cmd == "games")
         return cmdGames();
+    if (cmd == "addon")
+        return cmdAddOn({args.begin() + 2, args.end()});
     if (args.size() < 3)
         return usage();
     if (cmd == "info")

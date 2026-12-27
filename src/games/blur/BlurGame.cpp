@@ -1,5 +1,6 @@
 // Blur (Bizarre Creations, 2010) — game module entry point.
 
+#include "AddOns.hpp"
 #include "AudioEntity.hpp"
 #include "BafBank.hpp"
 #include "ChunkFile.hpp"
@@ -57,6 +58,12 @@ public:
         };
     }
 
+    const AddOnTools* addOnTools() const noexcept override
+    {
+        static const BlurAddOnTools kTools;
+        return &kTools;
+    }
+
     void registerContent(ContentRegistry& registry) const override
     {
         registry.addArchiveFormat(std::make_shared<PakFormat>());
@@ -78,8 +85,9 @@ public:
         registry.addDecompiler(std::make_shared<FlaskDecompiler>());
         registry.addDecompiler(std::make_shared<LocTableDecompiler>());
         registry.addHashTool(std::make_shared<BlurHashTool>());
-        // Cars, tracks and skins that players give to each other
+        // Cars, tracks, skins, icons and music that players give to each other
         registry.addArchiveFormat(std::make_shared<MapBuilderFormat>());
+        registry.addArchiveFormat(std::make_shared<PictureAndMusicFormat>());
         registry.addMeshDecoder(std::make_shared<CustomCarDecoder>());
         registry.addMeshDecoder(std::make_shared<CustomTrackDecoder>());
         registry.addTextureDictionary(std::make_shared<MapBuilderPictures>());
@@ -113,6 +121,8 @@ public:
         t.add({"blurcar", "Custom car", FileCategory::Model});
         t.add({"blurmap", "Custom track", FileCategory::Level});
         t.add({"blurskin", "Car skins", FileCategory::Texture});
+        t.add({"blurpowerups", "Power-up icons", FileCategory::Texture});
+        t.add({"blurmusic", "Music pack", FileCategory::Audio});
     }
 };
 

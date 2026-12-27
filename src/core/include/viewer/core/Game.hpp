@@ -1,5 +1,6 @@
 #pragma once
 
+#include "viewer/core/AddOns.hpp"
 #include "viewer/core/ContentRegistry.hpp"
 
 #include <filesystem>
@@ -52,6 +53,9 @@ public:
         (void)file;
         return std::nullopt;
     }
+
+    /// What can be done with this game's add-ons, or null: there are none.
+    [[nodiscard]] virtual const AddOnTools* addOnTools() const noexcept { return nullptr; }
 
     /// Directories (relative to the install) to skip while scanning, e.g. caches.
     [[nodiscard]] virtual std::vector<std::string> ignoredDirectories() const { return {}; }

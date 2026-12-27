@@ -42,7 +42,7 @@ In a 3D preview, rotate the model, hide individual parts or turn on **Collision*
 
 ## Custom cars and tracks for Blur
 
-Did someone send you a `.blurcar`, `.blurmap` or `.blurskin` file and you want to know what’s inside? Drop it on the 26Viewer window, or choose **Open Archive…**. It opens like a folder: you see its 3D models, pictures, sounds and text files, and a double-click shows any of them.
+Did someone send you a `.blurcar`, `.blurmap`, `.blurskin`, `.blurpowerups` or `.blurmusic` file and you want to know what’s inside? Drop it on the 26Viewer window, or choose **Open Archive…**. It opens like a folder: you see its 3D models, pictures, sounds and text files, and a double-click shows any of them. Songs play right there, with their cover.
 
 ![A custom car opened like a folder, with its 3D model, pictures and text files, and the button Show Car in 3D](docs/images/blur-custom-files.png)
 
@@ -50,7 +50,8 @@ To see everything put together, click the button at the top right of the list:
 
 - **Show Car in 3D:** the car on its wheels, with its class, top speed, acceleration, drift, grip and strength, the car it takes the place of, and whose wheels and engine sound it uses.
 - **Show Track in 3D:** the whole track, with its laps, length, road width, branches, hills, objects and power-ups.
-- **Show All Pictures:** every picture of a skin in a grid, and the car it belongs to.
+- **Show All Pictures:** every picture of a skin or a set of power-up icons in a grid.
+- **Show Details:** the playlists of a music pack, and what it changes in the menus.
 
 | A custom car | A custom track |
 | --- | --- |
@@ -58,12 +59,44 @@ To see everything put together, click the button at the top right of the list:
 
 If you’ve opened Blur in 26Viewer before, the button opens the game along with the file, so cars stand on their real wheels and tracks have their scenery.
 
+## Add-ons for Blur
+
+[BlurAddOns](https://github.com/C6G3/BlurAddOns) brings new cars into Blur without taking one of the game’s away. When Blur is open in 26Viewer, **Tools → Addon Tools** looks after them:
+
+- **Pack and Unpack:** every add-on you have, with a button that makes a single `.pak` file of its folder, or a folder of its file.
+- **Convert .blurcar:** a car made with Blur Map Builder becomes an add-on, with its body, wheels, stats, logo and sounds.
+- **New Add-on:** one of the game’s cars, or another add-on, under a name of its own.
+
+| Pack and unpack | A new add-on |
+| --- | --- |
+| ![Addon Tools with a list of add-ons, each with a button to pack or unpack it](docs/images/blur-addon-tools.png) | ![The page for a new add-on with its name, the car it starts as and where it goes](docs/images/blur-addon-new.png) |
+
+What gets replaced goes into the Recycle Bin.
+
+## Changing files
+
+26Viewer only reads until you turn on **Edit Mode** at the top right. Make a backup first: the red banner above an archive has a button for it, and **Restore Original** brings everything back.
+
+Do changes last, and can they break the game? We tried every archive of Blur in the game:
+
+| In `[game folder]/cache` | What happens |
+| --- | --- |
+| `root.pak`, `boot.pak`, `lut_rampak.pak`, `shaders-speed.pak`, `root_streaming.pak` | Changes count and are still there every time you start the game. A file that doesn’t fit can still stop it, so keep the backup. |
+| `gamedata.pak` | Blur checks this one and closes itself when anything in it is different. |
+| `gamedata_boot.pak` | Blur ignores changes. |
+
+That’s why 26Viewer keeps the last two read-only. Copies of them in other folders can be edited.
+
 ## Saving a copy
 
 Both options save a copy without changing the original game files. Choose a destination outside the game folder.
 
 - **Extract** saves files and folders in their original formats.
 - **Export** (`Ctrl+Alt+E`) converts files for other apps. For example, export a car as an OBJ, a texture as a PNG or a sound bank as a folder of WAV files.
+
+## Updates
+
+**Updates** in the menu bar turns green when there’s a new version. It shows what’s new, downloads it and installs it, and your settings stay. Prefer not to think about it? Tick **Install updates automatically** there. 26Viewer always tells you before it closes.
 
 ## More resources
 
@@ -83,7 +116,7 @@ GTA V support would not exist without the people who worked out its formats over
 - [bcdec](https://github.com/iOrange/bcdec) by Sergii Kudlai (MIT / public domain): the tables for reading BC7.
 - [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich (MIT): more file formats of the same engine.
 
-Custom cars and tracks for Blur look the way [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT) makes them: its source code shows how a road runs through its points and how a body is fitted onto its wheels.
+Custom cars and tracks for Blur look the way [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT) makes them: its source code shows how a road runs through its points, how a body is fitted onto its wheels and how a recording becomes an engine. Music packs come from [Blur Music Modder](https://github.com/Glowchaos98/BlurMusicModder) by Glowchaos98.
 
 The code here is our own; the formats are described in [docs/formats/](docs/formats/).
 

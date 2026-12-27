@@ -4,6 +4,7 @@
 #   dist/<preset>/26Viewer.exe, 26viewer-cli.exe
 #                 Qt6*.dll + every MinGW/MSYS2 DLL they need
 #                 platforms/ styles/ imageformats/ iconengines/ multimedia/ (FFmpeg) ...
+#                 tls/ (Windows' own encryption, to ask GitHub for updates)
 #                 licenses/, what all these are under (Licences.cmake)
 #
 # Inputs (set by install(CODE) in src/app/CMakeLists.txt):
@@ -22,7 +23,8 @@ if(VIEWER_WINDEPLOYQT)
     message(STATUS "Deploy: running windeployqt")
     execute_process(
         COMMAND "${VIEWER_WINDEPLOYQT}" --release --no-translations --no-system-d3d-compiler
-                --no-opengl-sw --skip-plugin-types tls,networkinformation,generic
+                --no-opengl-sw --skip-plugin-types networkinformation,generic
+                --exclude-plugins qopensslbackend,qcertonlybackend
                 --add-plugin-types multimedia
                 --dir "${_prefix}" "${_app}"
         RESULT_VARIABLE _rc OUTPUT_QUIET)

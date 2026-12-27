@@ -8,6 +8,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+
+#include <array>
+
 using namespace viewer;
 
 TEST_CASE("WAV files round-trip 16-bit PCM")
@@ -39,6 +43,47 @@ TEST_CASE("Wave files open as a one-sound bank")
     CHECK((*bank)->sounds()[0].frames == 4);
     CHECK((*bank)->decode(0)->samples == clip.samples);
     CHECK_FALSE((*bank)->decode(1));
+}
+
+TEST_CASE("Wave files as programs for recording write them")
+{
+    // A quarter up, half down, all the way up.
+    const std::array<double, 3> wanted{0.25, -0.5, 1.0};
+    const auto file = [](std::uint16_t format, std::uint16_t bits, const ByteBuffer& data) {
+        ByteBuffer out;
+        const auto put = [&out](auto value) {
+            out.resize(out.size() + sizeof(value));
+            storeScalar(out, out.size() - sizeof(value), value);
+        };
+        const auto tag = [&out](std::string_view text) { out.append_range(asBytes(text)); };
+        const bool isExtensible = format == 0xFFFE;
+        tag("RIFF"), put(std::uint32_t{0}), tag("WAVE"), tag("fmt "), put(std::uint32_t{isExtensible ? 40u : 16u});
+        put(format), put(std::uint16_t{1}), put(std::uint32_t{48'000}), put(std::uint32_t{0}), put(std::uint16_t{0}), put(bits);
+        if (isExtensible)
+            put(std::uint16_t{22}), put(bits), put(std::uint32_t{4}), put(std::uint16_t{1}), out.resize(out.size() + 14);
+        tag("data"), put(static_cast<std::uint32_t>(data.size())), out.append_range(data);
+        return out;
+    };
+    const auto whole = [&](std::size_t width) {
+        ByteBuffer data;
+        for (const double value : wanted) {
+            const auto number = static_cast<std::int64_t>(value * (std::ldexp(1.0, static_cast<int>(8 * width) - 1) - 1));
+            for (std::size_t b = 0; b < width; ++b)
+                data.push_back(static_cast<std::byte>(number >> (8 * b)));
+        }
+        return data;
+    };
+    ByteBuffer real(12);
+    for (std::size_t i = 0; i < 3; ++i)
+        storeScalar(real, 4 * i, static_cast<float>(wanted[i]));
+    for (const ByteBuffer& one : {file(1, 24, whole(3)), file(1, 32, whole(4)), file(0xFFFE, 24, whole(3)), file(3, 32, real)}) {
+        const auto clip = audio::decodeWav(one);
+        REQUIRE(clip);
+        REQUIRE(clip->samples.size() == 3);
+        for (std::size_t i = 0; i < 3; ++i)
+            CHECK(std::abs(clip->samples[i] - wanted[i] * 32'767) <= 1);
+    }
+    CHECK_FALSE(audio::decodeWav(file(2, 4, whole(2)))); // packed
 }
 
 TEST_CASE("Broken wave files are rejected")

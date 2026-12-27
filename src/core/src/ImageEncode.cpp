@@ -403,6 +403,107 @@ Image halfSize(const Image& image)
     return half;
 }
 
+namespace {
+
+/// Which pixels of a row one pixel of the new row is made of, and how much of each.
+struct Share {
+    std::uint32_t first = 0;
+    std::vector<float> weights;
+};
+
+/// Lanczos' filter, three lobes wide.
+std::vector<Share> sharesOf(std::uint32_t from, std::uint32_t to)
+{
+    constexpr double kLobes = 3;
+    const auto sinc = [](double x) { return x == 0 ? 1.0 : std::sin(std::numbers::pi * x) / (std::numbers::pi * x); };
+    const double scale = static_cast<double>(from) / to, wide = std::max(scale, 1.0);
+    std::vector<Share> out(to);
+    for (std::uint32_t i = 0; i < to; ++i) {
+        const double middle = (i + 0.5) * scale;
+        const auto low = static_cast<std::int64_t>(std::floor(middle - kLobes * wide));
+        const auto high = static_cast<std::int64_t>(std::ceil(middle + kLobes * wide));
+        Share& share = out[i];
+        share.first = static_cast<std::uint32_t>(std::max<std::int64_t>(low, 0));
+        double sum = 0;
+        for (std::int64_t at = share.first; at < std::min<std::int64_t>(high, from); ++at) {
+            const double x = (static_cast<double>(at) + 0.5 - middle) / wide;
+            const double weight = std::abs(x) < kLobes ? sinc(x) * sinc(x / kLobes) : 0;
+            share.weights.push_back(static_cast<float>(weight));
+            sum += weight;
+        }
+        for (float& weight : share.weights)
+            weight = static_cast<float>(weight / sum);
+    }
+    return out;
+}
+
+} // namespace
+
+Image resized(const Image& image, std::uint32_t width, std::uint32_t height)
+{
+    if ((image.width == width && image.height == height) || image.width == 0 || image.height == 0)
+        return image;
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
+    const std::vector<Share> across = sharesOf(image.width, width), down = sharesOf(image.height, height);
+
+    // First every row, with its colours by how solid they are, then every column.
+    std::vector<float> rows(static_cast<std::size_t>(width) * image.height * 4);
+    for (std::uint32_t y = 0; y < image.height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x) {
+            float* out = rows.data() + (static_cast<std::size_t>(y) * width + x) * 4;
+            const std::uint8_t* in = image.rgba.data() + (static_cast<std::size_t>(y) * image.width + across[x].first) * 4;
+            for (const float weight : across[x].weights) {
+                const float solid = weight * static_cast<float>(in[3]);
+                for (int c = 0; c < 3; ++c)
+                    out[c] += solid * static_cast<float>(in[c]);
+                out[3] += solid;
+                in += 4;
+            }
+        }
+    Image out;
+    out.width = width;
+    out.height = height;
+    out.format = image.format;
+    out.rgba.resize(static_cast<std::size_t>(width) * height * 4);
+    for (std::uint32_t y = 0; y < height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x) {
+            std::array<float, 4> sum{};
+            for (std::size_t i = 0; i < down[y].weights.size(); ++i) {
+                const float* in = rows.data() + ((down[y].first + i) * width + x) * 4;
+                for (std::size_t c = 0; c < 4; ++c)
+                    sum[c] += down[y].weights[i] * in[c];
+            }
+            std::uint8_t* to = out.rgba.data() + (static_cast<std::size_t>(y) * width + x) * 4;
+            const auto stored = [](float value) { return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0f, 255.0f))); };
+            for (std::size_t c = 0; c < 3; ++c)
+                to[c] = sum[3] > 0.01f ? stored(sum[c] / sum[3]) : std::uint8_t{0};
+            to[3] = stored(sum[3]);
+        }
+    return out;
+}
+
+Image fitted(const Image& image, std::uint32_t width, std::uint32_t height)
+{
+    Image out;
+    out.width = width;
+    out.height = height;
+    out.format = image.format;
+    out.rgba.resize(static_cast<std::size_t>(width) * height * 4);
+    if (image.width == 0 || image.height == 0)
+        return out;
+    const double scale = std::min(static_cast<double>(width) / image.width, static_cast<double>(height) / image.height);
+    const auto side = [&](std::uint32_t length, std::uint32_t most) {
+        return std::clamp(static_cast<std::uint32_t>(std::lround(length * scale)), 1u, most);
+    };
+    const Image small = resized(image, side(image.width, width), side(image.height, height));
+    const std::size_t left = (width - small.width) / 2, top = (height - small.height) / 2;
+    for (std::size_t y = 0; y < small.height; ++y)
+        std::copy_n(small.rgba.begin() + static_cast<std::ptrdiff_t>(y * small.width * 4), small.width * 4,
+                    out.rgba.begin() + static_cast<std::ptrdiff_t>(((top + y) * width + left) * 4));
+    return out;
+}
+
 Result<Surfaces> encodeSurfaces(const Image& image, PixelFormat format, std::uint32_t mipCount)
 {
     Surfaces s;

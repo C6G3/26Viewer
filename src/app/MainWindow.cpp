@@ -1,5 +1,6 @@
 #include "MainWindow.hpp"
 
+#include "AddOnWindow.hpp"
 #include "BackupBanner.hpp"
 #include "BusyOverlay.hpp"
 #include "Exporter.hpp"
@@ -13,6 +14,7 @@
 #include "VfsModel.hpp"
 #include "HashWindow.hpp"
 #include "McpWindow.hpp"
+#include "MenuBar.hpp"
 #include "PreviewWindow.hpp"
 #include "TextureBrowser.hpp"
 #include "TextEditorWindow.hpp"
@@ -286,6 +288,10 @@ void MainWindow::buildActions()
     m_finishedAction->setVisible(false);
     connect(m_finishedAction, &QAction::triggered, this, [this] { showFinished(currentPackage()); });
 
+    m_addOnAction = new QAction(this); // (the same)
+    m_addOnAction->setVisible(false);
+    connect(m_addOnAction, &QAction::triggered, this, &MainWindow::useAddOn, Qt::QueuedConnection); // (it takes its own button away)
+
     m_editModeAction = new QAction(icons::editMode(), tr("Edit &Mode"), this);
     m_editModeAction->setCheckable(true);
     m_editModeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
@@ -321,6 +327,8 @@ void MainWindow::buildActions()
             [](bool on) { QSettings().setValue("session/reopenOnStartup", on); });
 
     // Menus
+    auto* bar = new MenuBar(this);
+    setMenuBar(bar);
     QMenu* file = menuBar()->addMenu(tr("&File"));
     file->addAction(m_openGameAction);
     file->addAction(m_openArchiveAction);
@@ -404,6 +412,15 @@ void MainWindow::buildActions()
                                     "and which name a number like 0x020ba8de stands for"));
     m_hashesAction->setEnabled(false);
     connect(m_hashesAction, &QAction::triggered, this, &MainWindow::showHashes);
+    m_addOnToolsAction = tools->addAction(icons::archive(), tr("Addon &Tools…"));
+    m_addOnToolsAction->setStatusTip(tr("Pack and unpack add-ons, and make new ones"));
+    m_addOnToolsAction->setVisible(false); // until a game is open that has add-ons
+    connect(m_addOnToolsAction, &QAction::triggered, this, [this] {
+        const AddOnHere here = currentAddOn();
+        showAddOnTools();
+        if (m_addOnWindow && here.tools && here.kind == AddOnHere::Kind::Convertible)
+            m_addOnWindow->convert(here.place);
+    });
     tools->addSeparator();
     QAction* mcp = tools->addAction(icons::theme(TI::NetworkWired, QStyle::SP_DriveNetIcon), tr("&AI Assistant (MCP)…"));
     mcp->setStatusTip(tr("Connect Claude, VS Code's Copilot or another AI assistant to this game"));
@@ -414,6 +431,7 @@ void MainWindow::buildActions()
                                      tr("&About %1").arg(appName()));
     connect(about, &QAction::triggered, this, &MainWindow::showAbout);
     help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+    buildUpdates(bar);
 
     // At the other end of the menu bar, which gives it the height it asks for: that of the bar, to be in the middle.
     auto* corner = new QWidget(this);
@@ -568,6 +586,7 @@ void MainWindow::buildUi()
     connect(m_folderView->banner(), &BackupBanner::backupRequested, this,
             [this] { backupNode(m_folderView->folder()); });
     m_folderView->addAction(m_backAction);
+    m_folderView->addHeaderButton(m_addOnAction, /*withText=*/true);
     m_folderView->addHeaderButton(m_finishedAction, /*withText=*/true);
     m_folderView->addHeaderButton(m_refreshAction);
 
@@ -1020,6 +1039,10 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         m_hashesAction->setEnabled(m_session && m_session->content.hashTool());
     if (m_mcpWindow)
         m_mcpWindow->setSession(m_session);
+    if (m_addOnWindow)
+        m_addOnWindow->setSession(m_session);
+    if (m_addOnToolsAction)
+        m_addOnToolsAction->setVisible(AddOnWindow::gameOf(m_games, m_session.get()) != nullptr);
     if (m_session) {
         std::vector<VfsModel::Root> roots{mainRoot(*m_session)};
         for (const auto& extra : m_session->extras)
@@ -1115,7 +1138,117 @@ void MainWindow::showForScreenshot(const QString& name)
     } else if (name == "mcp") {
         showMcp();
         m_mcpWindow->test();
+    } else if (name == "updates") {
+        showUpdates();
+    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2: its pages
+        showAddOnTools();
+        m_addOnWindow->showPage(name.mid(6).toInt());
     }
+}
+
+MainWindow::AddOnHere MainWindow::currentAddOn() const
+{
+    if (!m_session)
+        return {};
+    std::vector<const AddOnTools*> known;
+    for (const auto& game : m_games.games())
+        if (const AddOnTools* tools = game->addOnTools(); tools && (!m_session->game || m_session->game == game.get()))
+            known.push_back(tools);
+    if (known.empty())
+        return {};
+    const auto placeOf = [this](const VfsNode& node) {
+        if (node.kind() == VfsNode::Kind::Archive)
+            return node.isNestedArchive() ? std::filesystem::path() : node.diskPath();
+        if (const auto place = m_session->vfs.folderOnDisk(node); !place.empty())
+            return place;
+        for (const auto& extra : m_session->extras)
+            if (const auto place = extra->vfs->folderOnDisk(node); !place.empty())
+                return place;
+        return std::filesystem::path();
+    };
+    const auto nodes = selectedNodes();
+    for (const VfsNode* node = nodes.size() == 1 ? nodes.front() : m_folderView->folder(); node; node = node->parent()) {
+        if (!node->isContainer())
+            continue;
+        std::vector<std::string> names;
+        for (const auto& child : node->children())
+            names.push_back(child->name());
+        for (const AddOnTools* tools : known) {
+            const bool isConvertible = node->isBundle() && std::ranges::contains(tools->convertible(), extensionOf(node->diskPath()));
+            if (!isConvertible && !tools->isAddOn(names))
+                continue;
+            if (const auto place = placeOf(*node); !place.empty())
+                return {tools, place, isConvertible ? AddOnHere::Kind::Convertible
+                                      : node->kind() == VfsNode::Kind::Archive ? AddOnHere::Kind::File : AddOnHere::Kind::Folder};
+        }
+    }
+    return {};
+}
+
+void MainWindow::useAddOn()
+{
+    const AddOnHere here = currentAddOn();
+    if (!here.tools || m_loadWatcher->isRunning())
+        return;
+    if (here.kind == AddOnHere::Kind::Convertible) {
+        showAddOnTools();
+        m_addOnWindow->convert(here.place);
+        return;
+    }
+    const auto session = m_session;
+    const auto result = changeAddOn(this, *here.tools, session->game ? session->source : std::filesystem::path(), here.place);
+    if (!result || session != m_session)
+        return;
+    lookAtDisk(here.place, /*force=*/true);
+    showAddOn(result->path);
+    statusBar()->showMessage(tr("%1 is ready").arg(toQString(result->path.filename())), 8000);
+    if (!result->notes.empty()) {
+        QString text = tr("%1 is ready.").arg(toQString(result->path.filename()));
+        for (const std::string& note : result->notes)
+            text += QStringLiteral("\n\n") + toQString(note) + QLatin1Char('.');
+        QMessageBox::information(this, appName(), text);
+    }
+}
+
+void MainWindow::showAddOnTools()
+{
+    if (!AddOnWindow::gameOf(m_games, m_session.get()))
+        return;
+    if (!m_addOnWindow) {
+        m_addOnWindow = new AddOnWindow(m_games, this);
+        connect(m_addOnWindow, &AddOnWindow::changed, this, [this](const std::filesystem::path& path, const std::filesystem::path& from) {
+            refreshAfterEdit(from.empty() ? std::vector{path} : std::vector{path, from}, {}, nullptr);
+        });
+        connect(m_addOnWindow, &AddOnWindow::showRequested, this, [this](const std::filesystem::path& path) {
+            showAddOn(path);
+            activateWindow();
+        });
+        m_addOnWindow->setSession(m_session);
+    }
+    m_addOnWindow->show();
+    m_addOnWindow->raise();
+    m_addOnWindow->activateWindow();
+}
+
+void MainWindow::showAddOn(const std::filesystem::path& path)
+{
+    if (!m_session)
+        return;
+    std::error_code ec;
+    const auto inside = [&](const std::filesystem::path& folder) {
+        const auto relative = folder.empty() ? std::filesystem::path() : std::filesystem::relative(path, folder, ec);
+        return relative.empty() || *relative.begin() == ".." || *relative.begin() == "." ? QString() : toQString(std::filesystem::path(relative.generic_u8string()));
+    };
+    if (const QString place = inside(m_session->vfs.directory()); !place.isEmpty()) {
+        refreshAfterEdit({path}, place, nullptr);
+        return;
+    }
+    for (const auto& extra : m_session->extras)
+        if (const QString place = inside(extra->vfs->directory()); !place.isEmpty()) {
+            refreshAfterEdit({path}, toQString(extra->source) + QLatin1Char('|') + place, nullptr);
+            return;
+        }
+    openPath(toQString(path)); // it lies next to what is open
 }
 
 void MainWindow::showHashes()
@@ -1382,7 +1515,7 @@ std::vector<TextEditorWindow*> MainWindow::editorWindows() const
 
 bool MainWindow::isEditableText(const VfsNode* node, bool sniff) const
 {
-    if (!m_session || !node || !node->isFile())
+    if (!m_session || !node || !node->isFile() || !Vfs::lockReason(*node).empty())
         return false;
     const FileCategory category = m_session->content.fileTypes().lookup(node->name()).category;
     if (category == FileCategory::Text)
@@ -1627,14 +1760,18 @@ void MainWindow::setEditMode(bool on, bool confirm)
 
 void MainWindow::updateBackupBanner()
 {
-    // Only while editing is possible, and only for things that can actually be backed up.
-    const auto warningFor = [this](const VfsNode* node) {
-        const auto target = node && m_session ? backupTarget(*node) : std::filesystem::path{};
-        return m_editMode && !target.empty() && !hasBackup(*m_session, *node) ? toQString(target.filename()) : QString();
+    // Only in Edit Mode, and only for things that can actually be backed up.
+    const auto noticeFor = [this](const VfsNode* node) -> EditNotice {
+        const auto target = node && m_session && m_editMode ? backupTarget(*node) : std::filesystem::path{};
+        if (target.empty())
+            return {};
+        if (const QString lock = toQString(Vfs::lockReason(*node)); !lock.isEmpty())
+            return {.notBackedUp = {}, .locked = lock};
+        return {.notBackedUp = hasBackup(*m_session, *node) ? QString() : toQString(target.filename()), .locked = {}};
     };
-    m_folderView->banner()->setWarning(warningFor(m_folderView->folder()));
+    m_folderView->banner()->setNotice(noticeFor(m_folderView->folder()));
     for (PreviewWindow* w : previewWindows())
-        w->setBackupWarning(warningFor(w->node()));
+        w->setEditNotice(noticeFor(w->node()));
 }
 
 void MainWindow::backupNode(const VfsNode* node)
@@ -1964,6 +2101,8 @@ QString MainWindow::replaceRefusal(const VfsNode* node, const QString& file) con
         return tr("Nothing to replace");
     if (!m_editMode)
         return tr("Turn on Edit Mode (Ctrl+M) to replace files");
+    if (const QString lock = toQString(Vfs::lockReason(*node)); !lock.isEmpty())
+        return lock;
     if (!Vfs::canReplace(*node))
         return tr("%1 can't be replaced").arg(toQString(node->name()));
     const QString targetExt = toQString(extensionOf(node->name()));
@@ -2106,9 +2245,20 @@ void MainWindow::updateActions()
         const FileTypeInfo type = m_session->content.fileTypes().lookup(package->name());
         m_finishedAction->setText(type.category == FileCategory::Level     ? tr("Show Track in &3D")
                                   : type.category == FileCategory::Texture ? tr("Show &All Pictures")
+                                  : type.category == FileCategory::Audio   ? tr("Show &Details")
                                                                            : tr("Show Car in &3D"));
         m_finishedAction->setIcon(icons::forCategory(type.category));
         m_finishedAction->setToolTip(tr("What the files of this package make together, with its details beside it"));
+    }
+    const AddOnHere addOn = loading ? AddOnHere{} : currentAddOn();
+    m_addOnAction->setVisible(addOn.tools != nullptr);
+    if (addOn.tools) {
+        const bool isFolder = addOn.kind == AddOnHere::Kind::Folder;
+        m_addOnAction->setText(addOn.kind == AddOnHere::Kind::Convertible ? tr("Make an &Add-on…") : isFolder ? tr("Pack &Add-on") : tr("Unpack &Add-on"));
+        m_addOnAction->setIcon(isFolder ? icons::archive() : icons::folder());
+        m_addOnAction->setToolTip(addOn.kind == AddOnHere::Kind::Convertible ? tr("Convert it into an add-on for the game's plugin")
+                                  : isFolder ? tr("Make a single file of the add-on %1").arg(toQString(addOn.place.filename()))
+                                             : tr("Make a folder of the add-on %1").arg(toQString(addOn.place.filename())));
     }
     updateArchiveActions(busy, nodes);
     const VfsNode* folder = m_folderView->folder();
@@ -2126,6 +2276,7 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
     const VfsNode* node = treeNode();
     if (node && node->isBundle()) {
         menu.addAction(m_finishedAction);
+        menu.addAction(m_addOnAction);
         menu.addSeparator();
     } else if (node && node->isReadable()) {
         m_openAction->setText(tr("&Preview"));
@@ -2133,6 +2284,8 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
         menu.setDefaultAction(m_openAction);
         menu.addSeparator();
     }
+    if (!node || !node->isBundle())
+        menu.addAction(m_addOnAction); // (only there for an add-on)
     menu.addAction(m_extractAction);
     menu.addAction(m_exportAction);
     if (m_replaceFolderAction->isEnabled())
@@ -2171,6 +2324,7 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
         menu.setDefaultAction(m_openAction);
         if (node->isBundle())
             menu.addAction(m_finishedAction);
+        menu.addAction(m_addOnAction); // (only there for an add-on)
         menu.addSeparator();
     }
     if (nodes.size() == 1 && isEditableText(nodes.front(), /*sniff=*/true)) {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <map>
@@ -124,6 +125,23 @@ ByteBuffer encodeWav(const AudioClip& clip)
     return out;
 }
 
+namespace {
+
+constexpr std::uint16_t kPcm = 1, kFloat = 3, kExtensible = 0xFFFE;
+
+std::int16_t sampleAt(ByteSpan file, std::size_t at, std::uint16_t bits, bool isReal) noexcept
+{
+    if (isReal) {
+        const double value = bits == 32 ? double{loadScalar<float>(file, at)} : loadScalar<double>(file, at);
+        return value == value ? static_cast<std::int16_t>(std::lround(std::clamp(value, -1.0, 1.0) * 32767)) : std::int16_t{0};
+    }
+    if (bits == 8)
+        return static_cast<std::int16_t>((std::to_integer<int>(file[at]) - 128) * 256);
+    return static_cast<std::int16_t>(loadScalar<std::uint16_t>(file, at + bits / 8 - 2)); // the two upper bytes
+}
+
+} // namespace
+
 Result<AudioClip> decodeWav(ByteSpan file)
 {
     if (file.size() < 12 || std::memcmp(file.data(), "RIFF", 4) != 0 || std::memcmp(file.data() + 8, "WAVE", 4) != 0)
@@ -142,19 +160,16 @@ Result<AudioClip> decodeWav(ByteSpan file)
             clip.channels = loadScalar<std::uint16_t>(file, body + 2);
             clip.sampleRate = loadScalar<std::uint32_t>(file, body + 4);
             bits = loadScalar<std::uint16_t>(file, body + 14);
+            if (format == kExtensible && size >= 26) // the real one begins an identifier
+                format = loadScalar<std::uint16_t>(file, body + 24);
         } else if (std::memcmp(file.data() + p, "data", 4) == 0) {
-            if (format != 1 || (bits != 8 && bits != 16) || clip.channels == 0)
-                return fail(ErrorCode::Unsupported, "only 8/16-bit PCM wave files are supported (format {}, {} bits)",
-                            format, bits);
-            if (bits == 16) {
-                clip.samples.resize(size / 2);
-                for (std::size_t i = 0; i < clip.samples.size(); ++i)
-                    clip.samples[i] = static_cast<std::int16_t>(loadScalar<std::uint16_t>(file, body + 2 * i));
-            } else {
-                clip.samples.resize(size);
-                for (std::size_t i = 0; i < size; ++i)
-                    clip.samples[i] = static_cast<std::int16_t>((std::to_integer<int>(file[body + i]) - 128) << 8);
-            }
+            const bool isWhole = format == kPcm && (bits == 8 || bits == 16 || bits == 24 || bits == 32), isReal = format == kFloat && (bits == 32 || bits == 64);
+            if ((!isWhole && !isReal) || clip.channels == 0)
+                return fail(ErrorCode::Unsupported, "wave files of this kind aren't supported (format {}, {} bits)", format, bits);
+            const std::size_t width = bits / 8;
+            clip.samples.resize(size / width);
+            for (std::size_t i = 0; i < clip.samples.size(); ++i)
+                clip.samples[i] = sampleAt(file, body + i * width, bits, isReal);
             return clip;
         }
         p = body + size + (size & 1); // chunks are word aligned

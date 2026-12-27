@@ -1,11 +1,13 @@
 # 26Viewer desktop application (Qt 6 Widgets).
 
 # Svg is linked so deployment picks up the SVG icon engine plugin.
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Concurrent Svg OpenGLWidgets Multimedia MultimediaWidgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Concurrent Network Svg OpenGLWidgets Multimedia MultimediaWidgets)
 qt_standard_project_setup()
 
 qt_add_executable(viewer_app WIN32
     main.cpp
+    AddOnWindow.cpp
+    AddOnWindow.hpp
     AssetEditor.cpp
     AssetEditor.hpp
     BackupBanner.cpp
@@ -34,6 +36,9 @@ qt_add_executable(viewer_app WIN32
     MainWindow.hpp
     MainWindowArchives.cpp
     MainWindowRefresh.cpp
+    MainWindowUpdates.cpp
+    MenuBar.cpp
+    MenuBar.hpp
     PreviewWindow.cpp
     PreviewWindow.hpp
     SettingsDialog.cpp
@@ -46,6 +51,10 @@ qt_add_executable(viewer_app WIN32
     TextureBrowser.cpp
     TextureBrowser.hpp
     ToggleButton.hpp
+    Updater.cpp
+    Updater.hpp
+    UpdateWindow.cpp
+    UpdateWindow.hpp
     Theme.cpp
     Theme.hpp
     VfsModel.cpp
@@ -97,7 +106,7 @@ target_compile_definitions(viewer_app PRIVATE
     QT_DISABLE_DEPRECATED_UP_TO=0x060800)
 target_link_libraries(viewer_app PRIVATE
     viewer::core viewer::games viewer::options
-    Qt6::Widgets Qt6::Concurrent Qt6::Svg Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets)
+    Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Svg Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets)
 
 if(WIN32)
     get_target_property(_qmake Qt6::qmake IMPORTED_LOCATION)

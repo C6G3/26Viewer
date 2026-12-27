@@ -21,7 +21,7 @@ List supported games, inspect an archive, find textures, verify files, extract t
 26viewer-cli hash "[game folder]" VEH_MOD_VIPERACR
 ```
 
-Custom cars, tracks and skins (`.blurcar`, `.blurmap`, `.blurskin`): show what a file says about itself, list the files inside, copy out all of them or only some, or save its models as OBJ and its sounds as WAV:
+Custom cars, tracks, skins, power-up icons and music packs (`.blurcar`, `.blurmap`, `.blurskin`, `.blurpowerups`, `.blurmusic`): show what a file says about itself, list the files inside, copy out all of them or only some, or save its models as OBJ and its sounds as WAV:
 
 ```bash
 26viewer-cli info "My Car.blurcar"
@@ -29,6 +29,15 @@ Custom cars, tracks and skins (`.blurcar`, `.blurmap`, `.blurskin`): show what a
 26viewer-cli extract "My Car.blurcar" out/
 26viewer-cli extract "My Car.blurcar" out/ car.json
 26viewer-cli media "My Track.blurmap" "" out/
+```
+
+Add-ons for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns): list them, make a single `.pak` file of one or a folder again, or turn a `.blurcar` into an add-on. `26viewer-cli addon` alone lists every command:
+
+```bash
+26viewer-cli addon list "[game folder]"
+26viewer-cli addon pack "[game folder]" "My Car"
+26viewer-cli addon unpack "[game folder]" "My Car"
+26viewer-cli addon convert "[game folder]" "My Car.blurcar"
 ```
 
 ### GTA V (Legacy)
@@ -111,5 +120,6 @@ Restart the assistant after changing its configuration.
 | `export_model` | A model as `.glb` with its parts, materials and pictures, for Blender |
 | `pictures` | The pictures in a file (menu, badges, model textures): lists them, or writes them out as PNG |
 | `extract` | Copy files out to a folder |
+| `list_addons` | The add-ons in a game's folder for them, and what each brings (Blur) |
 
-These tools read custom cars, tracks and skins for Blur, too. When such a file lies outside the opened game, give the folder it is in as `other_folder`; wheels and scenery still come from the game. Ask, for example, *“What does the car in D:/Downloads/My Car.blurcar replace, and how fast is it?”*
+These tools read custom cars, tracks, skins, icons and music for Blur, too. When such a file lies outside the opened game, give the folder it is in as `other_folder`; wheels and scenery still come from the game. Ask, for example, *“What does the car in D:/Downloads/My Car.blurcar replace, and how fast is it?”*

@@ -77,12 +77,18 @@ Result<void> changeOnDisk(const std::filesystem::path& folder, const ArchivePlan
     return {};
 }
 
+std::unexpected<Error> cannotReplace(const VfsNode& node)
+{
+    const std::string lock = Vfs::lockReason(node);
+    return fail(ErrorCode::Unsupported, "{}", lock.empty() ? tr("This item can't be replaced.").toStdString() : lock + '.');
+}
+
 } // namespace
 
 Result<ReplacePlan> planReplace(const Session& session, const VfsNode& node, const QString& file)
 {
     if (!Vfs::canReplace(node))
-        return fail(ErrorCode::Unsupported, "{}", tr("This item can't be replaced.").toStdString());
+        return cannotReplace(node);
 
     const QString targetExt = toQString(extensionOf(node.name()));
     const QString sourceExt = QFileInfo(file).suffix().toLower();
@@ -104,7 +110,7 @@ Result<ReplacePlan> planReplaceData(const Session& session, const VfsNode& node,
                                     const QString& sourceName)
 {
     if (!Vfs::canReplace(node))
-        return fail(ErrorCode::Unsupported, "{}", tr("This item can't be replaced.").toStdString());
+        return cannotReplace(node);
 
     ReplacePlan plan;
     plan.node = &node;
@@ -165,7 +171,7 @@ QString backupDisplayName(const Session& session, const std::filesystem::path& b
 
 bool restoresSingleFile(const VfsNode& node) noexcept
 {
-    return node.isFile() && node.archive() != nullptr;
+    return node.isFile() && node.archive() && node.archive()->canReplace(); // (a locked archive only goes back as a whole)
 }
 
 QFuture<EditResult> startBackup(std::filesystem::path target, std::filesystem::path root)

@@ -378,4 +378,32 @@ std::string write(const Value& value)
     return out;
 }
 
+std::string writeIndented(const Value& value)
+{
+    std::string out;
+    const auto add = [&out](const auto& self, const Value& v, std::size_t depth) -> void {
+        const bool isList = v.isArray();
+        const std::size_t count = isList ? v.asArray().size() : v.asObject().size();
+        if (count == 0) {
+            writeValue(out, v);
+            return;
+        }
+        out.push_back(isList ? '[' : '{');
+        for (std::size_t i = 0; i < count; ++i) {
+            out += i ? ",\n" : "\n";
+            out.append(depth + 1, ' ');
+            if (!isList) {
+                writeString(out, v.asObject()[i].first);
+                out += ": ";
+            }
+            self(self, isList ? v.asArray()[i] : v.asObject()[i].second, depth + 1);
+        }
+        out.push_back('\n');
+        out.append(depth, ' ');
+        out.push_back(isList ? ']' : '}');
+    };
+    add(add, value, 0);
+    return out;
+}
+
 } // namespace viewer::json

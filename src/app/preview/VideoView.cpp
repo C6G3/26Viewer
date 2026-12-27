@@ -5,6 +5,8 @@
 #include <QAudioOutput>
 #include <QBuffer>
 #include <QComboBox>
+#include <QImage>
+#include <QPixmap>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMediaMetaData>
@@ -30,7 +32,7 @@ QString timeText(qint64 ms)
 
 VideoView::VideoView(QWidget* parent)
     : QWidget(parent), m_player(new QMediaPlayer(this)), m_audio(new QAudioOutput(this)),
-      m_video(new QVideoWidget(this)), m_info(new QLabel(this)), m_play(new QToolButton(this)),
+      m_video(new QVideoWidget(this)), m_cover(new QLabel(this)), m_title(new QLabel(this)), m_info(new QLabel(this)), m_play(new QToolButton(this)),
       m_stop(new QToolButton(this)), m_position(new QSlider(Qt::Horizontal, this)), m_time(new QLabel(this)),
       m_tracks(new QComboBox(this)), m_volume(new QSlider(Qt::Horizontal, this))
 {
@@ -78,6 +80,14 @@ VideoView::VideoView(QWidget* parent)
     layout->setSpacing(0);
     layout->addLayout(top);
     layout->addWidget(m_video, 1);
+    layout->addWidget(m_cover, 3);
+    layout->addWidget(m_title, 2);
+    m_cover->setAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+    m_title->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    m_title->setWordWrap(true);
+    m_title->setContentsMargins(16, 12, 16, 0);
+    m_cover->hide();
+    m_title->hide();
     layout->addLayout(controls);
 
     connect(m_play, &QToolButton::clicked, this, [this] {
@@ -102,6 +112,7 @@ VideoView::VideoView(QWidget* parent)
     connect(m_position, &QSlider::sliderMoved, m_player, [this](int ms) { m_player->setPosition(ms); });
     connect(m_player, &QMediaPlayer::tracksChanged, this, &VideoView::updateTracks);
     connect(m_player, &QMediaPlayer::metaDataChanged, this, &VideoView::updateTracks);
+    connect(m_player, &QMediaPlayer::metaDataChanged, this, &VideoView::updateSong);
     connect(m_tracks, &QComboBox::activated, this, [this](int index) { m_player->setActiveAudioTrack(index); });
     connect(m_volume, &QSlider::valueChanged, this, [this](int v) {
         m_audio->setVolume(static_cast<float>(v) / 100.0f);
@@ -114,6 +125,40 @@ VideoView::VideoView(QWidget* parent)
 VideoView::~VideoView()
 {
     clear();
+}
+
+void VideoView::setSong(const QString& name)
+{
+    m_song = name;
+    m_video->setVisible(name.isEmpty());
+    m_cover->setVisible(!name.isEmpty());
+    m_title->setVisible(!name.isEmpty());
+    updateSong();
+}
+
+void VideoView::updateSong()
+{
+    if (m_song.isEmpty())
+        return;
+    const QMediaMetaData about = m_player->metaData();
+    QImage cover = about.value(QMediaMetaData::CoverArtImage).value<QImage>();
+    if (cover.isNull())
+        cover = about.value(QMediaMetaData::ThumbnailImage).value<QImage>();
+    constexpr int kCover = 220, kSign = 96;
+    if (cover.isNull()) {
+        m_cover->setPixmap(icons::forCategory(FileCategory::Audio).pixmap(kSign, kSign));
+    } else {
+        const double ratio = devicePixelRatioF();
+        QPixmap picture = QPixmap::fromImage(cover.scaled(QSize(kCover, kCover) * ratio, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        picture.setDevicePixelRatio(ratio);
+        m_cover->setPixmap(picture);
+    }
+    const QString title = about.stringValue(QMediaMetaData::Title);
+    QStringList more;
+    for (const auto key : {QMediaMetaData::ContributingArtist, QMediaMetaData::AlbumTitle})
+        if (const QString text = about.stringValue(key); !text.isEmpty())
+            more << text.toHtmlEscaped();
+    m_title->setText(QStringLiteral("<b>%1</b><br>%2").arg((title.isEmpty() ? m_song : title).toHtmlEscaped(), more.join(QStringLiteral("  ·  "))));
 }
 
 void VideoView::setFile(const QString& path)
@@ -167,7 +212,7 @@ void VideoView::updateTracks()
     if (const QString codec = m_player->metaData().stringValue(QMediaMetaData::VideoCodec);
         !codec.isEmpty() && codec != QLatin1String("Unspecified"))
         parts << codec;
-    if (tracks.size() > 0)
+    if (tracks.size() > 0 && m_song.isEmpty())
         parts << tr("%n audio track(s)", nullptr, static_cast<int>(tracks.size()));
     m_info->setText(parts.join(QStringLiteral("  ·  ")));
 }

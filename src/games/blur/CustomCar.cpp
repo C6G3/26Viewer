@@ -229,6 +229,14 @@ public:
         return std::move(m_builder.mesh());
     }
 
+    /// Only the body that is in the file.
+    Result<Mesh> buildBody()
+    {
+        if (auto ok = addOwnBody(m_car["body_glb"].asString()); !ok)
+            return std::unexpected(ok.error());
+        return std::move(m_builder.mesh());
+    }
+
 private:
     void note(std::string text) { m_notes.push_back(std::move(text)); }
 
@@ -381,7 +389,21 @@ Result<Mesh> CustomCarDecoder::decodeWith(ByteSpan data, const DecompileContext&
     const auto file = MapBuilderFile::open(data, "blurcar");
     if (!file)
         return std::unexpected(file.error());
-    return CarBuilder(*file, context).build();
+    return customCar(*file, context);
+}
+
+Result<Mesh> customCar(const MapBuilderFile& car, const DecompileContext& context) { return CarBuilder(car, context).build(); }
+
+Result<Mesh> customCarBody(const MapBuilderFile& car) { return CarBuilder(car, {}).buildBody(); }
+
+Result<Mesh> gameCarOnWheels(const std::string& engineName, std::uint32_t paint, const DecompileContext& context)
+{
+    // A custom car that changes nothing.
+    const MapBuilderFile same{.kind = MapBuilderFile::Kind::Car,
+                              .zip = {},
+                              .content = json::Object{{"base", engineName}, {"paint", json::Array{std::format("#{:06x}", paint)}}},
+                              .info = {}};
+    return CarBuilder(same, context).build();
 }
 
 } // namespace viewer::games::blur

@@ -4,6 +4,7 @@ add_executable(viewer_tests
     test_bytes.cpp
     test_compression.cpp
     test_image.cpp
+    test_blur_addon.cpp
     test_blur_pak.cpp
     test_blur_chunks.cpp
     test_blur_animation.cpp
@@ -16,6 +17,7 @@ add_executable(viewer_tests
     test_gltf.cpp
     test_mcp.cpp
     test_media.cpp
+    test_self_update.cpp
     test_team.cpp
     test_text.cpp
     test_vfs.cpp

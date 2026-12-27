@@ -97,6 +97,10 @@ public:
     /// The picture file (.png, .jpg…) that stands for a bundle, like a car's logo. Empty: it has none.
     [[nodiscard]] virtual ByteBuffer emblem() const { return {}; }
 
+    /// Why this archive stays as it is: the game doesn't start with a change in it, say, or ignores it. canReplace() and
+    /// canChange() are false then. Nothing: there is no such reason.
+    [[nodiscard]] virtual std::string lockReason() const { return {}; }
+
     /// True if this format implements replace().
     [[nodiscard]] virtual bool canReplace() const noexcept { return false; }
 

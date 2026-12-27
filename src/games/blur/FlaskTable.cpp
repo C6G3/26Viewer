@@ -458,6 +458,18 @@ std::string unscrambleFlaskText(ByteSpan data)
     return out;
 }
 
+ByteBuffer scrambleFlaskText(std::string_view text)
+{
+    ByteBuffer out(text.size());
+    std::uint8_t key = 0xCC;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<std::uint8_t>(text[i]);
+        out[i] = static_cast<std::byte>(static_cast<std::uint8_t>(key - c) ^ 0xB3);
+        key = static_cast<std::uint8_t>(key + c - static_cast<std::uint8_t>(i));
+    }
+    return out;
+}
+
 Result<FlaskPack> readFlask(ByteSpan d)
 {
     if (d.size() < 0x48 || loadScalar<std::uint32_t>(d, 0) != kMagic)
@@ -695,18 +707,8 @@ std::string_view trimmed(std::string_view s)
 /// The bytes a block's texts are stored as.
 ByteBuffer storedText(const FlaskPack& pack, const std::string& text)
 {
-    ByteBuffer out(text.size());
-    if (pack.version != 2) {
-        std::memcpy(out.data(), text.data(), text.size());
-        return out;
-    }
-    std::uint8_t key = 0xCC;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        const auto c = static_cast<std::uint8_t>(text[i]);
-        out[i] = static_cast<std::byte>(static_cast<std::uint8_t>(key - c) ^ 0xB3);
-        key = static_cast<std::uint8_t>(key + c - static_cast<std::uint8_t>(i));
-    }
-    return out;
+    const ByteSpan plain = asBytes(text);
+    return pack.version == 2 ? scrambleFlaskText(text) : ByteBuffer(plain.begin(), plain.end());
 }
 
 } // namespace

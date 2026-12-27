@@ -109,6 +109,11 @@ Result<ByteBuffer> encodeSurface(const Image& image, PixelFormat format);
 /// The next smaller mip level: half the size, each pixel the average of 2x2.
 [[nodiscard]] Image halfSize(const Image& image);
 
+/// The picture at another size, smooth in both directions. See-through pixels don't colour their neighbours.
+[[nodiscard]] Image resized(const Image& image, std::uint32_t width, std::uint32_t height);
+/// The picture as large as it fits in the middle of a see-through one of this size.
+[[nodiscard]] Image fitted(const Image& image, std::uint32_t width, std::uint32_t height);
+
 /// Encodes `image` with `mipCount` levels, each made from the one before.
 Result<Surfaces> encodeSurfaces(const Image& image, PixelFormat format, std::uint32_t mipCount);
 

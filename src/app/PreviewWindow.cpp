@@ -190,9 +190,9 @@ void PreviewWindow::setEditMode(bool on)
         b->setEditMode(on);
 }
 
-void PreviewWindow::setBackupWarning(const QString& fileName)
+void PreviewWindow::setEditNotice(const EditNotice& notice)
 {
-    m_pane->setBackupWarning(fileName);
+    m_pane->setEditNotice(notice);
 }
 
 void PreviewWindow::setBackupInProgress(bool running)

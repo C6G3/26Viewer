@@ -1,6 +1,12 @@
 # Blur (Bizarre Creations, 2010)
 
 add_library(viewer_game_blur STATIC
+    AddOnCar.cpp
+    AddOnCopy.cpp
+    AddOnTexts.cpp
+    AddOnTexts.hpp
+    AddOns.cpp
+    AddOns.hpp
     Animation.cpp
     Animation.hpp
     AudioEntity.cpp
@@ -8,6 +14,14 @@ add_library(viewer_game_blur STATIC
     BafBank.cpp
     BafBank.hpp
     BlurGame.cpp
+    CarBody.cpp
+    CarBody.hpp
+    CarModel.cpp
+    CarModel.hpp
+    CarPicture.cpp
+    CarPicture.hpp
+    CarSound.cpp
+    CarSound.hpp
     ChunkFile.cpp
     ChunkFile.hpp
     CustomCar.cpp
@@ -16,14 +30,22 @@ add_library(viewer_game_blur STATIC
     HashTool.cpp
     HashTool.hpp
     FlaskTable.hpp
+    FlaskValues.cpp
+    FlaskValues.hpp
     FontFile.cpp
     FontFile.hpp
+    GameFiles.cpp
+    GameFiles.hpp
     Localisation.cpp
     Localisation.hpp
     MapBuilder.cpp
     MapBuilder.hpp
     MeshBuilder.cpp
     MeshBuilder.hpp
+    NewCar.cpp
+    OwnSounds.cpp
+    OwnSounds.hpp
+    NewCar.hpp
     ModelDecoder.cpp
     ModelDecoder.hpp
     Level.cpp
@@ -32,6 +54,10 @@ add_library(viewer_game_blur STATIC
     Physics.hpp
     PakArchive.cpp
     PakArchive.hpp
+    PakWriter.cpp
+    PakWriter.hpp
+    SceneStream.cpp
+    SceneStream.hpp
     TrackModel.cpp
     TrackModel.hpp
     TrackRoad.cpp

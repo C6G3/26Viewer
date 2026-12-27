@@ -103,7 +103,7 @@ the content too: one changed number breaks it. Checked with the public key that
 stands in `Blur.exe`: both signatures fit the untouched archives. No other archive
 has one.
 
-### Writing (replace) ✅ (format, `root.pak` in the game) / 🟡 (signed archives in the game)
+### Writing (replace) ✅
 
 `PakArchive::replace` keeps every other byte intact:
 
@@ -119,16 +119,27 @@ The record is patched last, so an interrupted write leaves the archive
 pointing at the old data. Both hashes are written exactly as the game
 computes them.
 
-Whether the game accepts a changed archive:
+What the game does with a changed archive in its folder `cache`, each one tried in the game (version 1.2, `Blur.exe` with 13,738,496
+bytes; the changed `gamedata.pak` also with the build of 28,898,304 bytes, which does the same):
 
-- `root.pak` (models, menu pictures; no signature): **yes**. Tried with a car model
-  edited in Blender, a whole new car in the place of another, its menu picture and a
-  maker's badge, written with `replace`.
-- `gamedata*.pak` (handling, names, paint colours, hinges, texts; signed): **no, as far as
-  the program can be read**. `Blur.exe` 1.2 checks the signature and refuses a changed
-  archive; [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) reports the same.
-  Not tried by us. `replace` keeps the archive itself right, but nobody can sign it again.
-  Other builds may differ.
+| Archive | Tried with | What happens |
+|---|---|---|
+| `root.pak` | a car's model in the place of another | it counts, also after the next start |
+| `boot.pak` | the model of the shield power-up | it counts |
+| `lut_rampak.pak` | the colour tables of the showroom | it counts |
+| `shaders-speed.pak` | red and blue exchanged at the end of 696 effects | it counts |
+| `root_streaming.pak` | the music of the menu | it counts |
+| `gamedata.pak` | a car's name | the game closes itself after five or six seconds, without a message and with exit code 0. With the original back in place it starts again |
+| `gamedata_boot.pak` | the text on the start screen, which `gamedata.pak` has, too; then all 48 files filled with nonsense | the game starts, shows the texts of `gamedata.pak` and races as always |
+
+The game never repairs or changes these files itself.
+
+`boot.pak` (718 files) and `lut_rampak.pak` (5) hold nothing but copies of files that `root.pak` has as well, and **the game takes
+the copies**: with a different model in each of the two, the one in `boot.pak` was in the race. A change of the same file in
+`root.pak` does nothing.
+
+So 26Viewer keeps `cache/gamedata.pak` and `cache/gamedata_boot.pak` read-only (`PakArchive::lockReason`) and refuses changes of the
+doubled files in `cache/root.pak` (`PakArchive::refusal`). The same archives in any other folder can be changed.
 
 A new archive with files of any kind can be written as well: `tools/make_pak.py` of the plugin project
 [BlurAddOns](https://github.com/C6G3/BlurAddOns) packs add-ons that way, and the game reads them.
@@ -286,6 +297,13 @@ car is silent. The game compiles all wirings once (0x549AE0) and then lets go of
   gives its speed, another its volume; parameter 3 of a looping sound is a volume in decibels.
 - Whenever a loop starts over, the game fades it in again: sample *n* plays at `1 − 0.9025^(⌊n / 64⌋ + 1)` of its volume
   (27 ms until it is nearly full). In a short loop that is heard as a beat; the game's own loops last a second and more.
+- **Sounds of one's own** (`OwnSounds.cpp`; heard in the game on 27 December 2026): what a car sounds like is in banks, so a recording takes
+  the place of the sounds in a copy of the bank, with the same names, as long and as loud as the game's. Loops for revs are called
+  `…_Engine_2695`, `…_exhaust_…`, `…_induction_…` (also `eng`, `ext`, `extA`, `ind`), and `…_decel` for a foot off the gas; a recording
+  made at 3000 revs is read 2695 / 3000 times as fast for that one. Every engine has exactly one bank with such loops. All that names the bank
+  is copied, too: the graphs (names inside them can only be exchanged for equally long ones), their `AudioObject`s, the wiring, the
+  proxy, and the lines in the list. Gear changes and pops are in `Car_Common.baf`, tyres in `Wheel_dry.baf`
+  (`dryWheelAudioEntity`).
 - `AudioGarageID` picks one of 42 engines from the one file all cars share in the garage. `AudioRPMLimit` seems to be the
   factor between the engine's revs and those of its sound: `limiterRPM` times it lies 0 to 10 % above the sound's highest
   loop in every car that has another value than 1.
@@ -945,7 +963,7 @@ of the names give the ids. A name that is in two tables has the same id in both
 `~crc32(name)`, moved on past ids in use (`newTextId`). Text names are what data
 tables can be edited with (`LocString = VEH_MOD_VIPERACR`).
 
-## `.blurcar`, `.blurmap`, `.blurskin` — files of Blur Map Builder ✅
+## `.blurcar`, `.blurmap`, `.blurskin`, `.blurpowerups`, `.blurmusic` — files of other mod tools ✅
 
 Not of the game: [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT licence) writes a car, a
 track or the skins of a car into one file, which players give to each other. Its source defines the format; what is said
@@ -961,8 +979,16 @@ turned into `_`.
 | `.blurcar` | `car.json` | `body/` (a `.glb`), `logo/`, `icon/` (pictures), `sounds/` (`.wav`) |
 | `.blurmap` | `map.json` | `picture_N.*` (menu picture, minimap), `imports/` (`.glb`, and `.glb.json` with what the program knows about each), `sky/`, `roadpic/` (pictures) |
 | `.blurskin` | `skins.json` (`car`, `made`, `pictures`: name of the car's picture → `{"on": true}`) | `pictures/<that name>.png` |
+| `.blurpowerups` | `icons.json` (`shunt`, `barge`, `shock`, `mine`, `nitro`, `shield`, `repair`, `bolt`, `bolt2`, `bolt1` → `{"file": "nitro.png", "warning": null}`) | `icons/<file>`: `nitro.png`, or `nitro.whole.png` with the card behind the icon |
+| `.blurmusic` | `manifest.json` (`"format": "blurmusic"`) | `playlists/00/…`, `menu/`, `start/` (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`) |
 
 `info.json` says when it was made; for a track also its name, its location and, under `settings`, the light.
+
+The last one isn't of the map builder but of [Blur Music Modder](https://github.com/Glowchaos98/BlurMusicModder) (`blurmusic.py`).
+Its `playlists` are lists of `{"name", "game_tracks", "loose", "tracks"}`, `menu` has a `mode` (`keep`, `add`, `replace`, `remove`) and
+`tracks`, and `start_screen` one song each for `opening`, `press_start`, `press_start_fill` and `loading`. Every song is
+`{"name", "entry", "size"}`, and the program refuses a pack in which one of the sizes is wrong. So 26Viewer keeps both descriptions in
+step when songs or icons are added, renamed, replaced or taken out.
 
 26Viewer writes the whole `.zip` anew when something in it changes. What wasn't changed keeps its place, its date and its
 packed data; new contents are deflated if that makes them smaller. The description has to stay, under its name and
@@ -994,6 +1020,33 @@ elements whose origin is the hub. The front of the rim with its spokes is in `mo
 other one, mostly called `m_Alloy`, is a blurred picture for when the wheel turns fast.
 
 Without `body_glb` the car looks like `base`, in the colours of `paint`.
+
+`sound_own` is a recording of an engine at steady revs (`sound_rpm` a minute, 3000 without it), and `sounds` names more recordings by
+kind (`supercharger`, `turbo_spool`, `turbo_bov`, `turbo_air`, `gear`, `gear_whine`, `gear_crunch`, `pops`, `damage`, `tyre_roll`,
+`tyre_skid`, `tyre_brake`, `tyre_spin`). See "Sounds of one's own" below.
+
+### What becomes of a car in an add-on
+
+`AddOnCar.cpp` makes an add-on for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns) of a `.blurcar`: the same car, but beside those
+of the game instead of in the place of one. Its numbers are worked out as in the map builder (`Cars.cs`): the bars in the menu go in a
+straight line from the least to the most that the cars of its class have, and each handling value from the least to the most of theirs.
+What was found on the way:
+
+- The tyres of a car are drawn as large as its `radius` in the handling, so whoever swaps wheels has to take that over, and scale the final
+  gear ratio alike, or the car drives slower or faster than before.
+- The driver's eyes are at about 0.9 × (height of the windows' upper edge) − 0.9, from the middle of the car (correlation 0.976 over all
+  cars): `DriverOffset.vy`.
+- A new `AmaxVehicle` needs `parentVehicle` null, `locStringFull` 0, `DoNotShowInGame` false and `Locked` false. The cars of a class
+  that others can be compared with are those of `MultiplayerConfig.vehicles`, 15 in each.
+- Wheels: passes 1 and 2 draw from the buffer that has only positions; the rows `g_LocalSpaceSHNode` in the extra table are named after
+  each wheel; pictures that are streamed lie in the package's levels from the largest to level 0. One model has a slip in a name
+  (`e_Tyre_RearRight` twice, the Lotus).
+- The showroom plays a rev from `audio/garageui.baf`, the engine at −8 dB and the exhaust at −3.4 dB. Their names there have no `_Race`,
+  and two engines have those of another one: `Race_V8_BB` → `Ford_V8_BB`, `Race_V10` → `Dodge_V10`.
+
+A copy of an add-on (`AddOnCopy.cpp`) gets names and numbers of its own everywhere, because the game and its plugins go by them: the
+car's `Name` with its models, all records and texts, the pictures for the menus, the banks and graphs of its sounds, and the live pictures
+that `BlurCef.ini` names.
 
 ### Tracks
 

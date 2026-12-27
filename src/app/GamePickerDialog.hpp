@@ -16,6 +16,8 @@ namespace viewer::app {
 
 /// Where the game was last time, else the first of its usual places that has it; empty if there is none.
 [[nodiscard]] QString knownFolder(const Game& game);
+/// Keeps `folder` as the one where it is installed.
+void rememberFolder(const Game& game, const QString& folder);
 
 /// Startup dialog: pick which game to browse and where it is installed.
 /// Remembers the last game and each game's folder between runs. A game whose

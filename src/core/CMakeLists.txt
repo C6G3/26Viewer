@@ -3,6 +3,7 @@
 # (command-line tools, tests, future front-ends).
 
 add_library(viewer_core STATIC
+    include/viewer/core/AddOns.hpp
     include/viewer/core/Animation.hpp
     include/viewer/core/Archive.hpp
     include/viewer/core/Audio.hpp
@@ -24,10 +25,13 @@ add_library(viewer_core STATIC
     include/viewer/core/Mesh.hpp
     include/viewer/core/Pack.hpp
     include/viewer/core/RandomAccessFile.hpp
+    include/viewer/core/SelfUpdate.hpp
     include/viewer/core/Text.hpp
     include/viewer/core/TextEdit.hpp
+    include/viewer/core/Trash.hpp
     include/viewer/core/Vfs.hpp
     include/viewer/core/Zip.hpp
+    src/AddOns.cpp
     src/Animation.cpp
     src/Archive.cpp
     src/Audio.cpp
@@ -51,8 +55,10 @@ add_library(viewer_core STATIC
     src/Pack.cpp
     src/Png.cpp
     src/RandomAccessFile.cpp
+    src/SelfUpdate.cpp
     src/Text.cpp
     src/TextEdit.cpp
+    src/Trash.cpp
     src/Vfs.cpp
     src/VfsBuilder.hpp
     src/VfsUpdate.cpp

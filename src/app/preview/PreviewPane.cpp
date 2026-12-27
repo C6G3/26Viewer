@@ -64,6 +64,7 @@ struct PreviewResult {
     QString textInfo; ///< "UTF-16 LE · CRLF"
     bool decompiled = false;   ///< Text made from a binary file…
     bool recompilable = false; ///< …whose edited values can be written back (Edit).
+    bool isLocked = false;     ///< It is in an archive that stays as it is.
     bool textTruncated = false;
     qint64 textLimit = 0; ///< Settings: text shown up to this many bytes.
 
@@ -79,6 +80,7 @@ struct PreviewResult {
     QString bankError;
 
     bool isVideo = false;
+    bool isSong = false;  ///< Of isVideo: there is nothing to see.
     QString videoFile;     ///< On disk: streamed from there.
     QByteArray videoData;  ///< Packed in an archive: played from memory.
 
@@ -219,6 +221,9 @@ void decodeTextInto(PreviewResult& r, ByteSpan data, const std::string& name)
     r.hasText = true;
 }
 
+/// Sounds that the system's own player can play.
+constexpr std::array<std::string_view, 5> kSongs{"mp3", "flac", "ogg", "m4a", "wav"};
+
 /// `limits`: the preview sizes from Settings (read on the UI thread).
 std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, const VfsNode* node, quint64 generation,
                                            AppSettings limits)
@@ -233,7 +238,7 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
     const FileTypeInfo type = session->content.fileTypes().lookup(node->name());
 
     // Audio banks and videos can be hundreds of MB: read only what's needed.
-    if (type.category == FileCategory::Audio || type.category == FileCategory::Video) {
+    if ((type.category == FileCategory::Audio || type.category == FileCategory::Video) && !node->isBundle()) {
         auto source = Vfs::source(*node);
         if (!source) {
             r->error = toQString(source.error().message);
@@ -247,6 +252,16 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
         r->bytes = QByteArray(reinterpret_cast<const char*>(head->data()), static_cast<qsizetype>(head->size()));
         r->truncated = (*source)->size() > head->size();
         const ByteSpan header = ByteSpan(*head).first(std::min<std::size_t>(head->size(), 4096));
+        const auto play = [&] {
+            r->isVideo = true;
+            if (!node->diskPath().empty() && !node->archive()) {
+                r->videoFile = toQString(node->diskPath());
+            } else if ((*source)->size() <= limits.packedPreviewLimit()) {
+                if (auto all = (*source)->read(0, static_cast<std::size_t>((*source)->size())))
+                    r->videoData = QByteArray(reinterpret_cast<const char*>(all->data()),
+                                              static_cast<qsizetype>(all->size()));
+            }
+        };
         if (type.category == FileCategory::Audio) {
             if (const SoundBankFormat* format = session->content.findSoundBankFormat(ext, header)) {
                 r->bankRebuildable = format->canRebuild() && ext != "wav";
@@ -254,18 +269,14 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
                     r->bank = std::shared_ptr<const SoundBank>(std::move(*bank));
                 else
                     r->bankError = toQString(bank.error().message);
+            } else if (std::ranges::contains(kSongs, ext)) {
+                r->isSong = true;
+                play();
             } else {
                 r->bankError = QObject::tr("This audio format isn't supported yet.");
             }
         } else {
-            r->isVideo = true;
-            if (!node->diskPath().empty()) {
-                r->videoFile = toQString(node->diskPath());
-            } else if ((*source)->size() <= limits.packedPreviewLimit()) {
-                if (auto all = (*source)->read(0, static_cast<std::size_t>((*source)->size())))
-                    r->videoData = QByteArray(reinterpret_cast<const char*>(all->data()),
-                                              static_cast<qsizetype>(all->size()));
-            }
+            play();
         }
         return r;
     }
@@ -347,12 +358,13 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
     r->bytes = QByteArray(reinterpret_cast<const char*>(data->data()), static_cast<qsizetype>(data->size()));
 
     // Text: a decompiler's reading of a binary file, or the file itself
+    r->isLocked = !Vfs::lockReason(*node).empty();
     if (const TextDecompiler* decompiler = session->content.findDecompiler(ext, span)) {
         if (auto text = decompiler->decompileWith(span, session->vfs.decompileContext(*node))) {
             r->text = toQString(*text);
             r->hasText = true;
             r->decompiled = true;
-            r->recompilable = decompiler->canRecompile();
+            r->recompilable = decompiler->canRecompile() && !r->isLocked;
             r->syntax = decompiler->syntax();
             r->textInfo = r->recompilable ? QObject::tr("%1, decompiled (Edit to change values)").arg(toQString(decompiler->name()))
                                           : QObject::tr("%1, decompiled (read-only)").arg(toQString(decompiler->name()));
@@ -715,6 +727,7 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
             m_video = new VideoView(this);
             m_previewStack->addWidget(m_video);
         }
+        m_video->setSong(result.isSong && m_node ? toQString(m_node->name()) : QString());
         if (!result.videoFile.isEmpty())
             m_video->setFile(result.videoFile);
         else
@@ -745,7 +758,7 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
         if (result.textTruncated)
             info += tr("  ·  showing the first %1").arg(QLocale().formattedDataSize(result.textLimit));
         m_text->setText(result.text, result.syntax, info, again);
-        m_text->setEditButtonVisible(!result.decompiled || result.recompilable);
+        m_text->setEditButtonVisible(!result.isLocked && (!result.decompiled || result.recompilable));
         m_previewStack->setCurrentWidget(m_text);
     } else {
         hasPreview = false;
@@ -757,7 +770,9 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
         else if (!result.fontError.isEmpty())
             showMessage(tr("Could not read the font: %1").arg(result.fontError));
         else if (result.isVideo)
-            showMessage(tr("This video is too large to play from inside an archive. Extract it instead."));
+            showMessage(tr("This file is too large to play from inside an archive. Extract it instead."));
+        else if (!result.details.empty() && result.imageError.isEmpty())
+            showMessage(tr("Open one of the files in it to see or hear it."));
         else
             showMessage(result.imageError.isEmpty()
                             ? tr("No visual preview for this file type yet.\nSee the Structure and Hex tabs.")
@@ -778,9 +793,9 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
     emit previewReady();
 }
 
-void PreviewPane::setBackupWarning(const QString& fileName)
+void PreviewPane::setEditNotice(const EditNotice& notice)
 {
-    m_banner->setWarning(fileName);
+    m_banner->setNotice(notice);
 }
 
 void PreviewPane::setBackupInProgress(bool running)

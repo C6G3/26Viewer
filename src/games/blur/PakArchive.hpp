@@ -4,7 +4,10 @@
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <array>
+#include <functional>
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace viewer::games::blur {
@@ -23,7 +26,12 @@ public:
     PropertyList describeEntry(std::size_t index) const override;
     PropertyList describe() const override;
 
-    bool canReplace() const noexcept override { return true; }
+    /// Two of the game's own archives: Blur refuses the one and ignores the other when they are changed. (Tried in the game;
+    /// docs/formats/blur.md, "Writing".) The same files in any other folder can be changed.
+    std::string lockReason() const override { return m_lock; }
+    bool canReplace() const noexcept override { return m_lock.empty(); }
+    /// The game takes some files of its root.pak from another archive, so that a change here does nothing.
+    std::string refusal(std::size_t index, ByteSpan data) const override;
     /// Appends the newly encoded data at the end of the archive and re-points
     /// the entry's record at it (other entries are untouched).
     Result<ReplaceReport> replace(std::size_t index, ByteSpan data) const override;
@@ -56,6 +64,8 @@ private:
     /// A file the way it lies in this archive.
     Result<ByteBuffer> encode(ByteSpan data) const;
     [[nodiscard]] std::string storageName() const;
+    /// Finds out whether this is one of the archives that the game opens, and what that means for changes.
+    void lookAtPlace();
 
     std::unique_ptr<RandomAccessFile> m_file;
     std::vector<ArchiveEntry> m_entries;
@@ -68,6 +78,8 @@ private:
     std::uint32_t m_entryStride = 0;
     std::uint32_t m_directoryCount = 0;
     std::uint32_t m_nameTableSize = 0;
+    std::string m_lock;
+    std::map<std::string, std::string, std::less<>> m_takenFrom; ///< Path -> the archive with the copy that counts.
 };
 
 /// Registers PakArchive with the content registry.

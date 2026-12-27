@@ -476,16 +476,18 @@ TEST_CASE("Reading .glb: materials")
     const ByteBuffer picture = test::jpegPicture();
     const auto mesh = mesh::fromGlb(squareGlb(R"("meshes": [{"primitives": [
         {"attributes": {"POSITION": 0}, "indices": 2, "material": 0}, {"attributes": {"POSITION": 0}, "indices": 2, "material": 1},
-        {"attributes": {"POSITION": 0}, "indices": 2, "material": 2}, {"attributes": {"POSITION": 0}, "indices": 2}]}],
+        {"attributes": {"POSITION": 0}, "indices": 2, "material": 2}, {"attributes": {"POSITION": 0}, "indices": 2},
+        {"attributes": {"POSITION": 0}, "indices": 2, "material": 3}]}],
         "materials": [
             {"name": "Chrome", "pbrMetallicRoughness": {"baseColorFactor": [1, 0.5, 0, 1], "metallicFactor": 1, "roughnessFactor": 0.1}},
             {"name": "Glass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.25]}},
-            {"name": "Badge", "alphaMode": "MASK", "emissiveFactor": [1, 1, 1], "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+            {"name": "Badge", "alphaMode": "MASK", "emissiveFactor": [1, 1, 1], "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+            {"name": "Window", "extensions": {"KHR_materials_transmission": {"transmissionFactor": 1}}}],
         "textures": [{"source": 0}], "images": [{"name": "logo", "bufferView": 2, "mimeType": "image/jpeg"}],
         "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}])",
                                               picture));
     REQUIRE(mesh);
-    REQUIRE(mesh->parts.size() == 4);
+    REQUIRE(mesh->parts.size() == 5);
     const Mesh::Part &chrome = mesh->parts[0], &glass = mesh->parts[1], &badge = mesh->parts[2];
     CHECK(chrome.material == "Chrome");
     CHECK(chrome.color == 0xFFBC00); // half the light is a value of 188 on the screen
@@ -498,6 +500,7 @@ TEST_CASE("Reading .glb: materials")
     CHECK(glass.alpha == Mesh::Part::Alpha::Opaque);
     CHECK(badge.alpha == Mesh::Part::Alpha::CutOut);
     CHECK(badge.surface->glow > 0.5f);
+    CHECK(mesh->parts[4].surface->opacity == Approx(0.2)); // light goes through it
     REQUIRE(mesh->textures.size() == 1);
     CHECK(mesh->textures[0].name == "logo");
     CHECK(mesh->textures[0].image.width == 16);

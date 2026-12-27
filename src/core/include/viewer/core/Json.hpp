@@ -67,5 +67,7 @@ private:
 /// The value as compact JSON on one line (non-ASCII written as UTF-8; control
 /// characters escaped), as JSON-RPC over a stream needs.
 [[nodiscard]] std::string write(const Value& value);
+/// The same to be read by people: every member and item on a line of its own.
+[[nodiscard]] std::string writeIndented(const Value& value);
 
 } // namespace viewer::json

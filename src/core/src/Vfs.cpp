@@ -524,6 +524,12 @@ bool Vfs::canReplace(const VfsNode& node) noexcept
     return !node.diskPath().empty();
 }
 
+std::string Vfs::lockReason(const VfsNode& node)
+{
+    const VfsNode* archive = node.kind() == VfsNode::Kind::Archive ? &node : node.container();
+    return archive && archive->archive() ? archive->archive()->lockReason() : std::string();
+}
+
 fs::path Vfs::editTarget(const VfsNode& node)
 {
     if (node.archive())
@@ -533,6 +539,8 @@ fs::path Vfs::editTarget(const VfsNode& node)
 
 Result<ReplaceReport> Vfs::replace(const VfsNode& node, ByteSpan data) const
 {
+    if (const std::string lock = lockReason(node); !lock.empty())
+        return fail(ErrorCode::Unsupported, "{}", lock);
     if (!canReplace(node))
         return fail(ErrorCode::Unsupported, "'{}' cannot be replaced", node.name());
 

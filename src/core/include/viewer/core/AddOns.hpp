@@ -1,0 +1,120 @@
+#pragma once
+
+#include "viewer/core/Error.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace viewer {
+
+/// Something new for a game that takes no file of the game away: a folder of its own, or the same in a single file. A plugin
+/// brings it into the game.
+struct AddOn {
+    std::filesystem::path path;
+    std::string name;      ///< Its folder's, or its file's without the ending.
+    std::string about;     ///< What it brings, if that can be read: "Bugatti Chiron Pur Sport".
+    bool isPacked = false; ///< A single file.
+    bool isOff = false;    ///< Switched off: the game leaves it out.
+    std::uint64_t size = 0;
+    std::size_t files = 0;
+};
+
+/// Takes an add-on away. Says what went wrong, or nothing.
+using AddOnRemover = std::function<std::string(const std::filesystem::path&)>;
+
+/// Where a new add-on goes.
+struct AddOnTarget {
+    std::filesystem::path folder;
+    bool packed = false; ///< As a single file.
+    /// For one that is there already under the same name, in either form: it goes when the new one is complete. Without this,
+    /// that is an error (ErrorCode::Exists).
+    AddOnRemover replace;
+};
+
+struct AddOnResult {
+    std::filesystem::path path;
+    std::vector<std::string> notes; ///< What is worth knowing about it, one line each.
+    bool isComplete = true;         ///< Everything that the original has is in it.
+};
+
+/// Something of the game that a new add-on can start as.
+struct AddOnStart {
+    std::string id;    ///< For AddOnTools::create().
+    std::string name;  ///< "Dodge Viper ACR"
+    std::string group; ///< "Class A"
+};
+
+/// What can be done with the add-ons of one game (Game::addOnTools). Every function leaves what it reads as it is.
+class AddOnTools {
+public:
+    using Progress = std::function<void(const std::string& what)>;
+
+    virtual ~AddOnTools() = default;
+
+    /// Where the game's plugin looks for add-ons.
+    [[nodiscard]] virtual std::filesystem::path folder(const std::filesystem::path& install) const = 0;
+    /// The ending of an add-on in a single file, without the dot: "pak".
+    [[nodiscard]] virtual std::string packedExtension() const = 0;
+    /// Whether a folder or an archive is an add-on, by the names of what is directly in it. This is quick, for a menu; look()
+    /// reads it.
+    [[nodiscard]] virtual bool isAddOn(const std::vector<std::string>& names) const = 0;
+    /// Everything that lies there, by name.
+    [[nodiscard]] virtual std::vector<AddOn> list(const std::filesystem::path& install) const = 0;
+    /// What is known about the add-on at this place, wherever that is. Nothing: it is none.
+    [[nodiscard]] virtual std::optional<AddOn> look(const std::filesystem::path& place) const = 0;
+
+    /// Makes a single file of an add-on in a folder, and checks that everything is in it.
+    [[nodiscard]] virtual Result<AddOnResult> pack(const std::filesystem::path& from, const AddOnTarget& to,
+                                                   const Progress& progress = {}) const = 0;
+    /// Makes a folder of an add-on in a single file.
+    [[nodiscard]] virtual Result<AddOnResult> unpack(const std::filesystem::path& from, const AddOnTarget& to,
+                                                     const Progress& progress = {}) const = 0;
+
+    /// The endings of files that can be made into add-ons, without the dot.
+    [[nodiscard]] virtual std::vector<std::string> convertible() const { return {}; }
+    /// What that is, in a sentence for the user.
+    [[nodiscard]] virtual std::string aboutConverting() const { return {}; }
+    /// Makes an add-on of such a file, under its name. The game has to be there: parts of it can be the game's.
+    [[nodiscard]] virtual Result<AddOnResult> convert(const std::filesystem::path& install, const std::filesystem::path& from,
+                                                      const AddOnTarget& to, const Progress& progress = {}) const
+    {
+        (void)install, (void)from, (void)to, (void)progress;
+        return fail(ErrorCode::Unsupported, "this game's add-ons can't be made of other files");
+    }
+
+    /// What a new add-on can start as: things of the game, and its add-ons.
+    [[nodiscard]] virtual Result<std::vector<AddOnStart>> starts(const std::filesystem::path& install) const
+    {
+        (void)install;
+        return std::vector<AddOnStart>();
+    }
+    /// The same for an add-on that lies anywhere. An error says why none can start as this one.
+    [[nodiscard]] virtual Result<AddOnStart> asStart(const std::filesystem::path& place) const
+    {
+        (void)place;
+        return fail(ErrorCode::Unsupported, "add-ons for this game can't be started here");
+    }
+    /// A new add-on called `name`: `start` as the game has it, and a file or a description for everything one can add. One that
+    /// starts as another add-on gets all that is in there, under names of its own.
+    [[nodiscard]] virtual Result<AddOnResult> create(const std::filesystem::path& install, const std::string& start,
+                                                     const std::string& name, const AddOnTarget& to,
+                                                     const Progress& progress = {}) const
+    {
+        (void)install, (void)start, (void)name, (void)to, (void)progress;
+        return fail(ErrorCode::Unsupported, "add-ons for this game can't be started here");
+    }
+};
+
+/// Turns an add-on into its other form, a folder into a file and a file into a folder. There is one of it afterwards: the new one
+/// goes into the game's folder for add-ons, and an original that lies in there is given to `remove`. An original anywhere else
+/// stays. Without a game (`install` is empty) the new one goes next to it. With `replace`, `remove` gets another one of the same
+/// name, too. When something can't be taken away, a note says so.
+[[nodiscard]] Result<AddOnResult> changeForm(const AddOnTools& tools, const std::filesystem::path& install, const std::filesystem::path& place,
+                                             bool replace, const AddOnRemover& remove, const AddOnTools::Progress& progress = {});
+
+} // namespace viewer

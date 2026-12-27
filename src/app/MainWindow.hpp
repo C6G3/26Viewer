@@ -72,6 +72,8 @@ public:
     /// file in %APPDATA%). Returns false if there is nothing to reopen or the
     /// user turned the option off.
     bool reopenLastSession();
+    /// At the start: looks for a newer version, and gets it if the user wants that to go by itself.
+    void lookForUpdates();
 
     /// Edit Mode unlocks replacing/restoring (off at every start).
     /// With `confirm`, the user must accept a warning before it turns on.
@@ -162,10 +164,31 @@ private:
     void goToPath();
     /// Edit > Settings.
     void showSettings();
+    /// The add-on for a game's plugin (Game::addOnTools) that is selected, or the one the open folder lies in, wherever it is on
+    /// the disk; also a file that can become one.
+    struct AddOnHere {
+        enum class Kind { Folder, File, Convertible };
+        const AddOnTools* tools = nullptr; ///< Null: there is none.
+        std::filesystem::path place;
+        Kind kind = Kind::Folder;
+    };
+    [[nodiscard]] AddOnHere currentAddOn() const;
+    /// Packs or unpacks it, or offers to convert it.
+    void useAddOn();
+    /// Tools ▸ Addon Tools…: packing, unpacking and making add-ons (one, kept). Only games that have add-ons have it.
+    void showAddOnTools();
+    /// Goes to an add-on that was made just now.
+    void showAddOn(const std::filesystem::path& path);
     /// Tools ▸ Hashes…: the game's names <-> numbers window (one, kept).
     void showHashes();
     /// Tools ▸ AI Assistant (MCP)…: how to connect an assistant to the MCP server (one, kept).
     void showMcp();
+    /// "Updates" in the menu bar, green with a dot when there is a newer version.
+    void buildUpdates(class MenuBar* bar);
+    void showUpdates();
+    /// Tells the user that 26Viewer closes for the new version, and does that. With `seconds` it goes on by itself.
+    void offerRestart(int seconds);
+    void restartForUpdate();
 
     // Text editing (TextEditorWindow)
     /// Whether `node` can be opened in the text editor; with `sniff`, files of
@@ -311,9 +334,15 @@ private:
     const GameRegistry& m_games;
     ThemeManager& m_theme;
     std::shared_ptr<Session> m_session;
+    class AddOnWindow* m_addOnWindow = nullptr;
+    QAction* m_addOnToolsAction = nullptr;
+    QAction* m_addOnAction = nullptr; ///< See useAddOn.
     class HashWindow* m_hashWindow = nullptr;
     QAction* m_hashesAction = nullptr;
     class McpWindow* m_mcpWindow = nullptr;
+    class Updater* m_updater = nullptr;
+    class UpdateWindow* m_updateWindow = nullptr;
+    QAction* m_updatesAction = nullptr;
     QFutureWatcher<LoadResult>* m_loadWatcher;
     QFutureWatcher<ExtractSummary>* m_extractWatcher;
     QFutureWatcher<EditResult>* m_editWatcher;

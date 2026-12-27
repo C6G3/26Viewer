@@ -82,7 +82,7 @@ namespace audio {
 /// A RIFF/WAVE file (16-bit PCM) holding `clip`.
 [[nodiscard]] ByteBuffer encodeWav(const AudioClip& clip);
 
-/// Reads 8/16-bit PCM .wav files.
+/// Reads .wav files with whole numbers of 8 to 32 bits or real ones, as programs for recording write them.
 Result<AudioClip> decodeWav(ByteSpan file);
 
 /// File names (without ".wav") for a bank's sounds when exported to a folder:

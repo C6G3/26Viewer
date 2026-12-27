@@ -3,17 +3,19 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QStyle>
 
 namespace viewer::app {
 
 BackupBanner::BackupBanner(QWidget* parent)
     : QFrame(parent), m_text(new QLabel(this)), m_button(new QPushButton(tr("Back Up Now"), this))
 {
-    // A fixed red reads as a warning in both light and dark themes, so it
-    // deliberately ignores the palette.
+    // Fixed colours read the same in both light and dark themes, so they
+    // deliberately ignore the palette.
     setObjectName(QStringLiteral("backupBanner"));
     setStyleSheet(QStringLiteral(
         "QFrame#backupBanner { background: #C42B1C; border-radius: 6px; }"
+        "QFrame#backupBanner[locked=\"true\"] { background: #5B6068; }"
         "QFrame#backupBanner QLabel { color: white; }"
         "QFrame#backupBanner QPushButton { background: white; color: #C42B1C; border: none;"
         "  border-radius: 4px; padding: 5px 14px; font-weight: 600; }"
@@ -31,15 +33,23 @@ BackupBanner::BackupBanner(QWidget* parent)
     connect(m_button, &QPushButton::clicked, this, &BackupBanner::backupRequested);
 }
 
-void BackupBanner::setWarning(const QString& fileName)
+void BackupBanner::setNotice(const EditNotice& notice)
 {
-    if (fileName.isEmpty()) {
+    const bool isLocked = !notice.locked.isEmpty();
+    if (!isLocked && notice.notBackedUp.isEmpty()) {
         hide();
         return;
     }
-    m_text->setText(tr("<b>⚠ %1 is not backed up.</b><br>Changes made in Edit Mode can't be undone "
-                       "without a backup.")
-                        .arg(fileName.toHtmlEscaped()));
+    if (property("locked").toBool() != isLocked) {
+        setProperty("locked", isLocked);
+        style()->unpolish(this); // (its colour goes by that)
+        style()->polish(this);
+    }
+    m_button->setVisible(!isLocked);
+    m_text->setText(isLocked ? tr("<b>Read-only.</b> %1.").arg(notice.locked.toHtmlEscaped())
+                             : tr("<b>⚠ %1 is not backed up.</b><br>Changes made in Edit Mode can't be undone "
+                                  "without a backup.")
+                                   .arg(notice.notBackedUp.toHtmlEscaped()));
     show();
 }
 

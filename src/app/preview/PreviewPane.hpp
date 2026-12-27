@@ -18,6 +18,7 @@ class QTreeWidget;
 namespace viewer::app {
 
 class BackupBanner;
+struct EditNotice;
 class BusyOverlay;
 class DetailsPanel;
 class HexPanel;
@@ -61,8 +62,8 @@ public:
     [[nodiscard]] const VfsNode* node() const noexcept { return m_node; }
     [[nodiscard]] const std::shared_ptr<Session>& session() const noexcept { return m_session; }
 
-    /// Shows the red "not backed up" banner for `fileName`; an empty name hides it.
-    void setBackupWarning(const QString& fileName);
+    /// The banner above the file: it isn't backed up, or can't be changed.
+    void setEditNotice(const EditNotice& notice);
     /// Disables the banner's button while a backup is running.
     void setBackupInProgress(bool running);
     /// Poses the shown model with the animation file at `virtualPath`, at

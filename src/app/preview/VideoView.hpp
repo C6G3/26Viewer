@@ -16,12 +16,16 @@ namespace viewer::app {
 
 /// Video preview (Bink .bik and anything else FFmpeg can play) with play /
 /// pause, seeking, volume and audio-track selection (Blur's movies carry
-/// separate music / voice tracks).
+/// separate music / voice tracks). Songs (.mp3, .ogg…) play in it, too, with their
+/// cover and title in place of a picture.
 class VideoView : public QWidget {
     Q_OBJECT
 public:
     explicit VideoView(QWidget* parent = nullptr);
     ~VideoView() override;
+
+    /// What comes next is a song called `name`; empty: a video.
+    void setSong(const QString& name);
 
     /// Plays a file on disk.
     void setFile(const QString& path);
@@ -32,10 +36,14 @@ public:
 private:
     void updateTracks();
     void updateTime();
+    void updateSong();
 
     QMediaPlayer* m_player;
     QAudioOutput* m_audio;
     QVideoWidget* m_video;
+    QLabel* m_cover;
+    QLabel* m_title;
+    QString m_song; ///< The file's name.
     QBuffer* m_buffer = nullptr;
     QByteArray m_data;
 

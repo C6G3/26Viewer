@@ -14,10 +14,13 @@
 #include "Team.hpp"
 #include "TextEdits.hpp"
 
+#include "viewer/core/AddOns.hpp"
+#include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Json.hpp"
 #include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 #include "viewer/core/Text.hpp"
+#include "viewer/core/Trash.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -277,6 +280,8 @@ struct Server::State {
         const VfsNode* archive = f.kind() == VfsNode::Kind::Archive ? &f : f.container();
         if (!archive || !archive->archive())
             return {};
+        if (const std::string lock = Vfs::lockReason(f); !lock.empty())
+            return fail(ErrorCode::Unsupported, "{}", lock);
         if (const std::string warning = archive->archive()->changeWarning(); !warning.empty())
             return fail(ErrorCode::Unsupported, "{} (the tool copy_to_mods makes that copy)", warning);
         if (findBackup(archive->diskPath(), opened.vfs().backupRoot()).empty())
@@ -362,6 +367,8 @@ struct Server::State {
     }
 
     void addTools();
+    /// For games whose plugin takes add-ons.
+    void addAddOnTools(const AddOnTools& addOns);
 };
 
 void Server::State::addTools()
@@ -883,6 +890,8 @@ void Server::State::addTools()
             return std::format("extracted {} file(s) into {}{}", done, utf8(outDir), problems);
         });
 
+    if (const AddOnTools* addOns = opened.game() ? opened.game()->addOnTools() : nullptr)
+        addAddOnTools(*addOns);
     if (!options.allowEdits)
         return;
 
@@ -1129,6 +1138,100 @@ void Server::State::addTools()
             if (now && *now == *before)
                 return std::format("no change: {} is as it was when it was backed up", (*f)->virtualPath());
             return write(**f, *before);
+        });
+}
+
+void Server::State::addAddOnTools(const AddOnTools& addOns)
+{
+    static const auto throwAway = [](const fs::path& path) {
+        const auto done = moveToTrash(path);
+        return done ? std::string() : done.error().message;
+    };
+    static const auto said = [](const AddOnResult& made) {
+        std::string out = std::format("made {}", utf8(made.path));
+        for (const std::string& note : made.notes)
+            out += "\nnote: " + note;
+        return out;
+    };
+    // An add-on by its name in the game's folder for them, or by its whole path.
+    const auto placeOf = [this, &addOns](const std::string& text) {
+        const fs::path path = pathOf(text), folder = addOns.folder(opened.target());
+        std::error_code ec;
+        if (path.is_absolute() || fs::exists(folder / path, ec))
+            return path.is_absolute() ? path : folder / path;
+        return folder / pathOf(text + "." + addOns.packedExtension());
+    };
+
+    add("list_addons", "List the game's add-ons",
+        "The add-ons in the game's folder for them: what each brings, whether it is a folder or a single file, and its size. With "
+        "bases, what a new one can start as instead (for make_addon): the cars of the game and of its add-ons, with their ids.",
+        schema({{"bases", "boolean", "List what a new add-on can start as"}, {"filter", "string", "Only names with this in them (* stands for anything)"}}), false,
+        [this, &addOns](const Value& a) -> Result<std::string> {
+            const std::string filter = a["filter"].asString();
+            std::string out;
+            if (a["bases"].asBool()) {
+                const auto starts = addOns.starts(opened.target());
+                if (!starts)
+                    return std::unexpected(starts.error());
+                for (const AddOnStart& start : *starts)
+                    if (passes(start.id + " " + start.name, filter))
+                        out += std::format("{}  |  {}  |  {}\n", start.id, start.name, start.group);
+                return out.empty() ? "nothing with that name" : "id  |  name  |  group\n" + out;
+            }
+            for (const AddOn& addOn : addOns.list(opened.target()))
+                if (passes(addOn.name + " " + addOn.about, filter))
+                    out += std::format("{}  |  {}  |  {}, {}{}\n", addOn.name, addOn.about, addOn.isPacked ? "single file" : "folder", formatSize(addOn.size),
+                                       addOn.isOff ? ", switched off" : "");
+            return std::format("In {}:\n{}", utf8(addOns.folder(opened.target())), out.empty() ? "(none)" : out);
+        });
+
+    if (!options.allowEdits)
+        return;
+    add("pack_addon", "Pack or unpack an add-on",
+        std::format("Turns an add-on's folder into a single file (.{0}), or such a file into a folder. There is one of it afterwards: the new one is in the "
+                    "game's folder for add-ons, and the original goes into the Recycle Bin if it was there. One from anywhere else stays.",
+                    addOns.packedExtension()),
+        schema({{"addon", "string", "Its name (see list_addons), or a full path"}, {"replace", "boolean", "Another one of its name may go into the Recycle Bin"}}, {"addon"}),
+        true, [this, &addOns, placeOf](const Value& a) -> Result<std::string> {
+            const auto made = changeForm(addOns, opened.target(), placeOf(a["addon"].asString()), a["replace"].asBool(), throwAway);
+            if (!made)
+                return std::unexpected(made.error());
+            opened.reload();
+            return said(*made);
+        });
+
+    std::string endings;
+    for (const std::string& ending : addOns.convertible())
+        endings += (endings.empty() ? "." : ", .") + ending;
+    add("make_addon", "Make a new add-on",
+        std::format("Makes an add-on of one of the game's cars, of another add-on, or of a file ({}). It has names of its own, so the game can have it beside "
+                    "what it started as, and a file or a description for everything one can add. Its README.txt lists them.",
+                    endings),
+        schema({{"from", "string", "The id of a car or add-on (list_addons with bases), or the full path of an add-on or a file"},
+                {"name", "string", "What it is called. (A converted file keeps its own name.)"},
+                {"out_dir", "string", "Where it goes, full path. Without this: the game's folder for add-ons"},
+                {"packed", "boolean", "As a single file instead of a folder"},
+                {"replace", "boolean", "Another one of its name may go into the Recycle Bin"}},
+               {"from"}),
+        true, [this, &addOns, placeOf](const Value& a) -> Result<std::string> {
+            const std::string from = a["from"].asString(), name = a["name"].asString(), out = a["out_dir"].asString();
+            const fs::path target = out.empty() ? addOns.folder(opened.target()) : pathOf(out).lexically_normal();
+            if (!target.is_absolute())
+                return fail(ErrorCode::InvalidFormat, "out_dir: give the full path");
+            const AddOnTarget to{target, a["packed"].asBool(), a["replace"].asBool() ? AddOnRemover(throwAway) : AddOnRemover()};
+            std::error_code ec;
+            auto made = [&]() -> Result<AddOnResult> {
+                if (std::ranges::contains(addOns.convertible(), extensionOf(pathOf(from))))
+                    return addOns.convert(opened.target(), pathOf(from), to);
+                if (name.empty())
+                    return fail(ErrorCode::InvalidFormat, "name: a new add-on needs one");
+                const fs::path base = placeOf(from);
+                return addOns.create(opened.target(), fs::exists(base, ec) ? utf8(base) : from, name, to);
+            }();
+            if (!made)
+                return std::unexpected(made.error());
+            opened.reload();
+            return said(*made);
         });
 }
 

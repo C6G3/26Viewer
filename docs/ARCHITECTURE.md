@@ -39,7 +39,8 @@ is what lets new games reuse everything that isn't specific to them.
 | `TextureDictionaryFormat` | Files with several textures. `canRebuild()`: they can be written anew, so textures may change size, come and go. |
 | `FileTypeRegistry` | Extension → description + `FileCategory` (drives icons and previewers). |
 | `ContentRegistry` | Holds all of the above for a session. Built-ins first, then the game's; lookups go newest-first so a game can override a global handler. |
-| `Game` | A game module: `info()`, `detectInstall(dir)`, `suggestInstallPaths()`, `registerContent(registry)`; `loadOrder(path)` when a file can be in several places, `modCopyOf(file)` when changed archives belong somewhere else. |
+| `Game` | A game module: `info()`, `detectInstall(dir)`, `suggestInstallPaths()`, `registerContent(registry)`; `loadOrder(path)` when a file can be in several places, `modCopyOf(file)` when changed archives belong somewhere else, `addOnTools()` when a plugin brings add-ons into it. |
+| `AddOnTools` | What can be done with one game's add-ons: list, pack, unpack, convert, create. See below. |
 | `GameRegistry` | Games compiled into this build. |
 | `Vfs` / `VfsNode` | The browsable tree. Mirrors the install folder; recognised archives become expandable nodes, also those inside others (`container()` is the archive around a node). `findByName` finds a file anywhere, the one the game would use. |
 
@@ -62,6 +63,27 @@ it is. *Export* takes a bundle with a model as that model.
 Some files in an archive can't hold just anything: a `.blurcar` with a mistake in its `car.json` wouldn't open any more.
 `Archive::refusal(index, data)` says so beforehand, and `replace()` and `change()` refuse the same. The text editor
 shows the reason and goes to the line it names.
+
+### Add-ons: something new beside the game's own
+
+`Game::addOnTools()` is null for most games. For the others, `core/AddOns.hpp` says what a front end can offer: `list()` and `look()` (is this
+folder or file an add-on, and what does it bring), `pack()` and `unpack()`, `convert()` for the files of other tools, `starts()` and
+`create()` for new ones. No game has a page of its own in the app: *Tools ▸ Addon Tools* (`AddOnWindow`), `26viewer-cli addon` and the MCP
+tools `list_addons`, `pack_addon` and `make_addon` are only there while a game with add-ons is open.
+
+Nothing in there deletes: an add-on that is in the way goes to a function the caller gives (`AddOnTarget::replace`), which puts it into the
+Recycle Bin (`Trash`). A new one is written under another name first and takes its place when it is complete. `changeForm()` adds what
+the user expects of packing: afterwards there is one of it.
+
+Blur's (`src/games/blur`): `AddOns` is packing, `AddOnCar` converting and creating, `AddOnCopy` an add-on made of another one, `AddOnTexts` the
+files that explain themselves. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
+`filesOf()` makes the files of it. `GameFiles` reads an installed game without the whole of it being open. `FlaskValues` reads and writes
+records of the data tables as JSON, or gives a whole table other names without touching the rest (`renamedFlask`: for records in which
+several fields point at one thing, which values can't say). `CarModel` changes 3D models, over `SceneStream`, which writes every scene of
+the game back byte for byte.
+
+Add-ons come from anywhere, so everything that reads one runs inside `guarded()`: whatever is wrong with it becomes an error with a
+reason. A test breaks an add-on at random places a few hundred times over (`BLUR_DAMAGE=5000` for a longer look).
 
 ### Global vs game-specific
 
@@ -158,6 +180,9 @@ The Properties tab says how long each step took ("Opened in").
   (`x64/vehicles.rpf`) becomes an archive in the archive, so a mod can be laid out on the disk just as it
   ends up. An archive in an archive is changed in the file on disk that holds both; everything that has this
   file open shares one object (GTA V: `RpfFile`). `wastedBytes()` and `compact()` get rid of the gaps.
+- **Archives that stay as they are**: `Archive::lockReason()` says why changing one does no good (Blur closes itself with a changed
+  `gamedata.pak`), and `canReplace()` is false then. The app shows the reason in a grey banner, takes away *Edit* and *Replace*, and
+  the CLI and the MCP server answer with it. It goes by where the file is: a copy in another folder can be changed.
 - **A game's own archives**: `Archive::changeWarning()` says why one had better stay as it is, and
   `Game::modCopyOf()` where a copy goes instead. The app asks (`MainWindow::settleOriginal`), the MCP server
   refuses, the CLI wants `--anyway`. All of the window's part is in `MainWindowArchives.cpp`.
@@ -177,6 +202,26 @@ The Properties tab says how long each step took ("Opened in").
   decoded file's own name, for one that another file lists by its name. `MeshDecoder::decodeWith` receives it too, so a
   format split over two files (a Blur level's `.levelrender` + `.levelstream`)
   opens from either one.
+
+## Updates
+
+`Updater` asks GitHub for the releases of 26Viewer (`api.github.com/repos/C6G3/26Viewer/releases`), at most once a day when the app
+starts, and keeps the answer in the cache folder. *Updates* in the menu bar (`UpdateWindow`, `MainWindowUpdates.cpp`) is green with a dot
+when there is a newer one. How that takes the place of this one depends on how this one came onto the PC (`Updater::copy()`):
+
+- **Installed** (`Uninstall.exe` lies beside it): it runs the new setup with `/UPDATE`, which waits until the app has ended, uninstalls the old version,
+  installs the new one without asking anything, and starts it (`packaging/26Viewer.nsi`).
+- **Unpacked** (`files.txt` lies beside it): `core/SelfUpdate.hpp` unpacks the new `.zip` beside the old files, moves those into a folder of
+  their own (a running program can't be overwritten, but renamed) and the new ones into their places. If anything goes wrong,
+  everything moves back. What `files.txt` doesn't name is the user's and stays. The next start clears the old files away.
+- **Anything else**, such as a build of one's own: the button leads to the page on GitHub.
+
+A download counts when its size and its SHA-256 are those that GitHub names. Settings are in `%APPDATA%` and stay. Before it closes, the app
+says so (`RestartDialog`); with *Install updates automatically* it goes on by itself after 30 seconds, but never without asking about
+unsaved texts.
+
+To try it out, `VIEWER_UPDATE_SOURCE` names another list of releases, on a server of one's own; the setup takes another name with
+`makensis -DAPP=…`.
 
 ## AI assistants (`src/mcp`)
 

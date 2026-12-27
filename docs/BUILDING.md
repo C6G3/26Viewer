@@ -75,7 +75,8 @@ installer):
 cmake --build --preset release --target installer
 ```
 
-`dist/` then has `26Viewer-<version>-windows-x64-setup.exe` and `26Viewer-<version>-windows-x64.zip`. The installer is
+`dist/` then has `26Viewer-<version>-windows-x64-setup.exe` and `26Viewer-<version>-windows-x64.zip` (updates look for releases with these
+names, see [Architecture](ARCHITECTURE.md#updates)). The installer is
 for the current user and needs no administrator (`packaging/26Viewer.nsi`).
 
 ## Making a release

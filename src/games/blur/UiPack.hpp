@@ -16,4 +16,14 @@ public:
     Result<ByteBuffer> replace(ByteSpan data, std::size_t index, const image::Surfaces& surfaces) const override;
 };
 
+/// A picture for the menus.
+struct UiPicture {
+    std::string name;
+    Image image;
+    bool premultiplied = false; ///< Its colours are stored by how solid they are, as those of the cars.
+};
+
+/// A pack with these pictures, uncompressed, each with one smaller level.
+[[nodiscard]] Result<ByteBuffer> writeUiPack(std::span<const UiPicture> pictures);
+
 } // namespace viewer::games::blur

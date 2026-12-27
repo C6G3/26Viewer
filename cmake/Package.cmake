@@ -5,8 +5,9 @@
 #   <OUT_DIR>/26Viewer-<version>-windows-x64.zip         the same files, unzip and run
 #
 # Steps: install the app into a clean folder (cmake --install, which also
-# deploys Qt and the DLLs), list its files for the uninstaller, run makensis
-# on packaging/26Viewer.nsi, zip the folder.
+# deploys Qt and the DLLs), list its files for the uninstaller and for updates
+# (files.txt, see core/SelfUpdate.hpp), run makensis on packaging/26Viewer.nsi,
+# zip the folder.
 #
 # Inputs: BUILD_DIR, OUT_DIR, VERSION, MAKENSIS (may be NOTFOUND: zip only),
 #         NSI, ICON, LICENSE
@@ -26,6 +27,9 @@ endif()
 # The uninstall list: every file, then every folder deepest first (RMDir only
 # removes empty folders, so nothing the user added is lost).
 file(GLOB_RECURSE _files LIST_DIRECTORIES false RELATIVE "${_stage}" "${_stage}/*")
+list(APPEND _files "files.txt")
+list(JOIN _files "\n" _text)
+file(WRITE "${_stage}/files.txt" "${_text}\n")
 file(GLOB_RECURSE _all LIST_DIRECTORIES true RELATIVE "${_stage}" "${_stage}/*")
 set(_dirs ${_all})
 list(REMOVE_ITEM _dirs ${_files})

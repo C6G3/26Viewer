@@ -45,6 +45,11 @@ QString knownFolder(const Game& game)
     return {};
 }
 
+void rememberFolder(const Game& game, const QString& folder)
+{
+    QSettings().setValue(settingsKey(game), folder);
+}
+
 GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     : QDialog(parent), m_games(games), m_list(new QListWidget(this)), m_path(new QLineEdit(this)),
       m_status(new QLabel(this)), m_open(nullptr)
@@ -188,9 +193,8 @@ void GamePickerDialog::browse()
 void GamePickerDialog::accept()
 {
     if (const Game* game = selectedGame()) {
-        QSettings settings;
-        settings.setValue("games/last", toQString(game->info().id));
-        settings.setValue(settingsKey(*game), m_path->text().trimmed());
+        QSettings().setValue("games/last", toQString(game->info().id));
+        rememberFolder(*game, m_path->text().trimmed());
     }
     QDialog::accept();
 }

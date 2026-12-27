@@ -51,9 +51,9 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
    - [x] Backups kept in `<game>/backup/` (same layout; old `.bak` files still recognised);
      Restore Original on a file inside an archive puts back just that file
    - [x] Test replaced Blur files in-game, normal archives: a car model edited in Blender works
-   - [ ] The same for the signed gamedata archives: blocked. Version 1.2 of `Blur.exe` checks
-     `gamedata.sig` and refuses a changed archive (read in the program, not tried;
-     `docs/formats/blur.md`, "Writing")
+   - [x] Every archive of Blur tried in the game with a change in it (`docs/formats/blur.md`, "Writing"): five
+     count, the game closes itself with a changed `gamedata.pak` and ignores `gamedata_boot.pak`. Those two are
+     read-only now, with the reason above them
    - [x] Batch replace: Edit ▸ Replace from Folder (`Ctrl+Shift+R`) matches a folder laid out like the
      selected folder / archive by path; unchanged files left alone, suspect files skipped and listed
 5. [x] Path bar above the list (clickable breadcrumb) and View ▸ Go to Path… (`Ctrl+L`): type or paste
@@ -71,6 +71,8 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
     in, files extracted / exported at once, preview size limits
 11. [x] Release workflow: tag `vX.Y.Z` → CI checks it matches the version, builds, tests, packages `dist/` → zip
     attached to a GitHub Release with generated notes (docs/BUILDING.md, "Making a release")
+12. [x] Updates: *Updates* in the menu bar lists the releases on GitHub with what is new in each, downloads the newest one and
+    installs it, also by itself if the user wants that (docs/ARCHITECTURE.md, "Updates")
 
 ## Phase 4 — Deeper Blur support
 
@@ -114,7 +116,7 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
    - [x] Text ids shown and typed as names (`VEH_MOD_VIPERACR`); new texts added to `.loc` tables
    - [x] Hashes window / `26viewer-cli hash`: text names, ids and archive path hashes both ways
    - [ ] New or deleted records; first item of an empty list of links
-   - [ ] Test edited gamedata in-game: blocked by the signature (Phase 3, 4b)
+   - [x] Test edited gamedata in-game: the game doesn't take it (Phase 3, 4b)
    - [ ] `.aid` AI route data
 6. [x] UI files (`cache/root.pak/ui/`): `.ipf` vector layouts (75: icon sheets, HUD, minimaps
    — drawn as pictures, items side by side with their names), `ui_font_eur.dat` (font atlas
@@ -151,6 +153,15 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
     - [ ] The rims on the game's own cars, too: they are files of their own (`models/vehicles/wheels`)
     - [x] Tracks: road, bridges, branches, hills, ramps, objects, power-ups; the road checked against the map builder's code
     - [ ] The sky, pictures on the road, and what the map builder adds by itself (lamps, arrow boards, arches)
+    - [x] Power-up icons (`.blurpowerups`) and music packs (`.blurmusic`, of Blur Music Modder): shown, played, edited, their
+      descriptions kept in step
+12. [x] Addon Tools, while a game with add-ons is open (`core/AddOns.hpp`)
+    - [x] An add-on's folder becomes a `.pak` and back, from the list, for the one that is open, or from anywhere
+    - [x] A `.blurcar` becomes an add-on: body, wheels, stats, logo, picture, engine; its own recordings are heard in a race. Driven in
+      the game on 27 Dec 2026
+    - [x] A new add-on from one of the game's cars or from another add-on, with a file or a description for everything one can
+      add. Raced on 27 Dec 2026, the copy beside its original in a network of two
+    - [ ] Tracks: not planned, Blur Map Builder does that well
 
 ## Phase 5 — Multi-game platform
 

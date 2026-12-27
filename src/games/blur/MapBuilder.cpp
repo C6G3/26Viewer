@@ -1,11 +1,13 @@
-// Files that Blur Map Builder writes for other players. Each is a .zip:
+// Files that Blur Map Builder and Blur Music Modder write for other players. Each is a .zip:
 //
 //   .blurcar    car.json, info.json; body/ (its .glb), logo/, icon/ (pictures), sounds/ (.wav)
 //   .blurmap    map.json, info.json; picture_N.png (menu picture, minimap), imports/ (.glb, and what the map builder
 //               knows about each in .glb.json), sky/, roadpic/ (pictures)
 //   .blurskin   skins.json; pictures/ (.png)
+//   .blurpowerups  icons.json, info.json; icons/ (.png: "nitro.png", or "nitro.whole.png" with the card behind it)
+//   .blurmusic  manifest.json; playlists/00/, menu/, start/ (.mp3, .wav, .flac, .ogg, .m4a)
 //
-// The format is defined by the program's source (csharp/src/Bmb.Core: Packs.cs, Ui.cs "Share").
+// The formats are defined by the programs' sources (csharp/src/Bmb.Core: Packs.cs, Ui.cs "Share"; BlurMusicModder/blurmusic.py).
 
 #include "MapBuilder.hpp"
 
@@ -34,9 +36,21 @@ struct KindInfo {
     std::string_view name;
     std::string_view content; ///< The file in it that says everything.
 };
-constexpr std::array<KindInfo, 3> kKinds{{{"blurcar", "Custom car", "car.json"},
+constexpr std::array<KindInfo, 5> kKinds{{{"blurcar", "Custom car", "car.json"},
                                           {"blurmap", "Custom track", "map.json"},
-                                          {"blurskin", "Car skins", "skins.json"}}};
+                                          {"blurskin", "Car skins", "skins.json"},
+                                          {"blurpowerups", "Power-up icons", "icons.json"},
+                                          {"blurmusic", "Music pack", "manifest.json"}}};
+
+/// What the map builder calls the power-ups, and what players do.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 10> kPowerUps{{{"shunt", "Shunt"},
+    {"barge", "Barge"}, {"shock", "Shock"}, {"mine", "Mine"}, {"nitro", "Nitro"}, {"shield", "Shield"}, {"repair", "Repair"},
+    {"bolt", "Bolt"}, {"bolt2", "Bolt (2 left)"}, {"bolt1", "Bolt (1 left)"}}};
+
+constexpr std::array<std::string_view, 5> kSongs{"mp3", "wav", "flac", "ogg", "m4a"};
+/// Music for the start of the game: its place in the description, and in words.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kStart{
+    {{"opening", "the opening"}, {"press_start", "the start screen"}, {"press_start_fill", "after a key is pressed"}, {"loading", "loading"}}};
 
 const KindInfo& infoOf(Kind kind) noexcept
 {
@@ -195,6 +209,140 @@ PropertyList describeSkins(const MapBuilderFile& file)
     return out;
 }
 
+PropertyList describePowerUps(const MapBuilderFile& file)
+{
+    PropertyList out;
+    std::string names;
+    for (const auto& [key, name] : kPowerUps)
+        if (const json::Value& icon = file.content[key]; icon.isObject())
+            names += (names.empty() ? "" : ", ") + std::string(name) + (icon["file"].asString().ends_with(".whole.png") ? " (with its card)" : "");
+    out.push_back({"Icons for", names.empty() ? "nothing" : names});
+    addMade(out, file.info);
+    return out;
+}
+
+std::string songs(std::size_t count) { return std::format("{} song{}", count, count == 1 ? "" : "s"); }
+
+PropertyList describeMusic(const MapBuilderFile& file)
+{
+    const json::Value& pack = file.content;
+    PropertyList out;
+    if (const std::string author = pack["author"].asString(); !author.empty())
+        out.push_back({"By", author});
+    for (const json::Value& list : pack["playlists"].asArray()) {
+        const std::string name = list["loose"].asBool() ? "Songs without a playlist" : list["name"].asString("Playlist");
+        out.push_back({name, list["game_tracks"].asBool() ? "the game's own songs" : songs(list["tracks"].asArray().size())});
+    }
+    if (const json::Value& menu = pack["menu"]; menu.isObject()) {
+        const std::string mode = menu["mode"].asString();
+        const std::string count = songs(menu["tracks"].asArray().size());
+        out.push_back({"Menu music", mode == "add" ? count + ", besides the game's" : mode == "replace" ? count + " instead of the game's"
+                                     : mode == "remove" ? "none" : "the game's own"});
+    }
+    std::string start;
+    for (const auto& [slot, name] : kStart)
+        if (pack["start_screen"][slot].isObject())
+            start += (start.empty() ? "" : ", ") + std::string(name);
+    if (!start.empty())
+        out.push_back({"Other music", "for " + start});
+    if (const std::string made = pack["created"].asString(); !made.empty())
+        out.push_back({"Made", made});
+    return out;
+}
+
+// ---- Descriptions that list the files ------------------------------------------------------------------
+
+json::Value songAt(const ZipFile::Entry& entry)
+{
+    return json::Object{{"name", fileName(entry.path)}, {"entry", entry.path}, {"size", entry.size}};
+}
+
+/// Blur Music Modder takes a pack only when its description has every song with its right size. So that follows the files: a
+/// song that is gone is taken off the list, and a new one is put on the list of the folder it lies in.
+json::Value musicInStep(const ZipFile& zip, json::Value pack)
+{
+    std::vector<std::string> known;
+    const auto kept = [&](const json::Array& tracks) {
+        json::Array out;
+        for (json::Value track : tracks)
+            if (const ZipFile::Entry* entry = zip.find(track["entry"].asString()); entry && !track["entry"].asString().empty()) {
+                track.set("entry", entry->path);
+                track.set("size", entry->size);
+                known.push_back(entry->path);
+                out.push_back(std::move(track));
+            }
+        return out;
+    };
+    json::Array playlists;
+    std::vector<std::string> folders;
+    for (json::Value list : pack["playlists"].asArray()) {
+        const std::string entry = list["tracks"].asArray().empty() ? "" : list["tracks"].asArray().front()["entry"].asString();
+        folders.push_back(entry.empty() ? std::format("playlists/{:02}", playlists.size()) : entry.substr(0, entry.rfind('/')));
+        list.set("tracks", kept(list["tracks"].asArray()));
+        playlists.push_back(std::move(list));
+    }
+    json::Value menu = pack["menu"], start = pack["start_screen"];
+    json::Array menuSongs = kept(menu["tracks"].asArray());
+    for (const auto& [slot, name] : kStart)
+        if (start[slot].isObject()) {
+            const json::Array one = kept({start[slot]});
+            start.set(slot, one.empty() ? json::Value() : one.front());
+        }
+
+    for (const ZipFile::Entry& entry : zip.entries()) {
+        if (std::ranges::contains(known, entry.path) || !std::ranges::contains(kSongs, extensionOf(entry.path)))
+            continue;
+        const std::string folder = entry.path.substr(0, entry.path.rfind('/')), small = toLower(entry.path);
+        if (small.starts_with("menu/")) {
+            menuSongs.push_back(songAt(entry));
+        } else if (small.starts_with("start/")) {
+            if (const std::string slot = stem(small); std::ranges::contains(kStart, slot, &std::pair<std::string_view, std::string_view>::first))
+                start.set(slot, songAt(entry));
+        } else if (small.starts_with("playlists/")) {
+            const auto list = std::ranges::find(folders, folder);
+            if (list == folders.end()) {
+                folders.push_back(folder);
+                playlists.push_back(json::Object{{"name", fileName(folder)}, {"game_tracks", false}, {"loose", false}, {"tracks", json::Array{songAt(entry)}}});
+            } else {
+                json::Value& to = playlists[static_cast<std::size_t>(list - folders.begin())];
+                json::Array tracks = to["tracks"].asArray();
+                tracks.push_back(songAt(entry));
+                to.set("tracks", std::move(tracks));
+                to.set("game_tracks", false);
+            }
+        }
+    }
+    std::erase_if(playlists, [](const json::Value& list) { return list["tracks"].asArray().empty() && !list["game_tracks"].asBool(); });
+    pack.set("playlists", std::move(playlists));
+    const bool hasSongs = !menuSongs.empty();
+    if (hasSongs || menu.isObject()) {
+        const std::string mode = menu["mode"].asString("keep");
+        if (hasSongs != (mode == "add" || mode == "replace"))
+            menu.set("mode", hasSongs ? "add" : "keep");
+        menu.set("tracks", std::move(menuSongs));
+        pack.set("menu", std::move(menu));
+    }
+    if (start.isObject())
+        pack.set("start_screen", std::move(start));
+    return pack;
+}
+
+/// The map builder takes the pictures that icons.json names.
+json::Value powerUpsInStep(const ZipFile& zip, json::Value icons)
+{
+    json::Object out;
+    for (const auto& [key, name] : kPowerUps)
+        for (const char* ending : {".png", ".whole.png"})
+            if (const std::string file = std::string(key) + ending; zip.find("icons/" + file)) {
+                json::Value icon = icons[key];
+                if (icon["file"].asString() != file)
+                    icon = json::Object{{"file", file}, {"warning", nullptr}};
+                std::erase_if(out, [&](const auto& other) { return other.first == key; });
+                out.emplace_back(std::string(key), std::move(icon));
+            }
+    return out;
+}
+
 // ---- Pictures ------------------------------------------------------------------------------------------
 
 struct Picture {
@@ -215,6 +363,11 @@ std::vector<Picture> picturesIn(const MapBuilderFile& file)
     std::vector<std::pair<std::string, std::string>> names; // path, name
     for (const auto& [slot, about] : file.content["pictures"].asObject())
         names.emplace_back(toLower("pictures/" + packedName(slot) + ".png"), about["on"].asBool() ? slot : slot + " (off)");
+    if (file.kind == Kind::PowerUps)
+        for (const auto& [key, name] : kPowerUps) {
+            names.emplace_back(std::format("icons/{}.png", key), name);
+            names.emplace_back(std::format("icons/{}.whole.png", key), std::string(name) + ", with its card");
+        }
     if (file.kind == Kind::Track) {
         names.emplace_back(toLower(file.content["picture"].asString()), "Menu picture");
         names.emplace_back(toLower(file.content["minimap"]["image"].asString()), "Minimap");
@@ -332,13 +485,22 @@ public:
         for (const ArchiveChange& change : changes)
             if (std::string why = refusal(change); !why.empty())
                 return fail(ErrorCode::InvalidFormat, "{}", why);
-        const auto changed = m_file.zip.changed(changes);
+        auto changed = m_file.zip.changed(changes);
         if (!changed)
             return std::unexpected(changed.error());
         // The old file only goes once the new one is known to open.
-        const auto opened = MapBuilderFile::open(ByteSpan(*changed), infoOf(m_file.kind).extension);
+        auto opened = MapBuilderFile::open(ByteSpan(*changed), infoOf(m_file.kind).extension);
         if (!opened)
             return std::unexpected(opened.error());
+        if (const auto text = listInStep(*opened, changes)) {
+            const ArchiveChange list{.kind = ArchiveChange::Kind::Write, .path = std::string(infoOf(m_file.kind).content), .name = {}, .data = *text};
+            changed = opened->zip.changed(std::span(&list, 1));
+            if (!changed)
+                return std::unexpected(changed.error());
+            opened = MapBuilderFile::open(ByteSpan(*changed), infoOf(m_file.kind).extension);
+            if (!opened)
+                return std::unexpected(opened.error());
+        }
         if (auto ok = replaceFile(m_path, *changed); !ok)
             return std::unexpected(ok.error());
         ReplaceReport report;
@@ -360,6 +522,8 @@ public:
         else if (m_file.kind == Kind::Track)
             picture = m_file.read(c["picture"].asString())
                           .or_else([&] { return m_file.read(c["minimap"]["image"].asString()); });
+        else if (m_file.kind == Kind::PowerUps && !c.asObject().empty())
+            picture = m_file.read("icons/" + c.asObject().front().second["file"].asString());
         return std::move(picture).value_or(ByteBuffer{});
     }
 
@@ -368,6 +532,47 @@ private:
     {
         return {.kind = ArchiveChange::Kind::Write, .path = m_entries[index].path, .name = {},
                 .data = ByteBuffer(data.begin(), data.end())};
+    }
+
+    /// The description of music and icons as it has to be after `changes`, or nothing when it is right.
+    static std::optional<ByteBuffer> listInStep(const MapBuilderFile& file, std::span<const ArchiveChange> changes)
+    {
+        if (file.kind != Kind::Music && file.kind != Kind::PowerUps)
+            return std::nullopt;
+        json::Value list = file.content;
+        // A song that has another name now stays where it is in its playlist.
+        for (const ArchiveChange& change : changes) {
+            if (file.kind != Kind::Music || change.kind != ArchiveChange::Kind::Rename)
+                continue;
+            const std::string before = normalizeArchivePath(change.path), after = before.substr(0, before.rfind('/') + 1) + change.name;
+            const auto renamed = [&](json::Value& track) {
+                const std::string entry = track["entry"].asString();
+                if (toLower(entry) == toLower(before)) {
+                    track.set("entry", after);
+                    track.set("name", change.name);
+                } else if (toLower(entry).starts_with(toLower(before) + "/")) {
+                    track.set("entry", after + entry.substr(before.size()));
+                }
+            };
+            const auto renameAll = [&](json::Value& holder) {
+                json::Array tracks = holder["tracks"].asArray();
+                std::ranges::for_each(tracks, renamed);
+                holder.set("tracks", std::move(tracks));
+            };
+            json::Array playlists = list["playlists"].asArray();
+            std::ranges::for_each(playlists, renameAll);
+            list.set("playlists", std::move(playlists));
+            if (json::Value menu = list["menu"]; menu.isObject()) {
+                renameAll(menu);
+                list.set("menu", std::move(menu));
+            }
+        }
+        list = file.kind == Kind::Music ? musicInStep(file.zip, std::move(list)) : powerUpsInStep(file.zip, std::move(list));
+        if (json::write(list) == json::write(file.content))
+            return std::nullopt;
+        const std::string text = json::writeIndented(list);
+        const ByteSpan bytes = asBytes(text);
+        return ByteBuffer(bytes.begin(), bytes.end());
     }
 
     /// Without its description this isn't a car or a track any more, and neither the game's tools nor this one open it.
@@ -409,6 +614,8 @@ Result<MapBuilderFile> MapBuilderFile::open(std::shared_ptr<const ByteSource> so
         return fail(content.error().code, "this isn't a {} for Blur: {}", toLower(infoOf(*kind).name),
                     content.error().message);
     file.content = std::move(*content);
+    if (*kind == Kind::Music && file.content["format"].asString() != "blurmusic")
+        return fail(ErrorCode::InvalidFormat, "this isn't a music pack for Blur");
     if (auto info = readJson(file.zip, "info.json"))
         file.info = std::move(*info);
     return file;
@@ -428,6 +635,8 @@ std::string MapBuilderFile::name() const
 {
     if (kind == Kind::Skins)
         return carName(content["car"].asString());
+    if (kind == Kind::PowerUps)
+        return {}; // (they have none)
     return content["name"].asString(info["name"].asString());
 }
 
@@ -462,6 +671,8 @@ PropertyList describe(const MapBuilderFile& file)
     case Kind::Car: return describeCar(file);
     case Kind::Track: return describeTrack(file);
     case Kind::Skins: return describeSkins(file);
+    case Kind::PowerUps: return describePowerUps(file);
+    case Kind::Music: return describeMusic(file);
     }
     return {};
 }
@@ -551,12 +762,12 @@ Result<std::unique_ptr<Archive>> MapBuilderFormat::open(const std::filesystem::p
 
 bool MapBuilderPictures::canRead(std::string_view extension, ByteSpan data) const
 {
-    return isMapBuilderFile(extension, data);
+    return extension != infoOf(Kind::Music).extension && isMapBuilderFile(extension, data);
 }
 
 namespace {
 
-/// The decoders below aren't told which of the three a file is; its description says so.
+/// The decoders below aren't told which kind of file it is; its description says so.
 Result<MapBuilderFile> openAny(ByteSpan data)
 {
     auto zip = ZipFile::open(memorySource(ByteBuffer(data.begin(), data.end())));
@@ -565,7 +776,7 @@ Result<MapBuilderFile> openAny(ByteSpan data)
     for (const KindInfo& kind : kKinds)
         if (zip->find(kind.content))
             return MapBuilderFile::open(data, kind.extension);
-    return fail(ErrorCode::InvalidFormat, "there is no car, track or skin in this file");
+    return fail(ErrorCode::InvalidFormat, "nothing in this file says what it is");
 }
 
 } // namespace

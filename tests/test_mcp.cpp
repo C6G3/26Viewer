@@ -804,3 +804,30 @@ TEST_CASE("MCP server: a car's skins in one file are read as a whole, and file b
     path.set("path", "Night.blurskin/skins.json");
     CHECK(tool(server, "read_file", path).first.contains("Ford_MustangGTR_Stock"));
 }
+
+TEST_CASE("MCP server: add-ons, for games that have them")
+{
+    Folder folder;
+    mcp::Server plain({folder.path, true, "1.0"});
+    for (const json::Value& t : call(plain, 1, "tools/list")["result"]["tools"].asArray())
+        CHECK_FALSE(t["name"].asString().contains("addon"));
+
+    const char* blur = std::getenv("BLUR_DIR");
+    if (!blur)
+        SKIP("BLUR_DIR isn't set");
+    // Its own add-ons are only looked at, and what is made goes elsewhere.
+    mcp::Server reading({blur, false, "1.0"});
+    const auto bases = tool(reading, "list_addons", json::Object{{"bases", true}, {"filter", "viper*acr"}});
+    CHECK_FALSE(bases.second);
+    CHECK(bases.first.contains("Dodge_ViperACR_Stock  |  Dodge Viper ACR  |  Class B"));
+    CHECK(tool(reading, "list_addons").first.starts_with("In "));
+    CHECK(call(reading, 2, "tools/call", json::Object{{"name", "make_addon"}})["error"]["code"].asNumber() == -32602);
+
+    mcp::Server writing({blur, true, "1.0"});
+    const auto made = tool(writing, "make_addon", json::Object{{"from", "Dodge_ViperACR_Stock"}, {"name", "My Car"}, {"out_dir", (folder.path / "new").string()}, {"packed", true}});
+    CHECK_FALSE(made.second);
+    CHECK(std::filesystem::exists(folder.path / "new/My Car.pak"));
+    CHECK(tool(writing, "make_addon", json::Object{{"from", "Dodge_ViperACR_Stock"}, {"out_dir", (folder.path / "new").string()}}).second); // it has no name
+    CHECK(tool(writing, "make_addon", json::Object{{"from", "Trabant"}, {"name", "Other"}, {"out_dir", (folder.path / "new").string()}}).second);
+    CHECK(tool(writing, "make_addon", json::Object{{"from", "Dodge_ViperACR_Stock"}, {"name", "My Car"}, {"out_dir", "new"}}).second); // not a whole path
+}

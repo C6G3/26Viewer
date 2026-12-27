@@ -218,6 +218,8 @@ public:
     /// True if replace() can work on this node (loose file, or an entry of an
     /// archive format that supports writing).
     [[nodiscard]] static bool canReplace(const VfsNode& node) noexcept;
+    /// Why the archive that is or holds `node` stays as it is (Archive::lockReason), or nothing.
+    [[nodiscard]] static std::string lockReason(const VfsNode& node);
 
     /// The file on disk that replace()/restore change for this node: the
     /// archive containing it, or the loose file itself.

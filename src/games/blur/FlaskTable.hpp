@@ -89,6 +89,8 @@ struct FlaskPack {
 
 /// Undoes the scrambling of a version 2 pack's names and texts.
 [[nodiscard]] std::string unscrambleFlaskText(ByteSpan data);
+/// Scrambles them again.
+[[nodiscard]] ByteBuffer scrambleFlaskText(std::string_view text);
 
 /// Shows a data table as text: every record with its fields and values.
 /// Text ids (LocId) are shown with their English text when the game's text

@@ -537,6 +537,100 @@ TEST_CASE("Blur Map Builder: editing what is in a file")
     CHECK_FALSE(fileIn(*last, "logo", "logo.png"));
 }
 
+TEST_CASE("Power-up icons: the list of them follows the pictures")
+{
+    const test::TempDir dir("powerups");
+    const auto path = dir.path / "Neon.blurpowerups";
+    REQUIRE(writeFile(path, test::zipFile({{"icons/nitro.png", smallPng(1)},
+                                           {"icons/shunt.whole.png", smallPng(2)},
+                                           {"icons.json", bytesOf(R"({"nitro": {"file": "nitro.png", "warning": "too wide"}, "shunt": {"file": "shunt.whole.png", "warning": null}})")},
+                                           {"info.json", bytesOf(R"({"format": 1, "kind": "powerups", "made": "2026-01-02 03:04"})")}})));
+    CHECK(describe(readFile(path).value(), "blurpowerups") == std::vector<std::string>{"Icons for: Shunt (with its card), Nitro", "Made: 2026-01-02 03:04"});
+    const auto pictures = MapBuilderPictures().list(readFile(path).value());
+    REQUIRE(pictures);
+    REQUIRE(pictures->size() == 2);
+    CHECK((*pictures)[0].name == "Nitro");
+    CHECK((*pictures)[1].name == "Shunt, with its card");
+
+    const PictureAndMusicFormat format;
+    CHECK(format.probe(readFile(path).value(), path));
+    const auto archive = format.open(path);
+    REQUIRE(archive);
+    CHECK((*archive)->isBundle());
+    CHECK((*archive)->emblem() == smallPng(1));
+    using Kind = ArchiveChange::Kind;
+    REQUIRE((*archive)->change(std::array<ArchiveChange, 3>{{{Kind::Write, "icons/mine.png", {}, smallPng(3)},
+                                                             {Kind::Remove, "icons/shunt.whole.png", {}, {}},
+                                                             {Kind::Write, "icons/nitro.png", {}, smallPng(4)}}}));
+    const auto after = MapBuilderFile::open(ByteSpan(readFile(path).value()), "blurpowerups");
+    REQUIRE(after);
+    CHECK(after->content["mine"]["file"].asString() == "mine.png");
+    CHECK(after->content["nitro"]["warning"].asString() == "too wide"); // what it says about others stays
+    CHECK(after->content["shunt"].isNull());
+    CHECK(after->read("icons/nitro.png") == smallPng(4));
+}
+
+TEST_CASE("Music packs: the list of songs is always right")
+{
+    const test::TempDir dir("music");
+    const auto path = dir.path / "Night.blurmusic";
+    const auto song = [](std::string_view text) { return bytesOf("ID3" + std::string(text)); };
+    REQUIRE(writeFile(path, test::zipFile({{"playlists/00/One.mp3", song("1")}, {"playlists/00/Two.ogg", song("22")}, {"menu/Menu.mp3", song("menu")}, {"start/opening.wav", song("o")},
+                                           {"manifest.json", bytesOf(R"({"format": "blurmusic", "format_version": 1, "created": "2026-01-02", "name": "Night", "author": "Me",
+        "options": {"effects": true, "high_quality": false},
+        "playlists": [{"name": "Drive", "game_tracks": false, "loose": false, "tracks": [{"name": "One.mp3", "entry": "playlists/00/One.mp3", "size": 4},
+                                                                                        {"name": "Two.ogg", "entry": "playlists/00/Two.ogg", "size": 5}]},
+                      {"name": "Original", "game_tracks": true, "loose": false, "tracks": []}],
+        "menu": {"mode": "replace", "tracks": [{"name": "Menu.mp3", "entry": "menu/Menu.mp3", "size": 7}]},
+        "start_screen": {"opening": {"name": "opening.wav", "entry": "start/opening.wav", "size": 4}, "press_start": null, "press_start_fill": null, "loading": null}})")}})));
+    CHECK(describe(readFile(path).value(), "blurmusic")
+          == std::vector<std::string>{"By: Me", "Drive: 2 songs", "Original: the game's own songs", "Menu music: 1 song instead of the game's", "Other music: for the opening",
+                                      "Made: 2026-01-02"});
+    CHECK_FALSE(MapBuilderPictures().canRead("blurmusic", readFile(path).value()));
+    const auto archive = PictureAndMusicFormat().open(path);
+    REQUIRE(archive);
+    CHECK((*archive)->describe()[1].value == "Night");
+    using Kind = ArchiveChange::Kind;
+    REQUIRE((*archive)->change(std::array<ArchiveChange, 7>{{{Kind::Rename, "playlists/00/One.mp3", "First.mp3", {}},
+                                                             {Kind::Write, "playlists/00/Two.ogg", {}, song("longer than before")},
+                                                             {Kind::Write, "playlists/00/Three.flac", {}, song("3")},
+                                                             {Kind::Write, "playlists/00/cover.png", {}, smallPng(1)}, // no song
+                                                             {Kind::Write, "playlists/More/Four.m4a", {}, song("4")},
+                                                             {Kind::Remove, "menu/Menu.mp3", {}, {}},
+                                                             {Kind::Write, "start/loading.mp3", {}, song("wait")}}}));
+    auto after = MapBuilderFile::open(ByteSpan(readFile(path).value()), "blurmusic");
+    REQUIRE(after);
+    const auto namesOf = [](const json::Value& list) {
+        std::string names;
+        for (const json::Value& track : list["tracks"].asArray())
+            names += track["name"].asString() + " ";
+        return names;
+    };
+    const auto& playlists = after->content["playlists"].asArray();
+    REQUIRE(playlists.size() == 3);
+    CHECK(namesOf(playlists[0]) == "First.mp3 Two.ogg Three.flac "); // in their places
+    CHECK(playlists[1]["game_tracks"].asBool());
+    CHECK(playlists[2]["name"].asString() == "More");
+    CHECK(namesOf(playlists[2]) == "Four.m4a ");
+    CHECK(after->content["menu"]["mode"].asString() == "keep"); // there is nothing to replace it with
+    CHECK(after->content["start_screen"]["loading"]["entry"].asString() == "start/loading.mp3");
+    CHECK(after->content["options"]["effects"].asBool());
+    for (const json::Value& list : playlists)
+        for (const json::Value& track : list["tracks"].asArray()) {
+            const ZipFile::Entry* entry = after->zip.find(track["entry"].asString());
+            REQUIRE(entry);
+            CHECK(entry->path == track["entry"].asString());
+            CHECK(track["size"].asNumber() == static_cast<double>(entry->size));
+        }
+
+    // Its description can be edited as text, as long as it is one.
+    const auto again = PictureAndMusicFormat().open(path);
+    REQUIRE(again);
+    CHECK_FALSE((*again)->change(std::array<ArchiveChange, 1>{{{Kind::Write, "manifest.json", {}, bytesOf("{\"name\": ")}}}));
+    CHECK_FALSE((*again)->change(std::array<ArchiveChange, 1>{{{Kind::Remove, "manifest.json", {}, {}}}}));
+    CHECK_FALSE(MapBuilderFile::open(ByteSpan(test::zipFile({{"manifest.json", bytesOf("{}")}})), "blurmusic"));
+}
+
 TEST_CASE("Custom cars on the game's own wheels (set BLUR_DIR to enable)")
 {
     const char* dir = std::getenv("BLUR_DIR");

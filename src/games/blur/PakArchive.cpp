@@ -35,6 +35,7 @@
 #include "PakArchive.hpp"
 
 #include "viewer/core/Compression.hpp"
+#include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Hash.hpp"
 
 #include <algorithm>
@@ -231,7 +232,36 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         pak->m_entries.push_back(std::move(entry));
         pak->m_slots.push_back(slot);
     }
+    pak->lookAtPlace();
     return pak;
+}
+
+void PakArchive::lookAtPlace()
+{
+    std::error_code ec;
+    const std::filesystem::path path = std::filesystem::absolute(m_file->path(), ec);
+    const std::filesystem::path folder = path.parent_path();
+    if (toLower(u8name(folder)) != "cache" || !std::filesystem::exists(folder.parent_path() / "Blur.exe", ec))
+        return;
+    const std::string name = toLower(u8name(path));
+    if (name == "gamedata.pak")
+        m_lock = "Blur closes itself a few seconds after the start when gamedata.pak has been changed. A copy in another folder can be edited";
+    else if (name == "gamedata_boot.pak")
+        m_lock = "Blur ignores changes in gamedata_boot.pak. A copy in another folder can be edited";
+    else if (name == "root.pak")
+        for (const char* first : {"boot.pak", "lut_rampak.pak"}) // the game looks in these first
+            if (const auto other = open(folder / first))
+                for (const ArchiveEntry& entry : (*other)->entries())
+                    m_takenFrom.try_emplace(toLower(entry.path), first);
+}
+
+std::string PakArchive::refusal(std::size_t index, ByteSpan) const
+{
+    if (index >= m_entries.size())
+        return {};
+    const auto other = m_takenFrom.find(toLower(m_entries[index].path));
+    return other == m_takenFrom.end() ? std::string()
+                                      : std::format("Blur takes {} from {}, so a change here does nothing. Change it there", m_entries[index].path, other->second);
 }
 
 Result<ByteBuffer> PakArchive::read(std::size_t index) const
@@ -382,6 +412,8 @@ Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) cons
         return fail(ErrorCode::NotFound, "entry {} out of range", index);
     if (data.size() > UINT32_MAX)
         return fail(ErrorCode::Unsupported, "Blur archives cannot hold files of 4 GiB or more");
+    if (const std::string why = m_lock.empty() ? refusal(index, data) : m_lock; !why.empty())
+        return fail(ErrorCode::Unsupported, "{}", why);
 
     const Slot& slot = m_slots[index];
     ReplaceReport report;
@@ -437,10 +469,9 @@ Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) cons
     sig.replace_extension(".sig");
     std::error_code ec;
     if (std::filesystem::exists(sig, ec))
-        report.warnings.push_back(std::format(
-            "{} is signed ({}). Blur 1.2 checks that signature and does not open a changed copy, so put the "
-            "original back before playing.",
-            u8name(path), u8name(sig)));
+        report.warnings.push_back(std::format("{} is signed ({}), and that doesn't fit any more. In its folder cache, Blur closes itself with a "
+                                              "changed copy of such an archive",
+                                              u8name(path), u8name(sig)));
     return report;
 }
 
@@ -468,7 +499,7 @@ PropertyList PakArchive::describeEntry(std::size_t index) const
 
 PropertyList PakArchive::describe() const
 {
-    return {
+    PropertyList out{
         {"Format", "Blur PAK (2KAP)"},
         {"Version", std::to_string(m_version)},
         {"Alignment", hex(m_alignment, 4)},
@@ -478,6 +509,9 @@ PropertyList PakArchive::describe() const
         {"Directory records", std::to_string(m_directoryCount)},
         {"Name table", std::format("{} bytes (XOR obfuscated)", m_nameTableSize)},
     };
+    if (!m_lock.empty())
+        out.push_back({"Read-only", m_lock});
+    return out;
 }
 
 } // namespace viewer::games::blur

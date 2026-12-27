@@ -518,6 +518,10 @@ private:
             if (texture && m_seeThrough[static_cast<std::size_t>(*texture)])
                 part.alpha = Mesh::Part::Alpha::Blend;
         }
+        // Glass can say how much light goes through it, instead of having a colour that is see-through.
+        const float through = std::clamp(number(from["extensions"]["KHR_materials_transmission"]["transmissionFactor"], 0), 0.0f, 1.0f);
+        if (through > 0 && !texture)
+            part.surface->opacity = std::min(part.surface->opacity, 1 - 0.8f * through);
         if (texture) {
             part.textures.push_back({"baseColorTexture", *texture});
             part.tint = Mesh::Part::Tint::Fixed;

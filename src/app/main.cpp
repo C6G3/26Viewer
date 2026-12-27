@@ -71,7 +71,7 @@ Options parseArguments(const QApplication& app)
                                        QStringLiteral("path"));
     const QCommandLineOption dialog(QStringLiteral("dialog"),
                                     QStringLiteral("Screenshot of a dialog or menu instead: goto, recent, settings, "
-                                                   "games, hashes or mcp."),
+                                                   "games, hashes, mcp or addons (addons1 and addons2 are its other pages)."),
                                     QStringLiteral("name"));
     const QCommandLineOption settings(QStringLiteral("settings"),
                                       QStringLiteral("Keep the settings of this run in another folder (automation)."),
@@ -225,8 +225,10 @@ int main(int argc, char* argv[])
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.svg"))); // all windows and dialogs
 
     const Options options = parseArguments(app);
-    if (!options.settings.isEmpty())
+    if (!options.settings.isEmpty()) {
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, options.settings);
+        app.setProperty("settingsFolder", options.settings);
+    }
 
     viewer::GameRegistry games;
     viewer::registerBuiltinGames(games);
@@ -271,5 +273,7 @@ int main(int argc, char* argv[])
                 emit window.sessionChanged();
         });
 
+    if (options.screenshot.isEmpty())
+        QTimer::singleShot(3000, &window, &viewer::app::MainWindow::lookForUpdates); // (first what he came for)
     return QApplication::exec();
 }

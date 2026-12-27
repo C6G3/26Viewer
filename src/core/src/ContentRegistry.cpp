@@ -298,6 +298,9 @@ void registerBuiltinContent(ContentRegistry& registry)
     t.add({"bik", "Bink video", FileCategory::Video});
     t.add({"bk2", "Bink 2 video", FileCategory::Video});
     t.add({"wav", "Wave audio", FileCategory::Audio});
+    t.add({"mp3", "MP3 audio", FileCategory::Audio});
+    t.add({"flac", "FLAC audio", FileCategory::Audio});
+    t.add({"m4a", "MPEG-4 audio", FileCategory::Audio});
     t.add({"ogg", "Ogg Vorbis audio", FileCategory::Audio});
     t.add({"xwm", "xWMA audio", FileCategory::Audio});
     t.add({"exe", "Application", FileCategory::Executable});

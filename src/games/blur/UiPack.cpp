@@ -153,4 +153,59 @@ Result<ByteBuffer> UiPackTextures::replace(ByteSpan data, std::size_t index, con
     return out;
 }
 
+Result<ByteBuffer> writeUiPack(std::span<const UiPicture> pictures)
+{
+    constexpr std::uint16_t kRecord = 28, kTexture = 1, kArgb = 6, kLevels = 2;
+    const auto put = [](ByteBuffer& out, auto value) {
+        out.resize(out.size() + sizeof(value));
+        storeScalar(out, out.size() - sizeof(value), value);
+    };
+    ByteBuffer records, names, pixels;
+    for (const UiPicture& picture : pictures) {
+        Image image = picture.image;
+        if (image.width < 2 || image.height < 2 || image.width > 4096 || image.height > 4096)
+            return fail(ErrorCode::Unsupported, "the picture '{}' can't be {}x{}", picture.name, image.width, image.height);
+        const std::size_t nameAt = names.size(), pixelsAt = pixels.size();
+        for (std::uint16_t level = 0; level < kLevels; ++level) {
+            if (level)
+                image = image::resized(image, image.width / 2, image.height / 2);
+            Image stored = image;
+            if (picture.premultiplied)
+                for (std::size_t i = 0; i + 3 < stored.rgba.size(); i += 4)
+                    for (std::size_t c = 0; c < 3; ++c)
+                        stored.rgba[i + c] = static_cast<std::uint8_t>((stored.rgba[i + c] * stored.rgba[i + 3] + 127) / 255);
+            const auto bytes = image::encodeSurface(stored, image::PixelFormat::A8R8G8B8);
+            if (!bytes)
+                return std::unexpected(bytes.error());
+            pixels.append_range(*bytes);
+        }
+        put(records, &picture == &pictures.back() ? std::uint16_t{0} : kRecord);
+        put(records, static_cast<std::uint16_t>(nameAt));
+        put(records, static_cast<std::uint32_t>(pixelsAt));
+        put(records, kTexture);
+        put(records, std::uint16_t{0});
+        put(records, static_cast<std::uint32_t>(pixels.size() - pixelsAt));
+        put(records, std::uint32_t{0});
+        for (const std::uint32_t value : {std::uint32_t{kArgb}, std::uint32_t{kLevels}, picture.image.width, picture.image.height})
+            put(records, static_cast<std::uint16_t>(value));
+        names.append_range(asBytes(picture.name));
+        names.push_back(std::byte{0});
+    }
+    names.resize((names.size() + 3) / 4 * 4);
+    if (records.empty() || records.size() + names.size() > 0xFFFF)
+        return fail(ErrorCode::Unsupported, "a pack can't have {} pictures", pictures.size());
+    ByteBuffer out;
+    out.append_range(asBytes("2RZB"));
+    put(out, std::uint8_t{3});
+    put(out, std::uint8_t{2});
+    put(out, static_cast<std::uint16_t>(records.size() + names.size()));
+    put(out, static_cast<std::uint32_t>(records.size()));
+    put(out, static_cast<std::uint32_t>(pixels.size()));
+    put(out, std::uint32_t{0});
+    out.append_range(records);
+    out.append_range(names);
+    out.append_range(pixels);
+    return out;
+}
+
 } // namespace viewer::games::blur
