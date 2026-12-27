@@ -560,7 +560,7 @@ void appendCollisionParts(Mesh& mesh, const std::vector<CollisionShape>& shapes,
                           const std::function<int(const CollisionShape&)>& nodeOf)
 {
     const std::size_t levels = std::max<std::size_t>(1, mesh.lodCount());
-    const bool normals = !mesh.normals.empty(), uvs = !mesh.uvs.empty();
+    const bool normals = !mesh.normals.empty(), uvs = !mesh.uvs.empty(), openness = !mesh.openness.empty();
     for (const CollisionShape& shape : shapes) {
         // One part per surface material (meshes) or per shape; corners copied
         // per triangle so every face is drawn flat.
@@ -589,6 +589,8 @@ void appendCollisionParts(Mesh& mesh, const std::vector<CollisionShape>& shapes,
                         mesh.normals.insert(mesh.normals.end(), {0.0f, 0.0f, 0.0f}); // the viewer works them out
                     if (uvs)
                         mesh.uvs.insert(mesh.uvs.end(), {0.0f, 0.0f});
+                    if (openness)
+                        mesh.openness.push_back(255);
                 }
             part.lods.assign(levels, range); // the game collides with the same shape at every level of detail
             mesh.parts.push_back(std::move(part));

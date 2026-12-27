@@ -3,6 +3,7 @@ find_package(Catch2 3 REQUIRED)
 add_executable(viewer_tests
     test_bytes.cpp
     test_compression.cpp
+    test_environment.cpp
     test_image.cpp
     test_blur_addon.cpp
     test_blur_pak.cpp

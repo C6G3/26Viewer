@@ -218,7 +218,6 @@ void paint(Mesh::Part& part, std::uint32_t color)
     if (!toLower(part.shader).contains("_paint") || mesh::colourTexture(part) >= 0)
         return;
     part.color = color ? color : 0x010101;
-    part.surface = Mesh::Part::Surface{.metallic = 0, .roughness = 0.12f, .opacity = 1};
 }
 
 class CarBuilder {

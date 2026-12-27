@@ -2,6 +2,8 @@
 
 #include "MeshBuilder.hpp"
 
+#include "viewer/core/Environment.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,6 +21,7 @@ constexpr std::uint32_t kFiner = 3;           ///< It is drawn that many times a
 constexpr float kFromTheSide = 38, kFromAbove = 11, kViewAngle = 24; ///< Degrees.
 constexpr float kMargin = 0.03f;              ///< Of the picture, on each side.
 constexpr Vec kPlainPaint{0.05f, 0.23f, 0.62f}; ///< As light.
+constexpr float kSharpest = 0.12f;              ///< How rough even the smoothest surface is: a model's corners are too few for a perfect mirror.
 
 Vec operator*(const Vec& a, float s) noexcept { return {a[0] * s, a[1] * s, a[2] * s}; }
 Vec operator+(const Vec& a, const Vec& b) noexcept { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
@@ -39,7 +42,7 @@ struct Look {
     Vec colour{};
     const Image* picture = nullptr;
     bool isGlass = false, hasHoles = false;
-    float shine = 0.3f, metal = 0;
+    mesh::Shine shine{};
 };
 
 class Painter {
@@ -140,16 +143,11 @@ private:
                            toLight(static_cast<float>(part.color & 255) / 255)};
         else if (isPaint)
             look.colour = kPlainPaint;
-        if (isPaint)
-            look.shine = 0.7f;
         if (effect.contains("alloy"))
-            look = {{0.35f, 0.36f, 0.38f}, nullptr, false, false, 0.6f, 0.7f};
+            look.colour = {0.45f, 0.46f, 0.49f};
+        look.shine = mesh::shineOf(part);
         look.isGlass = effect.contains("glass") || (part.surface && part.surface->opacity < 0.95f && texture < 0);
         look.hasHoles = mesh::alphaUse(part, true) == mesh::AlphaUse::CutOut || part.alpha == Mesh::Part::Alpha::Blend || part.alpha == Mesh::Part::Alpha::CutOut;
-        if (part.surface) {
-            look.shine = 1 - part.surface->roughness * 0.9f;
-            look.metal = part.surface->metallic;
-        }
         if (!look.isGlass && texture >= 0 && static_cast<std::size_t>(texture) < m_car.textures.size()) {
             const auto [known, isNew] = m_pictures.try_emplace(texture);
             if (isNew)
@@ -162,7 +160,7 @@ private:
             }
         }
         if (look.isGlass)
-            look = {{0.004f, 0.005f, 0.007f}, nullptr, true, false, 1, 0};
+            look = {{0.004f, 0.005f, 0.007f}, nullptr, true, false, {.straight = 0.06f, .flat = 0.8f, .falloff = 4, .roughness = 0}};
         return look;
     }
 
@@ -233,7 +231,12 @@ private:
                         colour = {colour[0] * texel[0], colour[1] * texel[1], colour[2] * texel[2]};
                     }
                     facing = dot(facing, facing) > 0.01f ? unit(facing) : flat;
-                    const Vec lit = shaded(point, facing, colour, look);
+                    float open = 0;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const std::size_t corner = m_car.indices[range.firstIndex + i + k];
+                        open += share[k] * distance * (corner < m_car.openness.size() ? static_cast<float>(m_car.openness[corner]) / 255 : 1.0f);
+                    }
+                    const Vec lit = shaded(point, facing, colour, look.shine, open);
                     if (look.isGlass) { // one sees a little of what is behind it
                         m_light[at] = mixed(m_light[at], lit, m_solid[at] > 0 ? 0.72f : 1.0f);
                     } else {
@@ -245,26 +248,31 @@ private:
         }
     }
 
-    /// A bright sky, a dark ground, and two lamps.
-    Vec shaded(const Vec& point, Vec facing, const Vec& colour, const Look& look) const noexcept
+    /// What one sees of a surface with the street around it: the same as in the 3D view (ModelView.cpp, "litBySurroundings").
+    Vec shaded(const Vec& point, Vec facing, const Vec& colour, const mesh::Shine& shine, float open) const noexcept
     {
         const Vec back = unit(m_middle - m_ahead * m_away - point);
         if (dot(facing, back) < 0)
             facing = facing * -1;
-        const Vec key = unit(m_up * 0.8f - m_ahead * 0.5f - m_right * 0.55f), fill = unit(m_right * 0.9f + m_up * 0.25f - m_ahead * 0.3f);
-        const float sky = 0.5f + 0.5f * facing[1];
-        const float light = 0.14f + 0.34f * sky + 0.62f * std::max(dot(facing, key), 0.0f) + 0.2f * std::max(dot(facing, fill), 0.0f);
-        const Vec mirrored = facing * (2 * dot(facing, back)) - back;
-        const float upwards = std::clamp((mirrored[1] + 0.05f) * 6, 0.0f, 1.0f);
-        const float around = 0.03f + upwards * (0.28f + 0.5f * std::pow(std::max(mirrored[1], 0.0f), 2.0f))
-                             + 1.6f * std::pow(std::max(dot(mirrored, key), 0.0f), 60.0f);
-        const float flat = std::pow(1 - std::clamp(dot(facing, back), 0.0f, 1.0f), 5.0f);
-        const float mirror = look.shine * (0.05f + 0.75f * look.metal + (0.6f - 0.4f * look.metal) * flat) * (look.isGlass ? 2.2f : 1.0f);
-        const Vec tint = mixed({1, 1, 1}, colour, look.metal);
-        return colour * (light * (1 - 0.7f * look.metal)) + tint * (around * mirror);
+        const float straight = std::clamp(dot(facing, back), 0.0f, 1.0f);
+        const Vec there = facing * (2 * straight) - back;
+        const auto around = [](const Vec& d) { return Environment::Direction{-d[0], d[1], d[2]}; }; // (Blur has its x the other way)
+        const float reach = (0.1f + 0.9f * std::min(straight * 10, 1.0f)) * open;
+        const float share = shine.straight + (shine.flat - shine.straight) * std::pow(1 - straight, shine.falloff);
+        const float coat = shine.lacquer * (0.055f + 0.6f * std::pow(1 - straight, 4.0f));
+        const Vec daylight = m_around.lightOn(around(facing)), blurred = m_around.mirrored(around(there), std::max(shine.roughness, kSharpest)),
+                  sharp = shine.lacquer > 0 ? m_around.mirrored(around(there), kSharpest) : Vec{};
+        Vec light;
+        for (std::size_t c = 0; c < 3; ++c) {
+            light[c] = colour[c] * daylight[c] * (0.3f + 0.7f * open) * (1 - share) * (1 - shine.metal);
+            light[c] += blurred[c] * (share + colour[c] * shine.metal * (1 - share)) * reach;
+            light[c] = light[c] * (1 - coat) + sharp[c] * coat * reach;
+        }
+        return light;
     }
 
     const Mesh& m_car;
+    const Environment& m_around = Environment::street();
     std::uint32_t m_size;
     std::vector<float> m_depth;
     std::vector<Vec> m_light;

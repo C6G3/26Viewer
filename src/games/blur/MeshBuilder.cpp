@@ -49,6 +49,7 @@ void MeshBuilder::add(const Mesh& from, const Matrix43& place,
 {
     const bool hasNormals = from.normals.size() == from.positions.size();
     const bool hasUvs = from.uvs.size() == 2 * from.vertexCount();
+    const bool hasOpenness = from.openness.size() == from.vertexCount();
     // Directions of a surface turn with the inverse, its rows and columns swapped.
     const Matrix43 back = anim::inverse(place);
     const bool insideOut = turnsInsideOut(place);
@@ -87,6 +88,7 @@ void MeshBuilder::add(const Mesh& from, const Matrix43& place,
                     m_mesh.normals.append_range(normal);
                     m_mesh.uvs.push_back(hasUvs ? from.uvs[2 * v] : 0.0f);
                     m_mesh.uvs.push_back(hasUvs ? from.uvs[2 * v + 1] : 0.0f);
+                    m_mesh.openness.push_back(hasOpenness ? from.openness[v] : 255);
                 }
                 m_mesh.indices.push_back(newIndex[vertex]);
             }
@@ -109,6 +111,7 @@ Mesh::Part* MeshBuilder::add(const Sheet& sheet, std::string name, int node, std
     m_mesh.normals.append_range(sheet.normals);
     m_mesh.normals.resize(m_mesh.positions.size());
     m_mesh.uvs.resize(m_mesh.positions.size() / 3 * 2);
+    m_mesh.openness.resize(m_mesh.positions.size() / 3, 255);
     for (const std::uint32_t index : sheet.indices)
         m_mesh.indices.push_back(first + index);
     Mesh::Part part;

@@ -6,14 +6,17 @@
 
 #include <QCheckBox>
 #include <QColorDialog>
-#include <QFileInfo>
 #include <QComboBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QSettings>
@@ -50,23 +53,31 @@ attribute vec3 normal;
 attribute vec2 uv;
 attribute vec2 uv2;
 attribute float vertexAlpha;
+attribute float openness;
 uniform mat4 mvp;
+uniform mat4 view;
 uniform mat4 model;
 uniform mat3 normalMatrix;
 varying vec3 vNormal;
+varying vec3 vPlace; // seen from the camera
 varying vec2 vUv;
 varying vec2 vUv2;
 varying float vAlpha;
+varying float vOpen;
 void main() {
+    vec4 place = model * vec4(position, 1.0);
     vNormal = normalMatrix * normal;
+    vPlace = (view * place).xyz;
     vUv = uv;
     vUv2 = uv2;
     vAlpha = vertexAlpha;
-    gl_Position = mvp * model * vec4(position, 1.0);
+    vOpen = openness;
+    gl_Position = mvp * place;
 }
 )";
 
 constexpr const char* kFragmentShader = R"(
+#extension GL_ARB_shader_texture_lod : enable
 uniform vec3 color;
 uniform float lit;
 uniform float alpha;
@@ -78,6 +89,7 @@ uniform sampler2D tex;
 uniform float textured;  // 1: colour from the part's texture
 uniform float alphaTest; // texture alpha below this is cut out
 uniform float texAlpha;  // 1: the texture's (and vertex's) alpha sets the coverage (glows, decals)
+uniform float pane;      // 1: a car's window. Its texture lies over clear glass, as solid as its alpha says
 // Blur's lightmapped surfaces, as its effects' "MaterialLOD" pass draws them
 // (road_ln_ng.fxb): light = (lightmap.rgb * lightmap.a)^2, colour =
 // sqrt(light * albedo * g_vLuminance). The lightmap is all the light they get.
@@ -90,17 +102,86 @@ uniform float lightmapped; // 1: the part's baked lighting (shadows) multiplies 
 varying vec2 vUv;
 varying vec2 vUv2;
 varying float vAlpha;
+varying vec3 vPlace;
+varying float vOpen;
+
+// With reflections the light comes from what is around the model (Environment), and shiny surfaces mirror that.
+uniform float surrounded;    // 1: with reflections
+uniform samplerCube around;  // each smaller level is more blurred
+uniform vec3 waves[9];       // the light on a matt surface, by where it faces: Environment::lightWaves
+uniform mat3 toWorld;        // turns directions as the camera sees them back
+uniform vec3 mirror;         // how much the surface mirrors seen straight on, at a flat angle, and how fast that changes
+uniform float roughness;
+uniform float metal;         // how much more it mirrors in its own colour, as metal does
+uniform float lacquer;       // how much of a clear, smooth coat is over it
+uniform float blurs;         // the last level
+uniform float sharpest;      // the first level that is fine enough for how large the model is on the screen
+
+// Every triangle would choose a level of its own, and its edges would show. So the same is taken for all, if that is possible.
+#ifdef GL_ARB_shader_texture_lod
+vec3 mirrored(vec3 to, float level) { return textureCubeLod(around, to, level).rgb; }
+#else
+vec3 mirrored(vec3 to, float level) { return textureCube(around, to, level).rgb; }
+#endif
+
+vec3 daylight(vec3 n) {
+    vec3 light = waves[0] + waves[1] * n.y + waves[2] * n.z + waves[3] * n.x + waves[4] * (n.x * n.y) + waves[5] * (n.y * n.z)
+                 + waves[6] * (3.0 * n.z * n.z - 1.0) + waves[7] * (n.x * n.z) + waves[8] * (n.x * n.x - n.y * n.y);
+    return max(light, vec3(0.0));
+}
+
+// Light brighter than white fades to white, instead of being cut off colour by colour.
+vec3 onScreen(vec3 light) {
+    float most = max(light.r, max(light.g, light.b));
+    const float start = 0.76;
+    if (most > start) {
+        float less = 1.0 - (1.0 - start) * (1.0 - start) / (most + 1.0 - 2.0 * start);
+        light = mix(vec3(less), light * (less / most), 1.0 / (0.15 * (most - less) + 1.0));
+    }
+    return pow(max(light, vec3(0.0)), vec3(1.0 / 2.2));
+}
+
+// `base` as it looks on the screen. The alpha that comes back is how much it covers; its light is in the colour already.
+vec4 litBySurroundings(vec3 base, float covers) {
+    vec3 v = normalize(-vPlace);
+    vec3 n = normalize(vNormal);
+    if (dot(n, v) < 0.0)
+        n = -n; // (both faces are lit)
+    float straight = clamp(dot(n, v), 0.0, 1.0);
+    vec3 facing = toWorld * n;
+    vec3 back = toWorld * reflect(-v, n);
+    vec3 own = pow(base, vec3(2.2));
+    // At its very edge a surface mirrors less, as in the game: the corners' directions are too coarse there.
+    float reach = (0.1 + 0.9 * min(straight * 10.0, 1.0)) * vOpen;
+    float share = mix(mirror.x, mirror.y, pow(1.0 - straight, mirror.z));
+    float coat = lacquer * (0.055 + 0.6 * pow(1.0 - straight, 4.0));
+    vec3 light = own * daylight(facing) * mix(0.3, 1.0, vOpen) * (1.0 - share) * (1.0 - metal) * covers;
+    light += mirrored(back, max(roughness * blurs, sharpest)) * (vec3(share) + own * metal * (1.0 - share)) * reach;
+    light = light * (1.0 - coat) + mirrored(back, sharpest) * (coat * reach);
+    light = mix(own * covers, light, lit);
+    return vec4(onScreen(light), covers + (1.0 - covers) * share * reach);
+}
+
 void main() {
     vec4 t = textured > 0.5 ? texture2D(tex, vUv) : vec4(1.0);
     t.a *= mix(1.0, vAlpha, texAlpha);
     if (t.a < alphaTest)
         discard;
     vec3 base = color * t.rgb;
+    float covers = alpha * mix(1.0, t.a, texAlpha);
+    if (pane > 0.5) {
+        float solid = t.a * t.a; // (what is nearly clear has no colour to speak of)
+        base = mix(color, t.rgb, solid);
+        covers = min(alpha + solid, 1.0);
+    }
     if (lightmapped > 0.5 && textured > 0.5) {
         vec4 l = texture2D(lightmap, vUv2);
         vec3 light = l.rgb * l.a;
-        gl_FragColor = vec4(sqrt(max(light * light * base * kLightmapExposure, 0.0)),
-                            alpha * mix(1.0, t.a, texAlpha));
+        gl_FragColor = vec4(sqrt(max(light * light * base * kLightmapExposure, 0.0)), covers);
+        return;
+    }
+    if (surrounded > 0.5) {
+        gl_FragColor = litBySurroundings(base, covers);
         return;
     }
     // A studio around the model, like the game's lighting: a key light from the
@@ -121,7 +202,7 @@ void main() {
     vec3 r = reflect(-v, n);
     vec3 reflected = mix(vec3(0.16, 0.15, 0.14), vec3(0.75, 0.80, 0.88), smoothstep(-0.25, 0.35, dot(r, up)));
     vec3 shaded = diffuse + vec3(specular * highlight) + reflected * rim * fresnel;
-    gl_FragColor = vec4(mix(base, shaded, lit), alpha * mix(1.0, t.a, texAlpha));
+    gl_FragColor = vec4(mix(base, shaded, lit), covers);
 }
 )";
 
@@ -158,18 +239,25 @@ Look lookFor(const std::string& shader, const QVector3D& paint)
     if (has("_paint")) // glossy clear coat over the colour
         return {paint, 0.6f, 0.55f, 1.0f, 1.0f, true, 90.0f};
     if (has("_glass") || has("_vehglass"))
-        return {QVector3D(0.10f, 0.13f, 0.16f), 1.0f, 0.9f, 0.45f, 1.0f, true, 160.0f};
+        return {QVector3D(0.06f, 0.08f, 0.10f), 1.0f, 0.9f, 0.35f, 1.0f, true, 160.0f};
     if (has("_light"))
         return {QVector3D(1.0f, 0.96f, 0.88f), 0.3f, 0.2f, 1.0f, 0.35f, true, 60.0f};
     if (has("_neon"))
         return {QVector3D(0.85f, 0.9f, 1.0f), 0.2f, 0.0f, 1.0f, 0.3f, true, 20.0f};
     if (has("_alloy") || has("_chrome"))
-        return {QVector3D(0.62f, 0.63f, 0.66f), 0.9f, 0.85f, 1.0f, 1.0f, true, 120.0f};
+        return {QVector3D(0.72f, 0.73f, 0.76f), 0.9f, 0.85f, 1.0f, 1.0f, true, 120.0f};
     if (has("_matt")) // rubber, plastic trim
         return {QVector3D(0.16f, 0.16f, 0.17f), 0.06f, 0.05f, 1.0f, 1.0f, true, 8.0f};
     if (has("veh_default"))
         return {QVector3D(0.30f, 0.31f, 0.33f), 0.15f, 0.12f, 1.0f, 1.0f, true, 30.0f};
     return {};
+}
+
+/// The windows and lamp covers of cars.
+bool isCarGlass(const Mesh::Part& part)
+{
+    const QString effect = QString::fromStdString(part.shader);
+    return effect.startsWith(QLatin1String("veh_glass"), Qt::CaseInsensitive) || effect.startsWith(QLatin1String("vehicle_vehglass"), Qt::CaseInsensitive);
 }
 
 /// An effect's tint: its "g_vColour" (rgb times strength in the 4th value), or white.
@@ -200,7 +288,10 @@ QMatrix4x4 shadowMatrix(float h)
                       0, 0, 0, 1);
 }
 
-constexpr int kFloats = 11; // per vertex: position, normal, uv, lightmap uv, alpha
+/// In the settings: what a model mirrors when it isn't the street or a picture of one's own.
+const QString kStudio = QStringLiteral(":studio");
+
+constexpr int kFloats = 12; // per vertex: position, normal, uv, lightmap uv, alpha, openness
 constexpr int kStride = kFloats * sizeof(float);
 
 } // namespace
@@ -224,6 +315,8 @@ ModelCanvas::~ModelCanvas()
 {
     makeCurrent();
     releaseTextures();
+    if (m_aroundTexture)
+        glDeleteTextures(1, &m_aroundTexture);
     m_vertices.destroy();
     m_triangles.destroy();
     m_edges.destroy();
@@ -287,9 +380,9 @@ void ModelCanvas::buildGrid(const QVector3D& lo, const QVector3D& hi)
     const int z0 = static_cast<int>(from(lo.z())), z1 = static_cast<int>(to(hi.z()));
     std::vector<float> minor, major;
     const auto line = [](std::vector<float>& out, float ax, float az, float bx, float bz, float y) {
-        // kFloats per point: position, normal (up), uv, lightmap uv, alpha
-        const std::array<float, kFloats> a{ax, y, az, 0, 1, 0, 0, 0, 0, 0, 1};
-        const std::array<float, kFloats> b{bx, y, bz, 0, 1, 0, 0, 0, 0, 0, 1};
+        // kFloats per point: position, normal (up), uv, lightmap uv, alpha, openness
+        const std::array<float, kFloats> a{ax, y, az, 0, 1, 0, 0, 0, 0, 0, 1, 1};
+        const std::array<float, kFloats> b{bx, y, bz, 0, 1, 0, 0, 0, 0, 0, 1, 1};
         out.insert(out.end(), a.begin(), a.end());
         out.insert(out.end(), b.begin(), b.end());
     };
@@ -360,6 +453,19 @@ void ModelCanvas::setPaintColor(const QColor& color)
     update();
 }
 
+void ModelCanvas::setShowReflections(bool on)
+{
+    m_reflections = on;
+    update();
+}
+
+void ModelCanvas::setSurroundings(std::shared_ptr<const Environment> surroundings)
+{
+    m_surroundings = std::move(surroundings);
+    m_surroundingsDirty = true;
+    update();
+}
+
 void ModelCanvas::resetView()
 {
     m_target = m_center;
@@ -394,6 +500,7 @@ void ModelCanvas::initializeGL()
     m_program.bindAttributeLocation("uv", 2);
     m_program.bindAttributeLocation("vertexAlpha", 3);
     m_program.bindAttributeLocation("uv2", 4);
+    m_program.bindAttributeLocation("openness", 5);
     m_glReady = m_program.link();
     m_vertices.create();
     m_triangles.create();
@@ -440,6 +547,7 @@ void ModelCanvas::upload()
     const bool uvs = mesh.uvs.size() == 2 * count;
     const bool uvs2 = mesh.uvs2.size() == 2 * count;
     const bool alphas = mesh.colors.size() == 4 * count;
+    const bool openness = mesh.openness.size() == count;
     m_rest.assign(count * kFloats, 0.0f);
     for (std::size_t v = 0; v < count; ++v) {
         const QVector3D n =
@@ -454,6 +562,7 @@ void ModelCanvas::upload()
             out[8 + axis] = uvs2 ? mesh.uvs2[2 * v + axis] : 0.0f;
         }
         out[10] = alphas ? mesh.colors[4 * v + 3] / 255.0f : 1.0f;
+        out[11] = openness ? mesh.openness[v] / 255.0f : 1.0f;
     }
     uploadTextures();
     m_vertices.bind();
@@ -678,6 +787,36 @@ bool ModelCanvas::uploadCompressed(std::size_t t, const image::Surfaces& s)
     return true;
 }
 
+void ModelCanvas::uploadSurroundings()
+{
+    m_surroundingsDirty = false;
+    m_surroundingsReady = false;
+    if (!m_surroundings)
+        return;
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {
+    }
+    if (!m_aroundTexture)
+        glGenTextures(1, &m_aroundTexture);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, m_aroundTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    for (std::size_t level = 0; level < Environment::kLevels; ++level)
+        for (std::size_t side = 0; side < Environment::kSides; ++side) {
+            const auto width = static_cast<GLsizei>(Environment::widthOf(level));
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(side), static_cast<GLint>(level), GL_RGB16F, width, width, 0, GL_RGB,
+                         GL_FLOAT, m_surroundings->side(level, side).data());
+        }
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(Environment::kLevels) - 1);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    m_surroundingsReady = glGetError() == GL_NO_ERROR; // (a very old driver has no such textures: no reflections then)
+    if (context()->hasExtension(QByteArrayLiteral("GL_ARB_seamless_cube_map")) || context()->format().version() >= std::pair(3, 2))
+        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS); // the sides' edges don't show
+    glActiveTexture(GL_TEXTURE0);
+}
+
 void ModelCanvas::setTextureSampling()
 {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -706,6 +845,7 @@ void ModelCanvas::bindVertices(QOpenGLBuffer& buffer)
     m_program.setAttributeBuffer(2, GL_FLOAT, 6 * sizeof(float), 2, kStride);
     m_program.setAttributeBuffer(4, GL_FLOAT, 8 * sizeof(float), 2, kStride);
     m_program.setAttributeBuffer(3, GL_FLOAT, 10 * sizeof(float), 1, kStride);
+    m_program.setAttributeBuffer(5, GL_FLOAT, 11 * sizeof(float), 1, kStride);
 }
 
 void ModelCanvas::paintGL()
@@ -723,6 +863,9 @@ void ModelCanvas::paintGL()
         return;
     if (m_poseDirty)
         applyPose();
+    const bool reflections = m_reflections && m_materials;
+    if (reflections && m_surroundingsDirty)
+        uploadSurroundings();
     const Mesh& mesh = *m_mesh;
     const bool dark = background.lightnessF() < 0.5;
 
@@ -736,7 +879,24 @@ void ModelCanvas::paintGL()
     m_program.bind();
     m_program.setUniformValue("mvp", projection * view);
     m_program.setUniformValue("model", QMatrix4x4());
+    m_program.setUniformValue("view", view);
     m_program.setUniformValue("normalMatrix", view.normalMatrix());
+    m_program.setUniformValue("around", 2); // (also without reflections: two kinds of textures can't share a unit)
+    m_program.setUniformValue("surrounded", 0.0f);
+    if (reflections && m_surroundingsReady) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_aroundTexture);
+        glActiveTexture(GL_TEXTURE0);
+        QMatrix4x4 turn;
+        turn.rotate(m_pitch, 1, 0, 0);
+        turn.rotate(m_yaw, 0, 1, 0);
+        m_program.setUniformValue("toWorld", turn.transposed().toGenericMatrix<3, 3>());
+        m_program.setUniformValueArray("waves", m_surroundings->lightWaves().front().data(), 9, 3);
+        // On a car the whole street is mirrored in a few hand's breadths. Far away that is finer than the pixels, and would flicker.
+        const float pixels = 2 * m_radius / m_distance * static_cast<float>(height() * devicePixelRatio()) / 0.83f;
+        m_program.setUniformValue("sharpest", std::clamp(std::log2(1400.0f / std::max(pixels, 1.0f)), 0.0f, 3.0f));
+        m_program.setUniformValue("blurs", static_cast<float>(Environment::kLevels - 1));
+    }
     m_program.setUniformValue("alpha", 1.0f);
     m_program.setUniformValue("specular", 0.0f);
     m_program.setUniformValue("shininess", 24.0f);
@@ -747,11 +907,13 @@ void ModelCanvas::paintGL()
     m_program.setUniformValue("textured", 0.0f);
     m_program.setUniformValue("alphaTest", 0.0f);
     m_program.setUniformValue("texAlpha", 0.0f);
+    m_program.setUniformValue("pane", 0.0f);
     m_program.enableAttributeArray(0);
     m_program.enableAttributeArray(1);
     m_program.enableAttributeArray(2);
     m_program.enableAttributeArray(3);
     m_program.enableAttributeArray(4);
+    m_program.enableAttributeArray(5);
 
     const auto lodRange = [&](std::size_t part) -> const Mesh::Range* {
         const auto& lods = mesh.parts[part].lods;
@@ -821,8 +983,9 @@ void ModelCanvas::paintGL()
             const int t = m_partTexture[p];
             const bool textured = m_materials && t >= 0 && static_cast<std::size_t>(t) < m_glTextures.size()
                                   && m_glTextures[static_cast<std::size_t>(t)] != 0 && !overlay(p);
-            const AlphaUse use0 = textured ? alphaUse(mesh.parts[p], m_textureAlpha[static_cast<std::size_t>(t)])
-                                           : AlphaUse::Opaque;
+            const bool pane = textured && isCarGlass(mesh.parts[p]);
+            const AlphaUse use0 = textured && !pane ? alphaUse(mesh.parts[p], m_textureAlpha[static_cast<std::size_t>(t)])
+                                                    : AlphaUse::Opaque;
             QVector3D tint = use0 == AlphaUse::Glow ? effectTint(mesh.parts[p]) : QVector3D(1, 1, 1);
             const bool darken = tint.x() < 0 && tint.y() <= 0 && tint.z() <= 0;
             if (darken)
@@ -831,7 +994,8 @@ void ModelCanvas::paintGL()
                 tint = m_paint;
             else if (use0 != AlphaUse::Glow && mesh.parts[p].tint == Mesh::Part::Tint::Fixed)
                 tint = ownColor(mesh.parts[p].color);
-            const QVector3D c = textured ? tint : look.color;
+            const QVector3D c = textured && !pane ? tint : look.color;
+            m_program.setUniformValue("pane", pane ? 1.0f : 0.0f);
             if (textured)
                 glBindTexture(GL_TEXTURE_2D, m_glTextures[static_cast<std::size_t>(t)]);
             m_program.setUniformValue("textured", textured ? 1.0f : 0.0f);
@@ -858,6 +1022,17 @@ void ModelCanvas::paintGL()
             // Light flares are glows the game adds on top of the picture.
             const bool glow = use == AlphaUse::Glow;
             const bool wasBlending = glIsEnabled(GL_BLEND); // in the see-through pass
+            const bool surrounded = reflections && m_surroundingsReady && look.known && !glow && !lightmapped && !overlay(p);
+            m_program.setUniformValue("surrounded", surrounded ? 1.0f : 0.0f);
+            if (surrounded) {
+                const mesh::Shine shine = mesh::shineOf(mesh.parts[p]);
+                m_program.setUniformValue("mirror", QVector3D(shine.straight, shine.flat, shine.falloff));
+                m_program.setUniformValue("roughness", shine.roughness);
+                m_program.setUniformValue("metal", shine.metal);
+                m_program.setUniformValue("lacquer", shine.lacquer);
+                if (wasBlending) // what it mirrors is not see-through
+                    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            }
             if (glow) {
                 m_program.setUniformValue("lit", 0.0f);
                 m_program.setUniformValue("texAlpha", 1.0f);
@@ -879,7 +1054,7 @@ void ModelCanvas::paintGL()
             m_program.setUniformValue("texAlpha", 0.0f);
             if (glow)
                 glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-            if (glow && wasBlending) { // back to the see-through pass's blending
+            if ((glow || surrounded) && wasBlending) { // back to the see-through pass's blending
                 glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
             } else if (glow) {
                 glDepthMask(GL_TRUE);
@@ -894,8 +1069,8 @@ void ModelCanvas::paintGL()
             if (m_materials && !part.shadow && !part.collision)
                 look = part.surface ? lookFor(*part.surface, part.color ? ownColor(part.color) : base)
                                     : lookFor(part.shader, m_paint);
-            if (look.known && !part.surface && part.mirror && part.mirror->straight > 0.5f && part.color)
-                look = lookFor("_chrome", m_paint); // a mirror has hardly any colour of its own
+            if (look.known && !part.surface && part.mirror && part.mirror->straight > 0.5f && part.color && (part.color & 0xE0E0E0) == 0)
+                look = lookFor("_chrome", m_paint); // a black mirror
             else if (look.known && !part.surface && part.color)
                 look.color = ownColor(part.color);
             if (!look.known)
@@ -920,11 +1095,21 @@ void ModelCanvas::paintGL()
             glEnable(GL_BLEND);
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE); // keep the picture opaque
             glDepthMask(GL_FALSE);
-            for (const auto& [p, look] : clear)
+            // A car's panes have an outer and an inner side, each to be seen from there only. Both would mirror the sky, one
+            // over the other, until nothing is seen through them. (Mirrored, the corners of a front go round the other way.)
+            glFrontFace(m_mirror ? GL_CW : GL_CCW);
+            for (const auto& [p, look] : clear) {
+                if (isCarGlass(mesh.parts[p]))
+                    glEnable(GL_CULL_FACE);
                 drawPart(p, look);
+                glDisable(GL_CULL_FACE);
+            }
+            glFrontFace(GL_CCW);
             glDepthMask(GL_TRUE);
             glDisable(GL_BLEND);
         }
+        m_program.setUniformValue("surrounded", 0.0f);
+        m_program.setUniformValue("pane", 0.0f);
         m_program.setUniformValue("specular", 0.0f);
         m_program.setUniformValue("rim", 0.0f);
         m_program.setUniformValue("alpha", 1.0f);
@@ -1013,7 +1198,8 @@ ModelView::ModelView(QWidget* parent)
       m_wireframe(new QCheckBox(tr("Wireframe"), this)), m_grid(new QCheckBox(tr("Grid"), this)),
       m_shadow(new QCheckBox(tr("Shadow"), this)), m_collision(new QCheckBox(tr("Collision"), this)),
       m_materials(new QCheckBox(tr("Materials"), this)),
-      m_paint(new QToolButton(this)), m_lod(new QComboBox(this)), m_textureFiles(new TextureFileList(this)),
+      m_paint(new QToolButton(this)), m_reflections(new QCheckBox(tr("Reflections"), this)),
+      m_surroundings(new QToolButton(this)), m_lod(new QComboBox(this)), m_textureFiles(new TextureFileList(this)),
       m_animationBar(new QWidget(this)), m_skeletonLabel(new QLabel(this)), m_chooseAnimation(new QToolButton(this)),
       m_stepBack(new QToolButton(this)), m_playBack(new QToolButton(this)), m_pause(new QToolButton(this)),
       m_playForward(new QToolButton(this)), m_stepForward(new QToolButton(this)), m_speed(new QComboBox(this)),
@@ -1039,8 +1225,9 @@ ModelView::ModelView(QWidget* parent)
            &ModelCanvas::setShowGrid);
     option(m_shadow, "shadow", true, tr("Soft shadow on the ground"), &ModelCanvas::setShowShadow);
     option(m_materials, "materials", true,
-           tr("Colour parts by the game's material: car paint, glass, lights, chrome… (textures aren't applied yet)"),
-           &ModelCanvas::setShowMaterials);
+           tr("Show the game's materials: pictures, car paint, glass, lights, chrome…"), &ModelCanvas::setShowMaterials);
+    option(m_reflections, "reflections", true, tr("Paint, glass and chrome mirror what is around the model"),
+           &ModelCanvas::setShowReflections);
 
     // Car paint colour: the game lets the player choose it, so it's ours to pick too.
     m_canvas->setPaintColor(settings.value("preview/model/paint", QColor(140, 18, 16)).value<QColor>());
@@ -1065,8 +1252,20 @@ ModelView::ModelView(QWidget* parent)
         QSettings().setValue("preview/model/collision", on);
         setCollisionShown(on);
     });
-    connect(m_materials, &QCheckBox::toggled, m_paint, &QWidget::setEnabled);
-    m_paint->setEnabled(m_materials->isChecked());
+    m_surroundings->setAutoRaise(true);
+    m_surroundings->setIcon(icons::forCategory(FileCategory::Texture));
+    m_surroundings->setToolTip(tr("What the model mirrors"));
+    connect(m_surroundings, &QToolButton::clicked, this, &ModelView::showSurroundingsMenu);
+    showSurroundings(settings.value("preview/model/surroundings").toString(), /*isNew=*/false);
+    const auto enableMaterialOptions = [this] {
+        const bool materials = m_materials->isChecked();
+        m_paint->setEnabled(materials);
+        m_reflections->setEnabled(materials);
+        m_surroundings->setEnabled(materials && m_reflections->isChecked());
+    };
+    for (QCheckBox* box : {m_materials, m_reflections})
+        connect(box, &QCheckBox::toggled, this, enableMaterialOptions);
+    enableMaterialOptions();
 
     m_lod->setToolTip(tr("Level of detail: what the game draws close up (LOD 0) or far away"));
     connect(m_lod, &QComboBox::currentIndexChanged, this, [this](int lod) {
@@ -1123,6 +1322,12 @@ ModelView::ModelView(QWidget* parent)
     materialsRow->addWidget(m_paint);
     materialsRow->addStretch(1);
     optionsColumn->addLayout(materialsRow);
+    auto* reflectionsRow = new QHBoxLayout;
+    reflectionsRow->setSpacing(2);
+    reflectionsRow->addWidget(m_reflections);
+    reflectionsRow->addWidget(m_surroundings);
+    reflectionsRow->addStretch(1);
+    optionsColumn->addLayout(reflectionsRow);
 
     // The 3D view with the animation controls under it (the parts list keeps its full height).
     auto* viewArea = new QWidget(this);
@@ -1629,6 +1834,65 @@ void ModelView::setCollisionShown(bool on)
             m_partItems[i]->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
     m_updatingTree = false;
     applyVisibility();
+}
+
+void ModelView::showSurroundings(const QString& picture, bool isNew)
+{
+    // Every model that is opened asks for the same one, so the last is kept.
+    static QString lastPicture;
+    static std::shared_ptr<const Environment> last;
+    const auto builtIn = [](const Environment& environment) { return std::shared_ptr<const Environment>(&environment, [](const Environment*) {}); };
+    if (picture.isEmpty() || picture == kStudio) {
+        m_canvas->setSurroundings(builtIn(picture.isEmpty() ? Environment::street() : Environment::studio()));
+    } else if (!isNew && last && lastPicture == picture) {
+        m_canvas->setSurroundings(last);
+    } else {
+        QFile file(picture);
+        const QByteArray bytes = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        auto made = bytes.isEmpty() ? Result<Environment>(fail(ErrorCode::Io, "it can't be read"))
+                                    : Environment::fromPicture(asBytes(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size()))));
+        if (!made) {
+            m_canvas->setSurroundings(builtIn(Environment::street())); // (one that is gone since the last time isn't worth a word)
+            if (isNew)
+                QMessageBox::warning(this, tr("Reflections"),
+                                     tr("“%1” can't be used: %2").arg(QFileInfo(picture).fileName(), toQString(made.error().message)));
+            return;
+        }
+        lastPicture = picture;
+        last = std::make_shared<const Environment>(std::move(*made));
+        m_canvas->setSurroundings(last);
+    }
+    if (isNew)
+        QSettings().setValue("preview/model/surroundings", picture);
+}
+
+void ModelView::showSurroundingsMenu()
+{
+    const QString current = QSettings().value("preview/model/surroundings").toString();
+    QMenu menu(this);
+    const auto entry = [&](const QString& text, bool isCurrent) {
+        QAction* action = menu.addAction(text);
+        action->setCheckable(true);
+        action->setChecked(isCurrent);
+        return action;
+    };
+    const QAction* street = entry(tr("Outdoors"), current.isEmpty());
+    const QAction* studio = entry(tr("Studio"), current == kStudio);
+    if (!current.isEmpty() && current != kStudio)
+        entry(QFileInfo(current).fileName().replace(QLatin1Char('&'), QStringLiteral("&&")), true);
+    menu.addSeparator();
+    const QAction* choose = menu.addAction(tr("Choose a Picture…"));
+    const QAction* chosen = menu.exec(m_surroundings->mapToGlobal(QPoint(0, m_surroundings->height())));
+    if (chosen == street) {
+        showSurroundings({}, /*isNew=*/true);
+    } else if (chosen == studio) {
+        showSurroundings(kStudio, /*isNew=*/true);
+    } else if (chosen == choose) {
+        const QString file = QFileDialog::getOpenFileName(this, tr("What the Model Mirrors"), QFileInfo(current).path(),
+                                                          tr("Panoramas and mirror balls (*.hdr *.png *.jpg *.jpeg *.dds)"));
+        if (!file.isEmpty())
+            showSurroundings(file, /*isNew=*/true);
+    }
 }
 
 void ModelView::updatePaintButton()

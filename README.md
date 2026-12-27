@@ -34,6 +34,8 @@ Looking for a specific file? Press `Ctrl+F` to search the current folder and eve
 
 In a 3D preview, rotate the model, hide individual parts or turn on **Collision** to see the shapes the game uses for physics. Open several previews side by side to compare files.
 
+Paint, glass and chrome mirror what’s around the model. The button beside **Reflections** chooses what that is: outdoors, a photo studio or a picture of your own, such as a panorama or a photo of a mirror ball.
+
 **Try the animation above in Blur:**
 
 1. Inside `[game folder]/cache/root.pak`, open `models/characters/male/japan/igm_japan_minor1.model`.
@@ -117,6 +119,8 @@ GTA V support would not exist without the people who worked out its formats over
 - [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich (MIT): more file formats of the same engine.
 
 Custom cars and tracks for Blur look the way [Blur Map Builder](https://github.com/MdPro64/blur-map-builder) by MDPRO (MIT) makes them: its source code shows how a road runs through its points, how a body is fitted onto its wheels and how a recording becomes an engine. Music packs come from [Blur Music Modder](https://github.com/Glowchaos98/BlurMusicModder) by Glowchaos98.
+
+What models mirror are two panoramas from [Poly Haven](https://polyhaven.com) (CC0): [Urban Street 01](https://polyhaven.com/a/urban_street_01) by Andreas Mischok and [Studio Small 09](https://polyhaven.com/a/studio_small_09) by Sergej Majboroda.
 
 The code here is our own; the formats are described in [docs/formats/](docs/formats/).
 

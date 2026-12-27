@@ -57,6 +57,7 @@ struct VertexBuffer {
     bool halfUvs = false;
     int slotsAt = -1;    ///< Skinning: four bone slots (bytes).
     int weightsAt = -1;  ///< Skinning: four weights (bytes, 0..255).
+    int opennessAt = -1; ///< Of cars: how open the spot is, 106 if nothing covers it.
     bool isHull = false; ///< Nothing but positions.
 };
 
@@ -202,6 +203,8 @@ void readLayout(VertexBuffer& buffer, std::span<const scene::VertexElement> elem
             buffer.slotsAt = offsets[i];
         } else if (type == kShares && ((usage == kTexture && index == 4) || usage == kWeights)) {
             buffer.weightsAt = offsets[i];
+        } else if (usage == kColour && index == 0 && type == kShares) {
+            buffer.opennessAt = offsets[i];
         }
     }
     buffer.isHull = offsets.size() == 1;
@@ -941,13 +944,13 @@ std::size_t addCollision(ByteSpan d, const std::vector<Element>& elements, Mesh&
 }
 
 /// The effects of cars are told in numbers what a surface looks like: how much it mirrors, seen straight on and at a flat
-/// angle, two numbers more, and as light the colour of one that has no picture. (What the player can paint, and rims, get
-/// their colours from the game's tables.)
+/// angle, two numbers more, and as light the colour of one that has no picture. (The game's tables have the colours of what
+/// the player can paint and of rims, and what glass is like.)
 void readSurface(Mesh::Part& part)
 {
     const std::string effect = toLower(part.shader);
     const auto numbers = std::ranges::find(part.constants, "g_vMtlParameters", &Mesh::Constant::name);
-    if (!effect.starts_with("veh_") || numbers == part.constants.end() || numbers->values.size() < 7)
+    if (!effect.starts_with("veh_") || effect.starts_with("veh_glass") || numbers == part.constants.end() || numbers->values.size() < 7)
         return;
     const std::vector<float>& values = numbers->values;
     part.mirror = Mesh::Part::Mirror{std::clamp(values[0], 0.0f, 1.0f), std::clamp(values[1], 0.0f, 1.0f)};
@@ -989,6 +992,7 @@ void placePart(Mesh& mesh, Mesh::Part& part, const Element& e)
                     mesh.boneSlots.push_back(mesh.boneSlots[4 * v + k]);
                     mesh.boneWeights.push_back(mesh.boneWeights[4 * v + k]);
                 }
+                mesh.openness.push_back(mesh.openness[v]);
             }
             mesh.indices[i] = it->second;
         }
@@ -1083,7 +1087,8 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         mesh.nodes.push_back(std::move(node));
     }
     std::map<std::size_t, std::uint32_t> baseVertex; // vb index -> first vertex in mesh.positions
-    bool hasNormals = false, hasUvs = false, hasSkin = false; // these stay as long as positions until the end
+    bool hasNormals = false, hasUvs = false, hasSkin = false, hasOpenness = false; // these stay as long as positions until the end
+    const bool isCar = std::ranges::any_of(drawing.parts, [](const Drawn& drawn) { return toLower(drawn.effect).starts_with("veh_"); });
     const auto addVertexBuffer = [&](std::size_t vbIndex) -> std::optional<std::uint32_t> {
         if (const auto it = baseVertex.find(vbIndex); it != baseVertex.end())
             return it->second;
@@ -1125,6 +1130,9 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
                 mesh.boneSlots.insert(mesh.boneSlots.end(), {0, 0, 0, 0});
                 mesh.boneWeights.insert(mesh.boneWeights.end(), {0.0f, 0.0f, 0.0f, 0.0f});
             }
+            const bool isKnown = isCar && vb.opennessAt >= 0;
+            hasOpenness |= isKnown;
+            mesh.openness.push_back(isKnown ? static_cast<std::uint8_t>(std::min(byteAt(at + static_cast<std::size_t>(vb.opennessAt)) * 255 / 106, 255.0f)) : 255);
         }
         baseVertex[vbIndex] = base;
         return base;
@@ -1199,6 +1207,8 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         mesh.normals.clear();
     if (!hasUvs)
         mesh.uvs.clear();
+    if (!hasOpenness)
+        mesh.openness.clear();
     if (!hasSkin || std::ranges::none_of(mesh.parts, [](const Mesh::Part& p) { return !p.bones.empty(); })) {
         mesh.boneSlots.clear();
         mesh.boneWeights.clear();

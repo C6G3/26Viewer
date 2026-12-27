@@ -98,7 +98,8 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
      and rigid parts (vehicles, props), play/reverse/step/speed/timeline, picker tree showing
      only animations that fit the model's skeleton
    - [x] Studio lighting like the game's: key and fill lights, sky/ground ambient,
-     per-material highlights, sky reflections at grazing angles (paint, chrome, glass)
+     per-material highlights; paint, chrome and glass mirror a panorama (built in, or a
+     picture of one's own)
    - [ ] Translate the game's effects (`shaders-speed.pak`) for an exact match
    - [ ] Add new textures to a model (insert into the scene stream, texture table and
      material values; the per-texture ID is the exporter's, so a new one needs an unused value)

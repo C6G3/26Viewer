@@ -1,6 +1,7 @@
 #pragma once
 
 #include "viewer/core/Animation.hpp"
+#include "viewer/core/Environment.hpp"
 #include "viewer/core/Mesh.hpp"
 
 #include <QMatrix4x4>
@@ -59,6 +60,9 @@ public:
     void setShowMaterials(bool on);
     /// Body colour for car paint (the game lets the player choose it).
     void setPaintColor(const QColor& color);
+    /// Materials mirror what is around the model, and get their light from it.
+    void setShowReflections(bool on);
+    void setSurroundings(std::shared_ptr<const Environment> surroundings);
     void resetView();
     /// Turns the camera: yaw and pitch in degrees, `zoom` times closer than the
     /// whole-model view, looking at `target` (file coordinates) if given.
@@ -99,6 +103,7 @@ private:
     bool uploadCompressed(std::size_t texture, const image::Surfaces& surfaces);
     void setTextureSampling();
     void releaseTextures();
+    void uploadSurroundings();
     void buildGrid(const QVector3D& lo, const QVector3D& hi);
     [[nodiscard]] QMatrix4x4 viewMatrix() const;
     [[nodiscard]] bool partVisible(std::size_t part) const;
@@ -126,6 +131,11 @@ private:
     bool m_shadow = true;
     bool m_materials = true;
     QVector3D m_paint{0.55f, 0.07f, 0.06f};
+    bool m_reflections = true;
+    std::shared_ptr<const Environment> m_surroundings;
+    bool m_surroundingsDirty = false;
+    bool m_surroundingsReady = false; ///< On the GPU.
+    GLuint m_aroundTexture = 0;
 
     QOpenGLShaderProgram m_program;
     QOpenGLBuffer m_vertices{QOpenGLBuffer::VertexBuffer};
@@ -189,6 +199,10 @@ private:
     /// Ticks or unticks every collision shape of the model (the "Collision" box).
     void setCollisionShown(bool on);
     void updatePaintButton();
+    /// What the model mirrors: a picture, one of those that are built in, or the street if it is empty. Says why when it
+    /// can't be used.
+    void showSurroundings(const QString& picture, bool isNew);
+    void showSurroundingsMenu();
     void buildInfluences();
     void updateAnimationBar();
     /// Poses the model at `frame` and moves the timeline there.
@@ -208,6 +222,8 @@ private:
     QCheckBox* m_collision;
     QCheckBox* m_materials;
     QToolButton* m_paint;
+    QCheckBox* m_reflections;
+    QToolButton* m_surroundings;
     QComboBox* m_lod;
     TextureFileList* m_textureFiles;
     std::vector<QTreeWidgetItem*> m_partItems; ///< Per Mesh part.

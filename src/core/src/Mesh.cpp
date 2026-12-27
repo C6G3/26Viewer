@@ -117,6 +117,41 @@ AlphaUse alphaUse(const Mesh::Part& part, bool textureHasAlpha)
     return effect.contains("alpha") || !effect.starts_with("veh_") ? AlphaUse::CutOut : AlphaUse::Opaque;
 }
 
+Shine shineOf(const Mesh::Part& part)
+{
+    if (part.surface) {
+        const float rough = part.surface->roughness, metal = part.surface->metallic;
+        // Metal is nothing but a mirror. With a rough surface it is mostly meant to be paint, though, which isn't.
+        const float isPaint = std::clamp((rough - 0.15f) * 5, 0.0f, 1.0f);
+        return {.straight = 0.04f * (1 - metal), .flat = (1 - rough * 0.9f) * (1 - metal), .roughness = rough,
+                .metal = metal * (0.95f - 0.4f * isPaint), .lacquer = metal * (1 - rough)};
+    }
+    const std::string effect = toLower(part.shader);
+    if (effect.contains("_paint")) // flakes of metal under a clear coat
+        return {.straight = 0, .flat = 0, .roughness = 0.45f, .metal = 0.3f, .lacquer = 1};
+    if (effect.contains("_glass") || effect.contains("_vehglass"))
+        return {.straight = 0.05f, .flat = 0.8f, .falloff = 4, .roughness = 0};
+    if (effect.contains("_chrome"))
+        return {.straight = 0.05f, .flat = 0.5f, .roughness = 0.04f, .metal = 0.95f};
+    if (effect.contains("_alloy"))
+        return {.straight = 0.03f, .flat = 0.4f, .roughness = 0.3f, .metal = 0.8f};
+    if (part.mirror) {
+        const auto [straight, flat] = *part.mirror;
+        const bool isBlack = (part.color & 0xE0E0E0) == 0 && part.color;
+        if (straight > 0.5f && isBlack) // chrome
+            return {.straight = straight, .flat = flat, .falloff = 1, .roughness = 0.05f};
+        if (straight > 0.15f) // metallic paint, or metal
+            return {.straight = 0, .flat = 0, .roughness = 0.35f, .metal = std::min(straight, 0.9f), .lacquer = 0.8f};
+        // Nothing real is without any shine. (In the game it changes evenly with the angle, but there it is darker all around.)
+        return {.straight = std::max(straight, 0.012f), .flat = std::max(flat, 0.05f), .falloff = 3.5f, .roughness = flat > 0.02f ? 0.15f : 0.7f};
+    }
+    if (effect.contains("_light"))
+        return {.straight = 0.08f, .flat = 0.8f, .falloff = 3, .roughness = 0.05f};
+    if (effect.contains("_matt")) // rubber, plastic trim
+        return {.straight = 0.02f, .flat = 0.15f, .falloff = 4, .roughness = 0.8f};
+    return {};
+}
+
 std::filesystem::path objPath(const std::filesystem::path& source)
 {
     std::filesystem::path out = source;

@@ -12,6 +12,7 @@ add_library(viewer_core STATIC
     include/viewer/core/Compression.hpp
     include/viewer/core/ContentRegistry.hpp
     include/viewer/core/Drawing.hpp
+    include/viewer/core/Environment.hpp
     include/viewer/core/Error.hpp
     include/viewer/core/FileContext.hpp
     include/viewer/core/FileTypes.hpp
@@ -40,6 +41,7 @@ add_library(viewer_core STATIC
     src/ByteSource.cpp
     src/Bytes.cpp
     src/Compression.cpp
+    src/Environment.cpp
     src/ContentRegistry.cpp
     src/FileTypes.cpp
     src/Font.cpp
@@ -66,7 +68,16 @@ add_library(viewer_core STATIC
 )
 add_library(viewer::core ALIAS viewer_core)
 
-target_include_directories(viewer_core PUBLIC include)
+# The panoramas are built in, as lists of numbers.
+foreach(place IN ITEMS street studio)
+    set(picture "${CMAKE_CURRENT_SOURCE_DIR}/surroundings/${place}.jpg")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${picture}")
+    file(READ "${picture}" numbers HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," numbers "${numbers}")
+    file(CONFIGURE OUTPUT "surroundings/${place}.inc" CONTENT "@numbers@\n" @ONLY)
+endforeach()
+
+target_include_directories(viewer_core PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(viewer_core
     PUBLIC  viewer::options
     PRIVATE ZLIB::ZLIB JPEG::JPEG)

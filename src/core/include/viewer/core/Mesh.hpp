@@ -112,6 +112,9 @@ struct Mesh {
     /// r, g, b, a per vertex (0-255), or empty. Blur levels: alpha fades
     /// blended decals (painted lines) out at their edges.
     std::vector<std::uint8_t> colors;
+    /// How open each vertex is to what is around the model, from 0 to 255, or empty: the makers of a game work that out
+    /// for its cars, so that they mirror nothing under the seats.
+    std::vector<std::uint8_t> openness;
     /// Skinning, or empty: four bone slots per vertex (into its part's palette)
     /// and their four weights (adding up to 1).
     std::vector<std::uint8_t> boneSlots;
@@ -192,6 +195,16 @@ enum class AlphaUse {
 };
 /// As the file says (Mesh::Part::alpha), or judged by the effect's name.
 [[nodiscard]] AlphaUse alphaUse(const Mesh::Part& part, bool textureHasAlpha);
+
+/// How a part takes the light of what is around it (Environment).
+struct Shine {
+    float straight = 0.04f, flat = 0.5f, falloff = 5; ///< How much it mirrors seen straight on and at a flat angle, and how soon that changes.
+    float roughness = 0.5f;                           ///< From 0, a perfect mirror, to 1.
+    float metal = 0;                                  ///< How much more it mirrors in its own colour.
+    float lacquer = 0;                                ///< A clear, smooth coat over it.
+};
+/// By the numbers in the file (Part::surface, Part::mirror), or judged by the effect's name.
+[[nodiscard]] Shine shineOf(const Mesh::Part& part);
 
 /// Where a decoded 3D file is exported: "car.model" → "car.obj"; other formats
 /// keep their extension ("Level.levelphysics.obj"), as one folder can hold

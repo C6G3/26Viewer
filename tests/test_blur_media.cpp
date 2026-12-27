@@ -626,6 +626,18 @@ TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
         }
     }
     CHECK(unit > used * 99 / 100);
+    // The game's own numbers: how open a corner is to the sky, and how much a surface mirrors. Black plastic has its colour.
+    REQUIRE(car->openness.size() == car->vertexCount());
+    const auto openness = [&](const Mesh::Part& part) {
+        double sum = 0;
+        for (std::uint32_t i = part.lods[0].firstIndex; i < part.lods[0].firstIndex + part.lods[0].indexCount; ++i)
+            sum += car->openness[car->indices[i]];
+        return sum / part.lods[0].indexCount;
+    };
+    CHECK(openness(*partNamed("e_bonnet")) > 230);
+    CHECK(openness(*partNamed("e_interior")) < 150);
+    CHECK(std::ranges::any_of(car->parts, [](const Mesh::Part& p) { return p.mirror && std::abs(p.mirror->flat - 0.35f) < 0.001f && p.color; }));
+    CHECK(std::ranges::none_of(car->parts, [](const Mesh::Part& p) { return p.mirror && p.shader.contains("lass"); }));
     CHECK(door->shader.starts_with("veh_"));
     CHECK(door->shader.ends_with(".fx"));
     const auto texture = [&](std::string_view name) -> const Mesh::Texture* {
