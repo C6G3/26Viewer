@@ -377,7 +377,7 @@ private:
                           {side * axle.size, 0, 0, 0, axle.size, 0, 0, 0, side * axle.size, at[0], at[1], at[2]},
                           [&](const Mesh::Part& part) {
                               // The other element is a blurred picture, for a wheel that turns fast.
-                              return elementOf(m_rims->mesh, part) == "defaultelement" ? std::optional(node) : std::nullopt;
+                              return elementOf(m_rims->mesh, part).contains("blur") ? std::nullopt : std::optional(node);
                           });
         }
     }

@@ -4,6 +4,9 @@
 // A part names everything it needs there: its index buffer, its vertex buffer and the place of its first corner in it,
 // the element it moves with, its effect, its values and textures, and how near the camera has to be.
 //
+// The numbers of elements count within a group. A car has everything in the first one. In most other models that is an empty
+// element by itself, and the second one has the model: a truck and its wheels. A list of parts hangs on the node of its group.
+//
 // Whether a part's indices are a triangle strip (stitched with degenerate triangles; most parts) or a plain triangle
 // list (about 2,700 parts, e.g. the Viper's reversing lights and back indicators) is one of those fields, too. It can't
 // be told from the indices: short strips look like lists. Vertex buffers holding only a position are shadow hulls
@@ -32,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -79,7 +83,8 @@ struct Drawn {
     std::size_t indexBuffer = 0;
     std::size_t vertexBuffer = 0;
     std::uint32_t firstCorner = 0; ///< Its indices count from this one on.
-    int element = -1;              ///< MdlDat element it belongs to (its name and placement).
+    std::optional<std::size_t> group{}; ///< Which of the model's groups of elements it belongs to.
+    int element = -1;                   ///< The element of the group that it belongs to (its name and placement).
     std::uint32_t material = 0;
     std::string effect;
     std::optional<float> within{}; ///< The game draws it only while the camera is this near (metres).
@@ -115,38 +120,65 @@ struct Element {
     }
 };
 
-/// MdlDat { StrTab, Element }: the model's named hierarchy (empty if absent).
+/// The model's elements, and where its groups of them begin.
+struct Hierarchy {
+    static constexpr std::uint32_t kNothing = 0xFFFFFFFF; ///< The tag of an element that has nothing to show.
+    std::vector<Element> elements;
+    std::vector<std::size_t> groups; ///< The first element of each.
+
+    /// Which of `elements` it is, or -1. Without a group, it is one of the first group that has something to show.
+    [[nodiscard]] int find(std::optional<std::size_t> group, int number) const
+    {
+        std::size_t first = 0;
+        if (group && *group < groups.size()) {
+            first = groups[*group];
+        } else if (const auto shown = std::ranges::find_if(elements, [](const Element& e) { return e.tag != kNothing; }); shown != elements.end()) {
+            const auto row = static_cast<std::size_t>(shown - elements.begin());
+            for (const std::size_t start : groups)
+                first = start <= row ? std::max(first, start) : first;
+        }
+        const std::size_t row = first + static_cast<std::size_t>(std::max(number, 0));
+        return number >= 0 && row < elements.size() ? static_cast<int>(row) : -1;
+    }
+};
+
+/// MdlDat { StrTab, Element, Models }: the model's named hierarchy (empty if absent).
 ///   StrTab:  u32 count, u32 offsets[count], u32 ?, then NUL-terminated strings
 ///   Element: 104-byte records — u32 0, f32 rotation[9], f32 position[3],
 ///            f32 bounds[6], u32 name (string index), u32 index, i32 parent,
 ///            i32 first child, i32 next sibling, u32 ?, u32 render tag
-std::vector<Element> readElements(ByteSpan d)
+///   Models:  the groups, 100-byte records — f32 rotation[9], f32 position[3],
+///            f32 bounds[6], u32 name, u32 index, u32 elements, u32 first element,
+///            i32 parent, i32 first child, i32 next sibling
+/// The index of an element, and what it says about others, counts within its group.
+Hierarchy readHierarchy(ByteSpan d)
 {
-    std::vector<Element> elements;
+    Hierarchy out;
+    std::vector<Element>& elements = out.elements;
     auto root = parseChunkFile(d);
     if (!root)
-        return elements;
+        return out;
     const Chunk* mdl = root->child("MdlDat");
     const Chunk* strtab = mdl ? mdl->child("StrTab") : nullptr;
     const Chunk* table = mdl ? mdl->child("Element") : nullptr;
     if (!strtab || !table || table->payloadSize() % 104)
-        return elements;
+        return out;
 
     const ByteSpan strings = d.subspan(strtab->payloadOffset(), strtab->payloadSize());
     if (strings.size() < 4)
-        return elements;
+        return out;
     const auto count = loadScalar<std::uint32_t>(strings, 0);
     const std::size_t pool = 8 + 4 * std::size_t{count};
     if (pool > strings.size())
-        return elements;
+        return out;
     const auto stringAt = [&](std::uint32_t index) -> std::string {
         if (index >= count)
             return {};
         const std::size_t start = pool + loadScalar<std::uint32_t>(strings, 4 + 4 * std::size_t{index});
-        std::string out;
+        std::string text;
         for (std::size_t i = start; i < strings.size() && strings[i] != std::byte{0}; ++i)
-            out += static_cast<char>(strings[i]);
-        return out;
+            text += static_cast<char>(strings[i]);
+        return text;
     };
 
     const ByteSpan records = d.subspan(table->payloadOffset(), table->payloadSize());
@@ -158,8 +190,7 @@ std::vector<Element> readElements(ByteSpan d)
         for (int i = 0; i < 3; ++i)
             e.position[i] = loadScalar<float>(records, at + 40 + 4 * i);
         e.name = stringAt(loadScalar<std::uint32_t>(records, at + 76));
-        const auto parent = loadScalar<std::int32_t>(records, at + 84);
-        e.parent = parent >= 0 && static_cast<std::size_t>(parent) < records.size() / 104 ? parent : -1;
+        e.parent = loadScalar<std::int32_t>(records, at + 84);
         e.tag = loadScalar<std::uint32_t>(records, at + 100);
         std::array<float, 6> box;
         for (std::size_t i = 0; i < 6; ++i)
@@ -173,7 +204,21 @@ std::vector<Element> readElements(ByteSpan d)
             e = Element{e.name, e.parent, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 0}, e.tag};
         elements.push_back(std::move(e));
     }
-    return elements;
+
+    if (const Chunk* models = mdl->child("Models"); models && models->payloadSize() % 100 == 0) {
+        const ByteSpan rows = d.subspan(models->payloadOffset(), models->payloadSize());
+        for (std::size_t at = 0; at < rows.size(); at += 100) {
+            const std::size_t size = loadScalar<std::uint32_t>(rows, at + 80), first = loadScalar<std::uint32_t>(rows, at + 84);
+            out.groups.push_back(std::min(first, elements.size()));
+            for (std::size_t i = first; i < std::min(first + size, elements.size()); ++i)
+                if (elements[i].parent >= 0)
+                    elements[i].parent += static_cast<int>(first);
+        }
+    }
+    for (Element& e : elements)
+        if (e.parent < 0 || static_cast<std::size_t>(e.parent) >= elements.size())
+            e.parent = -1;
+    return out;
 }
 
 // ---- As the scene says it ----
@@ -266,6 +311,23 @@ std::vector<MaterialValues> valuesOf(const scene::RenderList& list, const Textur
     return out;
 }
 
+/// The group of elements that a list draws: the list hangs on a node that is called "Model1", say.
+std::optional<std::size_t> groupOf(const scene::Scene& scene, const scene::RenderList& list)
+{
+    constexpr std::string_view kModel = "Model";
+    const scene::Index& at = list.node.node.parent;
+    if (at.package >= scene.packages.size() || scene.packages[at.package].levels.empty())
+        return std::nullopt;
+    const std::vector<scene::Object>& objects = scene.packages[at.package].levels.front().objects.items;
+    if (at.item >= objects.size() || !objects[at.item].cull)
+        return std::nullopt;
+    const std::string_view name = objects[at.item].cull->node.name;
+    std::size_t number = 0;
+    if (!name.starts_with(kModel) || std::from_chars(name.data() + kModel.size(), name.data() + name.size(), number).ec != std::errc())
+        return std::nullopt;
+    return number;
+}
+
 /// Everything that a scene draws. The corners stay where they are, in `scene`.
 Drawing drawingOf(const scene::Scene& scene)
 {
@@ -320,6 +382,7 @@ Drawing drawingOf(const scene::Scene& scene)
             return number ? static_cast<int>(*number) : -1;
         };
         const std::vector<MaterialValues> values = valuesOf(*list, textureOf);
+        const std::optional<std::size_t> group = groupOf(scene, *list);
         out.valueSets += values.size();
         const auto add = [&](const scene::Geometry& part, const scene::Bounds* bounds) {
             if (part.primitive > scene::Geometry::kStrip
@@ -336,6 +399,7 @@ Drawing drawingOf(const scene::Scene& scene)
                         .indexBuffer = *indices,
                         .vertexBuffer = *corners,
                         .firstCorner = part.streams.front().offset / out.vertexBuffers[*corners].stride,
+                        .group = group,
                         .element = static_cast<int>(part.element & 0xFFFF),
                         .material = part.effect,
                         .effect = part.effect < scene.object.effects.items.size() ? scene.object.effects.items[part.effect].name : std::string{},
@@ -1078,7 +1142,8 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     Mesh mesh;
     mesh.leftHanded = true; // Direct3D
     mesh.emptyBuffers = drawing.emptyBuffers;
-    const std::vector<Element> elements = readElements(d);
+    const Hierarchy hierarchy = readHierarchy(d);
+    const std::vector<Element>& elements = hierarchy.elements;
     for (const Element& e : elements) {
         Mesh::Node node{e.name, e.parent};
         std::copy(std::begin(e.rotation), std::end(e.rotation), node.transform.begin());
@@ -1185,11 +1250,10 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         if (std::ranges::all_of(part.lods, [](const Mesh::Range& r) { return r.indexCount == 0; }))
             continue;
         shadows += part.shadow;
-        const bool named = drawn.element >= 0 && static_cast<std::size_t>(drawn.element) < elements.size()
-                           && !elements[static_cast<std::size_t>(drawn.element)].name.empty();
-        part.node = named ? drawn.element : -1;
-        part.name = named ? elements[static_cast<std::size_t>(drawn.element)].name
-                          : std::format("Part {}", mesh.parts.size() + 1);
+        const int row = hierarchy.find(drawn.group, drawn.element);
+        const Element* const element = row >= 0 && !elements[static_cast<std::size_t>(row)].name.empty() ? &elements[static_cast<std::size_t>(row)] : nullptr;
+        part.node = element ? row : -1;
+        part.name = element ? element->name : std::format("Part {}", mesh.parts.size() + 1);
         part.material = std::format("Material {}", drawn.material);
         part.shader = drawn.effect;
         part.drawnWithin = drawn.within;
@@ -1197,8 +1261,8 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         part.constants = drawn.values.constants;
         part.bones = drawn.values.bones;
         readSurface(part);
-        if (named && !elements[static_cast<std::size_t>(drawn.element)].isIdentity())
-            placePart(mesh, part, elements[static_cast<std::size_t>(drawn.element)]);
+        if (element && !element->isIdentity())
+            placePart(mesh, part, *element);
         mesh.parts.push_back(std::move(part));
     }
     if (mesh.indices.empty())

@@ -704,11 +704,12 @@ TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DI
         SUCCEED("BLUR_DIR not set; skipping");
         return;
     }
-    // The scene has a box around each part. Triangles made of the corners of another part don't stay in it.
+    // The scene has a box around each part. Triangles made of the corners of another part don't stay in it. And the element
+    // that a part belongs to has a box around everything on it: a part on the wrong element doesn't stay in that one.
     auto pak = PakArchive::open(std::filesystem::path(dir) / "cache" / "root.pak");
     REQUIRE(pak);
-    std::size_t models = 0, parts = 0, outside = 0;
-    std::string which;
+    std::size_t models = 0, parts = 0, outside = 0, named = 0, strangers = 0;
+    std::string which, whose;
     for (std::size_t i = 0; i < (*pak)->entries().size(); ++i) {
         if (!(*pak)->entries()[i].path.ends_with(".model"))
             continue;
@@ -720,6 +721,15 @@ TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DI
         const std::string_view all(reinterpret_cast<const char*>(file.data()), file.size());
         const auto scene = scene::read(ByteSpan(file).subspan(all.find("ARCH")));
         REQUIRE(scene);
+        const auto chunks = parseChunkFile(file);
+        REQUIRE(chunks);
+        const Chunk* groups = chunks->child("MdlDat")->child("Models");
+        REQUIRE(groups);
+        const auto firstOf = [&](const scene::RenderList& list) { // a list hangs on the node of its group, "Model1"
+            const scene::Index at = list.node.node.parent;
+            const std::string& name = scene->packages.at(at.package).levels.front().objects.items.at(at.item).cull->node.name;
+            return loadScalar<std::uint32_t>(file, groups->payloadOffset() + 100 * std::stoul(name.substr(5)) + 84);
+        };
         std::multimap<int, std::array<float, 8>> boxes; // by element
         const auto add = [&](const std::vector<scene::Object>& objects) {
             for (const scene::Object& object : objects) {
@@ -727,10 +737,10 @@ TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DI
                     continue;
                 const scene::RenderList& list = *object.list;
                 for (std::size_t k = 0; k < std::min(list.parts.items.size(), list.bounds.items.size()); ++k)
-                    boxes.emplace(static_cast<int>(list.parts.items[k].element & 0xFFFF), list.bounds.items[k].box);
+                    boxes.emplace(static_cast<int>(firstOf(list) + (list.parts.items[k].element & 0xFFFF)), list.bounds.items[k].box);
                 for (std::size_t k = 0; k < std::min(list.draws.items.size(), list.drawBounds.items.size()); ++k)
                     if (const std::uint32_t drawn = list.draws.items[k].geometry; drawn < list.geometry.items.size())
-                        boxes.emplace(static_cast<int>(list.geometry.items[drawn].element & 0xFFFF), list.drawBounds.items[k].box);
+                        boxes.emplace(static_cast<int>(firstOf(list) + (list.geometry.items[drawn].element & 0xFFFF)), list.drawBounds.items[k].box);
             }
         };
         add(scene->object.objects.items);
@@ -764,6 +774,18 @@ TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DI
                 nearest = std::min(nearest, off);
                 nearestPlaced = std::min(nearestPlaced, offPlaced);
             }
+            // (What turns towards the camera, the glow of a lamp say, isn't where its corners are.)
+            const bool isFlat = part.shader.contains("Flare") || part.shader.contains("Sprite");
+            if (const auto& reach = mesh->nodes[static_cast<std::size_t>(part.node)].reach; reach && !isFlat) {
+                float off = 0;
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    off = std::max({off, (*reach)[axis] - own[axis], own[axis + 3] - (*reach)[axis + 3]});
+                ++named;
+                if (off > 0.02f) {
+                    ++strangers;
+                    whose += std::format("{}: {} by {:.2f} m\n", (*pak)->entries()[i].path, part.name, off);
+                }
+            }
             ++parts;
             if (std::min(nearest, nearestPlaced) > 0.02f) {
                 ++outside;
@@ -772,9 +794,12 @@ TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DI
         }
     }
     INFO(outside << " of " << parts << "\n" << which.substr(0, 4000));
+    INFO(strangers << " of " << named << "\n" << whose.substr(0, 4000));
     CHECK(models > 1500);
     CHECK(parts > 13'000);
     CHECK(outside == 0);
+    CHECK(named > 13'000);
+    CHECK(strangers == 0);
 }
 
 TEST_CASE("Every real Blur text file survives load + save byte for byte (set BLUR_DIR to enable)")

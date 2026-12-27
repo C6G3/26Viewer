@@ -511,15 +511,22 @@ chunks (4 bytes, always 0).
   u32 name (string index), u32 index, i32 parent, i32 first child, i32 next sibling, u32 ?,
   u32 render tag (`0xC0000000 | k`, or −1 for nodes without geometry such as damage bones).
   Element 0 is `DefaultElement`; e.g. `e_exterior` › `e_door_left` › `e_mirror_left`.
+- **The numbers of elements count within a group** ✅ (`Models`, below): index, parent, child and sibling here, and
+  the element of a drawn part. The row in the table is the group's first element plus that number. A car has everything
+  in group 0, so the numbers are the rows. In 584 models (rims, trucks, trailers, diggers, forklifts, oil pumps, most
+  props) group 0 is `DefaultElement` by itself, and group 1 has the model. Until 26Viewer 0.6.0 this wasn't known, and the
+  parts of such models were one element off: right in number, wrong in name and place.
 - Transforms are absolute (children repeat their parent's placement), applied as
   `p' = p · R + position` (Direct3D row vectors). Wheel parts (tyres, discs, rims) are
   modelled at the origin and placed at their hub this way.
 - Each draw group is preceded (0x54 bytes before its first draw) by
   `"RA" 01 00, u32 material, u32 ?, u32 ?, u32 ?, u32 element` — the element's low 16 bits
-  name the part (high bits are flags). Matches 14,983 of 14,994 groups across all models.
+  are its number in the group (high bits are flags). The group is that of the render list: the list's node hangs on a
+  `CullNode` called `Model0`, `Model1`…, and that is the number of the group. All 1,836 render lists of all models do.
 - An element's bounds are the box around everything it draws, at any distance, and its
   collision hull, in its own space (cars: 4,711 of 4,715 within 2 mm). `DefaultElement` has
-  none (±8.507e37) unless it has a hull.
+  none (±8.507e37) unless it has a hull. All 13,121 parts lie in the box of their element, but for 23 that turn towards
+  the camera (`LightFlare`, `FlashingLightFlare`, `ScreenFacingSprite`): a test checks it.
 - `Models`: the groups, 100-byte records — f32 rotation[9], f32 position[3], f32 bounds[6],
   u32 name, u32 index, u32 elements, u32 first element, i32 parent, i32 first child, i32
   next sibling. A car's: `DefaultModel` (what is drawn), one per bend point (holding only
@@ -600,16 +607,27 @@ rotations of still prop parts (0.012° error) and on spinning rotors (exactly 72
 **Animated keys** come in blocks of up to 255 frames:
 
 ```
-u32 blocks + 1, u32 ?, u32 0
-blocks x (u16 frames, u16 ?, u16 last frame, u16 0)
-u16 0, u16 ?
+u32 blocks + 1, u32 sizes of all blocks and of the end, u32 0
+blocks x (u16 frames, u16 size, u16 last frame, u16 0)
+u16 0, u16 size of the end
 per block (starting at the previous block's last frame):
   every animated channel's value at the block's first frame (lists 3..8 in order)
   u16 keyTotal[6]                    one per animated list
   per channel: u8 count, count x u8 frame (relative to the block's start)
   the key values, channel by channel
-  last block only: every channel's value at the last frame
+the end: every channel's value at the last frame
 ```
+
+The sizes are those in the game's memory, where numbers stand at multiples of 4 and blocks at multiples of 16; in the
+file there are no gaps. A block: what comes before its key values, rounded up to 4, plus the values, rounded up to 16.
+The end: its values + 12 + one byte per channel, rounded up to 16. Between two keys the game goes in a straight line
+(rotations: straight, then made one long again).
+
+**Where the values count from** ✅: a bone's place is seen from its parent. For a model without a skeleton the "bones"
+are its elements, by name, and the parent is the element that each hangs on. The Blender add-on
+[Blender-Blur-Import-export](https://github.com/C6G3/Blender-Blur-Import-export) reads and writes such clips (`blur/cycle.py`). The
+game plays what it writes: two races with the 242 clips of `root.pak` written anew that move something and hold nothing but these
+three kinds, and then with an oil pump whose beam had been moved. (Far from the player such machines stand still.)
 
 ## Levels — `.levelrender` + `.levelstream` ✅
 
@@ -1044,8 +1062,8 @@ The wheels of the game's cars are in two files. The car's own has the tyres, the
 elements whose origin is the hub. The front of the rim with its spokes is in `models/vehicles/wheels/<fileName>.model`:
 `amax.bin` has the name in the record that the car's `wheelModel` refers to. That is a left wheel (its outside looks to
 -x), 1 high. The game draws it at all four hubs, `wheelScaleFront` or `wheelScaleRear` large and `wheelDepthFront` or
-`wheelDepthRear` further out; on the right it is turned round, not mirrored. Its element `DefaultElement` is the rim; the
-other one, mostly called `m_Alloy`, is a blurred picture for when the wheel turns fast.
+`wheelDepthRear` further out; on the right it is turned round, not mirrored. Its element `m_Alloy` is the rim; the other
+one, `e_AlloyBlur`, is a blurred picture for when the wheel turns fast.
 
 Without `body_glb` the car looks like `base`, in the colours of `paint`.
 
