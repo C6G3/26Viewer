@@ -154,62 +154,92 @@ struct Rims {
     Axle front, back;
 };
 
-/// What the game's list of cars (gamedata/xt/amax.bin) says about one. `read` is asked until it gives something.
-template <typename Read>
-auto fromListOfCars(const std::string& car, const DecompileContext& context, const Read& read) -> decltype(read(FlaskPack(), FlaskPack::Record()))
-{
-    if (context.findFiles)
-        for (const DecompileContext::File& list : context.findFiles("amax.bin"))
-            if (const auto pack = readFlask(list.data)) {
-                const auto record = std::ranges::find_if(pack->records, [&](const FlaskPack::Record& r) {
-                    return pack->types[r.type].name == "AmaxVehicle" && toLower(flaskText(*pack, r, "Name").value_or("")) == toLower(car);
-                });
-                if (record != pack->records.end())
-                    if (auto found = read(*pack, *record))
-                        return found;
+/// Data tables of the game that have the same name: one of its own, and those of an add-on that is open.
+class Tables {
+public:
+    Tables(std::string_view name, const DecompileContext& context)
+    {
+        if (context.findFiles)
+            for (DecompileContext::File& file : context.findFiles(name)) {
+                m_files.push_back(std::move(file));
+                if (auto pack = readFlask(m_files.back().data)) // (it points into the file, whose bytes stay where they are)
+                    m_packs.push_back(std::move(*pack));
             }
-    return std::nullopt;
-}
+    }
+    Tables(const Tables&) = delete;
+    Tables& operator=(const Tables&) = delete;
 
-/// The list says which file they are in, and where they go.
+    struct Entry {
+        const FlaskPack* pack = nullptr;
+        const FlaskPack::Record* record = nullptr;
+        explicit operator bool() const noexcept { return record != nullptr; }
+    };
+
+    [[nodiscard]] Entry car(std::string_view name) const
+    {
+        return find([&](const FlaskPack& pack, const FlaskPack::Record& record) {
+            return pack.types[record.type].name == "AmaxVehicle" && toLower(flaskText(pack, record, "Name").value_or("")) == toLower(name);
+        });
+    }
+    /// The record that `field` of another one refers to.
+    [[nodiscard]] Entry behind(const Entry& entry, std::string_view field) const
+    {
+        return entry ? numbered(flaskReference(*entry.pack, *entry.record, field).value_or(0)) : Entry{};
+    }
+    [[nodiscard]] Entry numbered(std::uint32_t id) const
+    {
+        return find([&](const FlaskPack&, const FlaskPack::Record& record) { return record.id == id; });
+    }
+
+private:
+    template <typename Is>
+    [[nodiscard]] Entry find(const Is& is) const
+    {
+        constexpr std::uint16_t kDefinedElsewhere = 0xFFFF;
+        for (const FlaskPack& pack : m_packs)
+            for (const FlaskPack::Record& record : pack.records)
+                if (record.block != kDefinedElsewhere && is(pack, record))
+                    return {&pack, &record};
+        return {};
+    }
+
+    std::vector<DecompileContext::File> m_files;
+    std::vector<FlaskPack> m_packs;
+};
+
+constexpr std::string_view kCars = "amax.bin", kHandling = "racingphysics.bin"; ///< In gamedata/xt.
+
+/// The list of cars says which file they are in, and where they go.
 std::optional<Rims> rimsOf(const std::string& car, const DecompileContext& context)
 {
-    return fromListOfCars(car, context, [&](const FlaskPack& pack, const FlaskPack::Record& record) -> std::optional<Rims> {
-        const auto wheels = std::ranges::find(pack.records, flaskReference(pack, record, "wheelModel").value_or(0), &FlaskPack::Record::id);
-        const auto file = wheels != pack.records.end() ? flaskText(pack, *wheels, "fileName") : std::nullopt;
-        if (!file)
-            return std::nullopt;
-        const auto axle = [&](std::string_view which) {
-            return Rims::Axle{flaskNumber(pack, record, std::format("wheelScale{}", which)).value_or(1),
-                              flaskNumber(pack, record, std::format("wheelDepth{}", which)).value_or(0)};
-        };
-        for (const DecompileContext::File& model : context.findFiles(*file + ".model"))
-            if (toLower(model.path).contains("/wheels/"))
-                if (auto mesh = ModelDecoder().decode(model.data))
-                    return Rims{std::move(*mesh), axle("Front"), axle("Rear")};
+    const Tables tables(kCars, context);
+    const Tables::Entry entry = tables.car(car), wheels = tables.behind(entry, "wheelModel");
+    const auto file = wheels ? flaskText(*wheels.pack, *wheels.record, "fileName") : std::nullopt;
+    if (!file)
         return std::nullopt;
-    });
+    const auto axle = [&](std::string_view which) {
+        return Rims::Axle{flaskNumber(*entry.pack, *entry.record, std::format("wheelScale{}", which)).value_or(1),
+                          flaskNumber(*entry.pack, *entry.record, std::format("wheelDepth{}", which)).value_or(0)};
+    };
+    for (const DecompileContext::File& model : context.findFiles(*file + ".model"))
+        if (toLower(model.path).contains("/wheels/"))
+            if (auto mesh = ModelDecoder().decode(model.data))
+                return Rims{std::move(*mesh), axle("Front"), axle("Rear")};
+    return std::nullopt;
 }
 
-/// Where a car of the game has its wheels, from its handling (gamedata/xt/racingphysics.bin).
+/// Where a car of the game has its wheels, from its handling.
 std::optional<Stance> stanceOf(const std::string& car, const DecompileContext& context)
 {
-    const auto handling = fromListOfCars(car, context, [](const FlaskPack& pack, const FlaskPack::Record& record) {
-        return flaskReference(pack, record, "dynamics");
-    });
-    if (handling)
-        for (const DecompileContext::File& table : context.findFiles("racingphysics.bin"))
-            if (const auto pack = readFlask(table.data)) {
-                const auto record = std::ranges::find(pack->records, *handling, &FlaskPack::Record::id);
-                const auto values = record != pack->records.end() ? flaskValues(*pack, *record) : Result<json::Value>(json::Value());
-                if (!values)
-                    continue;
-                const auto half = [&](std::string_view path) { return static_cast<float>(valueAt(*values, path).asNumber() / 2); };
-                const Stance stance{half("geometry.trackWidthFront"), half("geometry.trackWidthRear"), half("geometry.wheelBase")};
-                if (stance.front > 0 && stance.back > 0 && stance.axle > 0)
-                    return stance;
-            }
-    return std::nullopt;
+    const Tables cars(kCars, context), all(kHandling, context);
+    const Tables::Entry entry = cars.car(car);
+    const Tables::Entry handling = entry ? all.numbered(flaskReference(*entry.pack, *entry.record, "dynamics").value_or(0)) : Tables::Entry{};
+    const auto values = handling ? flaskValues(*handling.pack, *handling.record) : Result<json::Value>(json::Value());
+    if (!values)
+        return std::nullopt;
+    const auto half = [&](std::string_view path) { return static_cast<float>(valueAt(*values, path).asNumber() / 2); };
+    const Stance stance{half("geometry.trackWidthFront"), half("geometry.trackWidthRear"), half("geometry.wheelBase")};
+    return stance.front > 0 && stance.back > 0 && stance.axle > 0 ? std::optional(stance) : std::nullopt;
 }
 
 /// The colour the player's paint has: the car's own, instead of the one that is set in the viewer.

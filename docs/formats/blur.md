@@ -880,7 +880,10 @@ its record says (the byte size tells). The loader also knows record types 2–4 
 Pictures of the cars (`ui_frontend.bpr`): the car's record in `amax.bin` names its menu
 picture (`UiIconName`; 512 × 512 DXT5, 2 levels, premultiplied alpha), its maker's record
 the badge (`UiTexture`, `man_…`; 128 × 128 or 256 × 128, straight alpha). The bosses' cars
-have pictures of their own in the pack, but their records name the stock car's.
+have pictures of their own in the pack, but their records name the stock car's. All cars are seen from
+one place, with their headlights on. Measured on the Koenigsegg, in metres of its model (z forward):
+the camera is at x −1.52, y 0.99, z 4.62 and looks along (0.620, −0.049, −0.783), and the car takes 90 %
+of the width or 78 % of the height. A picture can also be A8R8G8B8, as add-ons have it.
 
 ## `.ipf` — vector UI layouts ✅
 

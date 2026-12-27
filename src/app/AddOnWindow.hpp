@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AddOnPicturePage.hpp"
 #include "Session.hpp"
 
 #include <QDialog>
@@ -42,8 +43,10 @@ public:
     void setSession(std::shared_ptr<Session> session);
     /// Goes to the page that converts files, with this one.
     void convert(const std::filesystem::path& file);
-    /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one.
+    /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one, 3 pictures.
     void showPage(int page);
+    /// Has a new picture of this add-on shown on the page for them, in this colour (empty: its own).
+    void takePicture(const std::filesystem::path& place, const QString& paint);
 
 signals:
     /// There is a new add-on at `path`. What it was made from may be gone.
@@ -94,6 +97,8 @@ private:
     void make(const QString& title, const Form& form,
               std::function<Result<AddOnResult>(const AddOnTarget& to, const AddOnTools::Progress& progress)> job);
     void showResult(const AddOnResult& result, const std::filesystem::path& from);
+    /// The add-on at `path` has another picture. The file with the first one is at `kept`.
+    void showSaved(const std::filesystem::path& path, const std::filesystem::path& kept);
 
     const GameRegistry& m_games;
     std::shared_ptr<Session> m_session;
@@ -112,6 +117,7 @@ private:
     QTreeWidget* m_list = nullptr;
     QLabel* m_aboutConverting = nullptr;
     QLineEdit* m_file = nullptr;
+    PaintField* m_paint = nullptr;
     Form m_convertedForm;
     QPushButton* m_convert = nullptr;
     QLineEdit* m_name = nullptr;
@@ -121,6 +127,7 @@ private:
     QVariant m_chosenStart;              ///< Which one was chosen before that.
     Form m_newForm;
     QPushButton* m_create = nullptr;
+    AddOnPicturePage* m_pictures;
     QLabel* m_result;
     QPushButton* m_show;
     QPushButton* m_reveal;

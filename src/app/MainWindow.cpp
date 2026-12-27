@@ -1140,9 +1140,13 @@ void MainWindow::showForScreenshot(const QString& name)
         m_mcpWindow->test();
     } else if (name == "updates") {
         showUpdates();
-    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2: its pages
+    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2, addons3: its pages; addons3=<path>,#1db6ff: with this one
         showAddOnTools();
-        m_addOnWindow->showPage(name.mid(6).toInt());
+        if (!m_addOnWindow)
+            return;
+        m_addOnWindow->showPage(name.mid(6).section(QLatin1Char('='), 0, 0).toInt());
+        if (const QString which = name.section(QLatin1Char('='), 1); !which.isEmpty())
+            m_addOnWindow->takePicture(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1));
     }
 }
 

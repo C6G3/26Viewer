@@ -71,7 +71,7 @@ Options parseArguments(const QApplication& app)
                                        QStringLiteral("path"));
     const QCommandLineOption dialog(QStringLiteral("dialog"),
                                     QStringLiteral("Screenshot of a dialog or menu instead: goto, recent, settings, "
-                                                   "games, hashes, mcp or addons (addons1 and addons2 are its other pages)."),
+                                                   "games, hashes, mcp or addons (addons1 to addons3 are its other pages; addons3=<path>,#1db6ff shows an add-on on the last one)."),
                                     QStringLiteral("name"));
     const QCommandLineOption settings(QStringLiteral("settings"),
                                       QStringLiteral("Keep the settings of this run in another folder (automation)."),
@@ -92,7 +92,8 @@ Options parseArguments(const QApplication& app)
     o.editMode = parser.isSet(editMode);
     o.animation = parser.value(animation);
     o.camera = parser.value(camera);
-    o.dialog = parser.value(dialog).toLower();
+    const QString name = parser.value(dialog);
+    o.dialog = name.section(QLatin1Char('='), 0, 0).toLower() + name.mid(name.indexOf(QLatin1Char('=')) < 0 ? name.size() : name.indexOf(QLatin1Char('=')));
     o.settings = parser.value(settings);
     o.wait = parser.value(wait).toInt();
     const QStringList tabs{"preview", "structure", "hex",      "properties",
@@ -124,7 +125,7 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
             if (!o.select.isEmpty())
                 window.selectPath(o.select, /*openFile=*/false);
             // The MCP window first runs its connection test (the server opens the game).
-            QTimer::singleShot(o.dialog == "mcp" ? 8000 : 1200, &window, [file = o.screenshot] {
+            QTimer::singleShot((o.dialog == "mcp" ? 8000 : 1200) + o.wait, &window, [file = o.screenshot] {
                 QWidget* shown = QApplication::activeModalWidget();
                 if (!shown)
                     shown = QApplication::activePopupWidget();

@@ -25,11 +25,13 @@ public:
     std::vector<std::string> convertible() const override { return {"blurcar"}; }
     std::string aboutConverting() const override { return "Make an add-on from Map Builder's .blurcar vehicles"; }
     Result<AddOnResult> convert(const std::filesystem::path& install, const std::filesystem::path& from, const AddOnTarget& to,
-                                const Progress& progress) const override;
+                                AddOnPaint paint, const Progress& progress) const override;
     Result<std::vector<AddOnStart>> starts(const std::filesystem::path& install) const override;
     Result<AddOnStart> asStart(const std::filesystem::path& place) const override;
     Result<AddOnResult> create(const std::filesystem::path& install, const std::string& start, const std::string& name,
                                const AddOnTarget& to, const Progress& progress) const override;
+    bool hasPortraits() const noexcept override { return true; }
+    Result<std::unique_ptr<AddOnPortrait>> portrait(const std::filesystem::path& install, const std::filesystem::path& place) const override;
 };
 
 /// The files of a new add-on, before they are written.
@@ -45,6 +47,14 @@ struct AddOnFiles {
 
 /// Everything in an add-on, wherever it is, with the paths the way add-ons write them.
 [[nodiscard]] Result<AddOnFiles> readAddOn(const std::filesystem::path& place);
+
+/// Writes files of an add-on anew, a folder or a .pak, and keeps the old ones (AddOnPortrait::save). Files that a .pak doesn't
+/// have can't be put into it.
+[[nodiscard]] Result<std::filesystem::path> changeAddOnFiles(const std::filesystem::path& install, const std::filesystem::path& place,
+                                                             const AddOnFiles& changed);
+
+/// Whether the file with this path is one of the add-on's data tables.
+[[nodiscard]] bool isAddOnTable(const std::string& path);
 
 /// What is in one is a car, and all of it under another name: the game can have both. An error says why it can't be used.
 [[nodiscard]] Result<AddOnFiles> renamedAddOn(const class GameFiles& game, AddOnFiles from, const std::string& name);

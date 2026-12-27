@@ -111,8 +111,8 @@ private:
 
 class Converter {
 public:
-    Converter(const GameFiles& game, const MapBuilderFile& file, const AddOnTools::Progress& progress)
-        : m_game(game), m_file(file), m_from(file.content), m_progress(progress)
+    Converter(const GameFiles& game, const MapBuilderFile& file, AddOnPaint inPicture, const AddOnTools::Progress& progress)
+        : m_game(game), m_file(file), m_from(file.content), m_inPicture(inPicture), m_progress(progress)
     {
     }
 
@@ -152,7 +152,7 @@ public:
         setPaint(car, hasOwnBody);
         say("drawing its picture");
         if (const auto seen = customCar(m_file, m_game.context()))
-            car.picture = pictureOfCar(*seen);
+            car.picture = pictureOfCar(*seen, m_inPicture);
         return car;
     }
 
@@ -518,10 +518,11 @@ private:
     const GameFiles& m_game;
     const MapBuilderFile& m_file;
     const json::Value& m_from;
+    AddOnPaint m_inPicture;
     const AddOnTools::Progress& m_progress;
 };
 
-Result<AddOnResult> converted(const fs::path& install, const fs::path& from, const AddOnTarget& to, const AddOnTools::Progress& progress)
+Result<AddOnResult> converted(const fs::path& install, const fs::path& from, const AddOnTarget& to, AddOnPaint paint, const AddOnTools::Progress& progress)
 {
     const auto source = fileSource(from);
     if (!source)
@@ -537,7 +538,7 @@ Result<AddOnResult> converted(const fs::path& install, const fs::path& from, con
     const auto game = GameFiles::open(install);
     if (!game)
         return std::unexpected(game.error());
-    const auto car = Converter(*game, *file, progress).convert(name);
+    const auto car = Converter(*game, *file, paint, progress).convert(name);
     if (!car)
         return std::unexpected(car.error());
     const auto files = filesOf(*car, *game);
@@ -579,9 +580,10 @@ Result<AddOnFiles> newAddOn(const fs::path& install, const std::string& start, c
 
 } // namespace
 
-Result<AddOnResult> BlurAddOnTools::convert(const fs::path& install, const fs::path& from, const AddOnTarget& to, const Progress& progress) const
+Result<AddOnResult> BlurAddOnTools::convert(const fs::path& install, const fs::path& from, const AddOnTarget& to, AddOnPaint paint,
+                                            const Progress& progress) const
 {
-    return guarded([&] { return converted(install, from, to, progress); });
+    return guarded([&] { return converted(install, from, to, paint, progress); });
 }
 
 Result<AddOnStart> BlurAddOnTools::asStart(const fs::path& place) const

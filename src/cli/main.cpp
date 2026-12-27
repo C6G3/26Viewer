@@ -11,6 +11,7 @@
 #include "viewer/core/Vfs.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <ranges>
@@ -95,7 +96,7 @@ Usage:
                                                   loader looks first (GTA V: the "mods" folder)
   26viewer-cli textures <folder> <new file>       Make a texture file (.ytd) of the .dds and .png in a
                                                   folder
-  26viewer-cli addon   list|pack|unpack|convert|cars|new <game dir> ...
+  26viewer-cli addon   list|pack|unpack|convert|cars|new|picture <game dir> ...
                                                   Add-ons for a game's plugin (Blur: BlurAddOns).
                                                   `addon` alone explains them
   26viewer-cli backup  <file>                     Save the original in the game's backup folder
@@ -533,7 +534,10 @@ int addOnUsage()
   addon cars    <game dir>                    What a new add-on can start as: the cars of the game and of its add-ons
   addon new     <game dir> <car> <name>       Start a new add-on: that car under another name. <car> can also be the
                                               path of an add-on: its folder or its .pak
+  addon picture <game dir> <name or path>     Take its picture for the menus again, and put it into the add-on
+        [picture.png]                         or into this file
 
+  --paint <rrggbb>  convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
   --pak          convert, new: as a single file instead of a folder
   --to <folder>  convert, new: where it goes. Without this, into the game's folder for add-ons
   --replace      one that is there under the same name goes into the Recycle Bin
@@ -551,6 +555,17 @@ int cmdAddOn(std::vector<std::string> args)
         if (option + 1 == args.end())
             return addOnUsage();
         destination = fs::absolute(toPath(*(option + 1)));
+        args.erase(option, option + 2);
+    }
+    AddOnPaint paint;
+    if (const auto option = std::ranges::find(args, "--paint"); option != args.end()) {
+        std::uint32_t colour = 0;
+        std::string_view digits = option + 1 != args.end() ? std::string_view(*(option + 1)) : std::string_view();
+        if (digits.starts_with('#'))
+            digits.remove_prefix(1);
+        if (digits.size() != 6 || std::from_chars(digits.data(), digits.data() + digits.size(), colour, 16).ptr != digits.data() + digits.size())
+            return addOnUsage();
+        paint = colour;
         args.erase(option, option + 2);
     }
     if (args.size() < 2)
@@ -590,6 +605,37 @@ int cmdAddOn(std::vector<std::string> args)
             std::println("{:<38} {:<8} {}", start.id, start.group, start.name);
         return 0;
     }
+    if (what == "picture" && (args.size() == 3 || args.size() == 4)) {
+        fs::path place = toPath(args[2]);
+        std::error_code ec;
+        if (!fs::exists(place, ec))
+            place = tools->folder(install) / toPath(args[2]);
+        if (!fs::exists(place, ec))
+            place += "." + tools->packedExtension();
+        const auto portrait = tools->portrait(install, place);
+        if (!portrait) {
+            std::println(stderr, "error: {}", portrait.error().message);
+            return 1;
+        }
+        const Image picture = (*portrait)->take(paint);
+        if (args.size() == 4) {
+            const auto png = image::encodePng(picture);
+            const auto written = png ? writeFile(toPath(args[3]), *png) : std::unexpected(png.error());
+            if (!written) {
+                std::println(stderr, "error: {}", written.error().message);
+                return 1;
+            }
+            std::println("made {}", args[3]);
+            return 0;
+        }
+        const auto kept = (*portrait)->save(picture);
+        if (!kept) {
+            std::println(stderr, "error: {}", kept.error().message);
+            return 1;
+        }
+        std::println("{} has a new picture{}", toUtf8(place), kept->empty() ? "" : "; the file with the old one is kept: " + toUtf8(*kept));
+        return 0;
+    }
     Result<AddOnResult> made = fail(ErrorCode::Unsupported, "");
     if ((what == "pack" || what == "unpack") && args.size() == 3) {
         fs::path place = toPath(args[2]);
@@ -603,7 +649,7 @@ int cmdAddOn(std::vector<std::string> args)
         }
         made = changeForm(*tools, install, place, replace, remove, progress);
     } else if (what == "convert" && args.size() == 3) {
-        made = tools->convert(install, toPath(args[2]), to, progress);
+        made = tools->convert(install, toPath(args[2]), to, paint, progress);
     } else if (what == "new" && args.size() == 4) {
         std::error_code ec;
         const fs::path base = toPath(args[2]);

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "viewer/core/Error.hpp"
+#include "viewer/core/Image.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -49,6 +51,24 @@ struct AddOnStart {
     std::string group; ///< "Class A"
 };
 
+/// The colour of a car in a picture (0xRRGGBB). Nothing: the one it has.
+using AddOnPaint = std::optional<std::uint32_t>;
+
+/// An add-on that has its picture for the game's menus taken again.
+class AddOnPortrait {
+public:
+    virtual ~AddOnPortrait() = default;
+    /// The picture that the game shows now.
+    [[nodiscard]] virtual const Image& now() const noexcept = 0;
+    /// The colour it has in the game at first. Nothing: it can't be painted there, its colours are a part of it.
+    [[nodiscard]] virtual AddOnPaint ownPaint() const noexcept = 0;
+    /// A new picture. This takes a moment, and the add-on stays as it is.
+    [[nodiscard]] virtual Image take(AddOnPaint paint) const = 0;
+    /// Puts a picture into the add-on, in the place of the one it has. The file with that one is kept in the folder "backup"
+    /// of the game, or next to the add-on. Returns where.
+    [[nodiscard]] virtual Result<std::filesystem::path> save(const Image& picture) = 0;
+};
+
 /// What can be done with the add-ons of one game (Game::addOnTools). Every function leaves what it reads as it is.
 class AddOnTools {
 public:
@@ -79,11 +99,12 @@ public:
     [[nodiscard]] virtual std::vector<std::string> convertible() const { return {}; }
     /// What that is, in a sentence for the user.
     [[nodiscard]] virtual std::string aboutConverting() const { return {}; }
-    /// Makes an add-on of such a file, under its name. The game has to be there: parts of it can be the game's.
+    /// Makes an add-on of such a file, under its name. The game has to be there: parts of it can be the game's. `paint` is for
+    /// its picture in the menus.
     [[nodiscard]] virtual Result<AddOnResult> convert(const std::filesystem::path& install, const std::filesystem::path& from,
-                                                      const AddOnTarget& to, const Progress& progress = {}) const
+                                                      const AddOnTarget& to, AddOnPaint paint = {}, const Progress& progress = {}) const
     {
-        (void)install, (void)from, (void)to, (void)progress;
+        (void)install, (void)from, (void)to, (void)paint, (void)progress;
         return fail(ErrorCode::Unsupported, "this game's add-ons can't be made of other files");
     }
 
@@ -107,6 +128,15 @@ public:
     {
         (void)install, (void)start, (void)name, (void)to, (void)progress;
         return fail(ErrorCode::Unsupported, "add-ons for this game can't be started here");
+    }
+
+    /// Whether the game shows a picture of each add-on in its menus.
+    [[nodiscard]] virtual bool hasPortraits() const noexcept { return false; }
+    /// Opens the add-on at this place, wherever that is, to take its picture again.
+    [[nodiscard]] virtual Result<std::unique_ptr<AddOnPortrait>> portrait(const std::filesystem::path& install, const std::filesystem::path& place) const
+    {
+        (void)install, (void)place;
+        return fail(ErrorCode::Unsupported, "this game's add-ons have no pictures");
     }
 };
 

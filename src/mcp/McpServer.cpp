@@ -23,6 +23,7 @@
 #include "viewer/core/Trash.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <functional>
@@ -1200,6 +1201,38 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
             return said(*made);
         });
 
+    // "#1db6ff" as a colour. Nothing said: nothing.
+    const auto paintOf = [](const Value& a) -> Result<AddOnPaint> {
+        std::string_view digits = a["paint"].asString();
+        if (digits.empty())
+            return AddOnPaint();
+        if (digits.starts_with('#'))
+            digits.remove_prefix(1);
+        std::uint32_t colour = 0;
+        if (digits.size() != 6 || std::from_chars(digits.data(), digits.data() + digits.size(), colour, 16).ptr != digits.data() + digits.size())
+            return fail(ErrorCode::InvalidFormat, "paint: a colour is written like #1db6ff");
+        return colour;
+    };
+    if (addOns.hasPortraits())
+        add("take_addon_picture", "Take the picture of an add-on again",
+            "Draws a new picture of the add-on's car for the game's menus and puts it into the add-on, a folder or a single file. The file with the old one is "
+            "kept in the folder backup.",
+            schema({{"addon", "string", "Its name (see list_addons), or a full path"}, {"paint", "string", "The colour of the car in it, like #1db6ff. Without this: its own"}}, {"addon"}),
+            true, [this, &addOns, placeOf, paintOf](const Value& a) -> Result<std::string> {
+                const auto paint = paintOf(a);
+                if (!paint)
+                    return std::unexpected(paint.error());
+                const fs::path place = placeOf(a["addon"].asString());
+                const auto portrait = addOns.portrait(opened.target(), place);
+                if (!portrait)
+                    return std::unexpected(portrait.error());
+                const auto kept = (*portrait)->save((*portrait)->take(*paint));
+                if (!kept)
+                    return std::unexpected(kept.error());
+                opened.reload();
+                return std::format("{} has a new picture{}", utf8(place), kept->empty() ? "" : "\nnote: the file with the old one is " + utf8(*kept));
+            });
+
     std::string endings;
     for (const std::string& ending : addOns.convertible())
         endings += (endings.empty() ? "." : ", .") + ending;
@@ -1211,10 +1244,14 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 {"name", "string", "What it is called. (A converted file keeps its own name.)"},
                 {"out_dir", "string", "Where it goes, full path. Without this: the game's folder for add-ons"},
                 {"packed", "boolean", "As a single file instead of a folder"},
+                {"paint", "string", "Of a converted file: the colour of the car in its picture for the menus, like #1db6ff. Without this: its own"},
                 {"replace", "boolean", "Another one of its name may go into the Recycle Bin"}},
                {"from"}),
-        true, [this, &addOns, placeOf](const Value& a) -> Result<std::string> {
+        true, [this, &addOns, placeOf, paintOf](const Value& a) -> Result<std::string> {
             const std::string from = a["from"].asString(), name = a["name"].asString(), out = a["out_dir"].asString();
+            const auto paint = paintOf(a);
+            if (!paint)
+                return std::unexpected(paint.error());
             const fs::path target = out.empty() ? addOns.folder(opened.target()) : pathOf(out).lexically_normal();
             if (!target.is_absolute())
                 return fail(ErrorCode::InvalidFormat, "out_dir: give the full path");
@@ -1222,7 +1259,7 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
             std::error_code ec;
             auto made = [&]() -> Result<AddOnResult> {
                 if (std::ranges::contains(addOns.convertible(), extensionOf(pathOf(from))))
-                    return addOns.convert(opened.target(), pathOf(from), to);
+                    return addOns.convert(opened.target(), pathOf(from), to, *paint);
                 if (name.empty())
                     return fail(ErrorCode::InvalidFormat, "name: a new add-on needs one");
                 const fs::path base = placeOf(from);

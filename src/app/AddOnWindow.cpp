@@ -129,8 +129,8 @@ std::optional<AddOnResult> changeAddOn(QWidget* parent, const AddOnTools& tools,
 }
 
 AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
-    : QDialog(parent), m_games(games), m_pages(new QTabWidget(this)), m_result(wrappingLabel(this)), m_show(new QPushButton(tr("&Show in 26Viewer"), this)),
-      m_reveal(new QPushButton(tr("Show in &Explorer"), this))
+    : QDialog(parent), m_games(games), m_pages(new QTabWidget(this)), m_pictures(new AddOnPicturePage(m_pages)), m_result(wrappingLabel(this)),
+      m_show(new QPushButton(tr("&Show in 26Viewer"), this)), m_reveal(new QPushButton(tr("Show in &Explorer"), this))
 {
     setWindowTitle(windowName());
     setAcceptDrops(true);
@@ -138,6 +138,8 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     m_pages->addTab(buildList(), tr("Pack and Unpack"));
     m_pages->addTab(buildConverter(), tr("Convert"));
     m_pages->addTab(buildNew(), tr("New Add-on"));
+    m_pages->addTab(m_pictures, tr("Preview Picture"));
+    connect(m_pictures, &AddOnPicturePage::saved, this, &AddOnWindow::showSaved);
     connect(m_pages, &QTabWidget::currentChanged, this, [this](int page) {
         if (page == 2)
             loadStarts();
@@ -226,6 +228,7 @@ void AddOnWindow::readInstall()
     if (m_pages->currentIndex() == 2)
         loadStarts();
     updateButtons();
+    m_pictures->setGame(m_tools, m_install, m_session ? m_session->source : std::filesystem::path());
 }
 
 QWidget* AddOnWindow::buildList()
@@ -312,6 +315,8 @@ QWidget* AddOnWindow::buildConverter()
     files->addWidget(browse);
     auto* form = new QFormLayout;
     form->addRow(tr("File:"), files);
+    m_paint = new PaintField(page);
+    form->addRow(tr("Preview paint:"), m_paint);
     m_convertedForm = addForm(page, form);
     m_convert = new QPushButton(tr("&Convert"), page);
     connect(m_convert, &QPushButton::clicked, this, &AddOnWindow::convertFile);
@@ -416,6 +421,8 @@ void AddOnWindow::setSession(std::shared_ptr<Session> session)
         endings << QLatin1Char('.') + toQString(ending);
     m_pages->setTabText(1, endings.isEmpty() ? tr("Convert") : tr("Convert %1").arg(endings.join(QStringLiteral(", "))));
     m_pages->setTabVisible(1, !endings.isEmpty());
+    m_pages->setTabVisible(3, m_tools->hasPortraits());
+    m_pictures->setGame(m_tools, m_install, m_session->source);
     m_aboutConverting->setText(toQString(m_tools->aboutConverting()));
     m_file->setPlaceholderText(tr("Choose a file (%1), or drop it here").arg(endings.join(QStringLiteral(", "))));
     refreshList();
@@ -427,13 +434,23 @@ void AddOnWindow::setSession(std::shared_ptr<Session> session)
 void AddOnWindow::changeEvent(QEvent* event)
 {
     QDialog::changeEvent(event);
-    if (event->type() == QEvent::ActivationChange && isActiveWindow()) // something else may have changed the folder
+    if (event->type() == QEvent::ActivationChange && isActiveWindow()) { // something else may have changed the folder
         refreshList();
+        m_pictures->refreshList();
+    }
 }
 
 void AddOnWindow::showPage(int page)
 {
     m_pages->setCurrentIndex(page);
+}
+
+void AddOnWindow::takePicture(const std::filesystem::path& place, const QString& paint)
+{
+    showPage(3);
+    if (const QColor colour(paint); colour.isValid())
+        m_pictures->setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
+    m_pictures->choose(place);
 }
 
 // ---- packing and unpacking -----------------------------------------------------------------------------------
@@ -672,8 +689,8 @@ void AddOnWindow::convertFile()
         return;
     const std::filesystem::path file = toPath(QDir::fromNativeSeparators(m_file->text().trimmed()));
     make(tr("Converting %1…").arg(toQString(file.filename())), m_convertedForm,
-         [tools = m_tools, install = m_install, file](const AddOnTarget& to, const AddOnTools::Progress& progress) {
-             return tools->convert(install, file, to, progress);
+         [tools = m_tools, install = m_install, file, paint = m_paint->paint()](const AddOnTarget& to, const AddOnTools::Progress& progress) {
+             return tools->convert(install, file, to, paint, progress);
          });
 }
 
@@ -705,6 +722,18 @@ void AddOnWindow::showResult(const AddOnResult& result, const std::filesystem::p
     emit changed(result.path, from);
 }
 
+void AddOnWindow::showSaved(const std::filesystem::path& path, const std::filesystem::path& kept)
+{
+    m_made = path;
+    QString text = tr("<b>%1</b> has its new picture.").arg(toQString(path.filename()).toHtmlEscaped());
+    if (!kept.empty())
+        text += QStringLiteral("<br>") + tr("The first one is kept: %1").arg(nativePath(kept).toHtmlEscaped());
+    m_result->setText(text);
+    m_show->show();
+    m_reveal->show();
+    emit changed(path, {});
+}
+
 // ---- files from outside -----------------------------------------------------------------------------------------
 
 void AddOnWindow::dragEnterEvent(QDragEnterEvent* event)
@@ -726,6 +755,8 @@ void AddOnWindow::dropEvent(QDropEvent* event)
         convert(file);
     } else if (m_pages->currentIndex() == 2) {
         QMetaObject::invokeMethod(this, [this, file] { addStart(file); }, Qt::QueuedConnection);
+    } else if (m_pages->currentIndex() == 3) {
+        m_pictures->choose(file);
     } else {
         showPage(0);
         QMetaObject::invokeMethod(this, [this, file] { change(file); }, Qt::QueuedConnection);

@@ -68,15 +68,15 @@ shows the reason and goes to the line it names.
 
 `Game::addOnTools()` is null for most games. For the others, `core/AddOns.hpp` says what a front end can offer: `list()` and `look()` (is this
 folder or file an add-on, and what does it bring), `pack()` and `unpack()`, `convert()` for the files of other tools, `starts()` and
-`create()` for new ones. No game has a page of its own in the app: *Tools ▸ Addon Tools* (`AddOnWindow`), `26viewer-cli addon` and the MCP
-tools `list_addons`, `pack_addon` and `make_addon` are only there while a game with add-ons is open.
+`create()` for new ones, and `portrait()` for the picture that the game's menus show of one. No game has a page of its own in the app: *Tools ▸ Addon Tools* (`AddOnWindow`), `26viewer-cli addon` and the MCP
+tools `list_addons`, `pack_addon`, `make_addon` and `take_addon_picture` are only there while a game with add-ons is open.
 
 Nothing in there deletes: an add-on that is in the way goes to a function the caller gives (`AddOnTarget::replace`), which puts it into the
 Recycle Bin (`Trash`). A new one is written under another name first and takes its place when it is complete. `changeForm()` adds what
 the user expects of packing: afterwards there is one of it.
 
 Blur's (`src/games/blur`): `AddOns` is packing, `AddOnCar` converting and creating, `AddOnCopy` an add-on made of another one, `AddOnTexts` the
-files that explain themselves. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
+files that explain themselves, `AddOnPicture` the picture taken again. `CarPicture` draws it, without a graphics card. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
 `filesOf()` makes the files of it. `GameFiles` reads an installed game without the whole of it being open. `FlaskValues` reads and writes
 records of the data tables as JSON, or gives a whole table other names without touching the rest (`renamedFlask`: for records in which
 several fields point at one thing, which values can't say). `CarModel` changes 3D models, over `SceneStream`, which writes every scene of

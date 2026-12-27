@@ -3,6 +3,7 @@
 add_library(viewer_game_blur STATIC
     AddOnCar.cpp
     AddOnCopy.cpp
+    AddOnPicture.cpp
     AddOnTexts.cpp
     AddOnTexts.hpp
     AddOns.cpp

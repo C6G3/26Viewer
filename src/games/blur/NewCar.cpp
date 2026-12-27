@@ -19,7 +19,7 @@ namespace viewer::games::blur {
 namespace {
 
 constexpr std::size_t kLongestKey = 32;
-constexpr std::uint32_t kPictureSize = 512, kBadgeWidth = 256, kBadgeHeight = 128;
+constexpr std::uint32_t kBadgeWidth = 256, kBadgeHeight = 128;
 constexpr std::uint32_t kPaintInPictures = 0xB8BCC4; ///< A light grey, on which the shape of a car can be seen.
 
 /// The parts of a car that are glass, as the game's materials call them.
@@ -185,7 +185,7 @@ Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const st
     car.rims = std::move(*rims);
     car.badge = menuPicture(game, car.builder["UiTexture"].asString());
     if (const auto seen = gameCarOnWheels(car.donor, kPaintInPictures, game.context()))
-        car.picture = pictureOfCar(*seen, kPictureSize);
+        car.picture = pictureOfCar(*seen);
     if (auto rev = showroomRev(game, car.car)) {
         car.showroom = std::move(*rev);
         car.facts.rev = "the game's sounds for the engine " + car.facts.engine;
@@ -223,7 +223,7 @@ Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game)
     values.set("LocString", addText("MODEL", car.name));
     if (car.picture.width) {
         values.set("UiIconName", car.key);
-        pictures.push_back({car.key, image::fitted(car.picture, kPictureSize, kPictureSize), true});
+        pictures.push_back({car.key, image::fitted(car.picture, kCarPictureSize, kCarPictureSize), true});
     }
     json::Value handlingValues = car.handling;
     handlingValues.set("name", car.key);

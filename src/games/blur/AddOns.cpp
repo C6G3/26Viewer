@@ -89,8 +89,6 @@ private:
     std::unique_ptr<PakArchive> m_archive;
 };
 
-bool isDataPack(const std::string& path) { return !path.contains('/') && toLower(path).ends_with(".bin"); }
-
 /// What the cars in it are called.
 std::string carsIn(const Source& source)
 {
@@ -104,7 +102,7 @@ std::string carsIn(const Source& source)
                             texts.emplace(entry.id, entry.texts.front());
     std::string names;
     for (const Source::File& file : source.files()) {
-        if (!isDataPack(file.path) || file.size > 4'000'000)
+        if (!isAddOnTable(file.path) || file.size > 4'000'000)
             continue;
         const auto data = source.read(file);
         const auto pack = data ? readFlask(*data) : Result<FlaskPack>(fail(ErrorCode::NotFound, ""));
@@ -142,7 +140,7 @@ std::optional<AddOn> addOnAt(const fs::path& place)
         return std::nullopt;
     const bool isAddOn = source->find(kSettings) || source->find(kOldSettings)
                          || std::ranges::any_of(source->files(), [&](const Source::File& file) {
-                                if (!isDataPack(file.path))
+                                if (!isAddOnTable(file.path))
                                     return false;
                                 const auto data = source->read(file);
                                 return data && data->size() >= 4 && loadScalar<std::uint32_t>(*data, 0) == 0x464C534B; // "KSLF"
@@ -351,6 +349,65 @@ Result<AddOnFiles> readAddOn(const fs::path& place)
         out.files.emplace_back(usualName(file.path), std::move(*data));
     }
     return out;
+}
+
+bool isAddOnTable(const std::string& path) { return !path.contains('/') && toLower(path).ends_with(".bin"); }
+
+Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place, const AddOnFiles& changed)
+{
+    std::error_code error;
+    const auto lastOf = [](const fs::path& path) { return path.has_filename() ? path : path.parent_path(); };
+    const fs::path inGame = install.empty() ? fs::path() : fs::relative(place, install, error);
+    const fs::path root = inGame.empty() || *inGame.begin() == ".." || inGame.is_absolute() ? lastOf(place).parent_path() : install;
+    fs::path kept;
+    const auto keep = [&](const fs::path& file) -> Result<void> {
+        auto backup = ensureBackup(file, root);
+        if (backup && kept.empty())
+            kept = *backup;
+        return backup ? Result<void>() : std::unexpected(backup.error());
+    };
+
+    if (fs::is_directory(place, error)) {
+        for (const auto& [path, data] : changed.files) {
+            const fs::path file = place / fs::path(std::u8string(path.begin(), path.end()));
+            if (!fs::exists(file, error)) {
+                if (auto written = writeFile(file, data); !written)
+                    return std::unexpected(written.error());
+                continue;
+            }
+            if (auto done = keep(file); !done)
+                return std::unexpected(done.error());
+            const ScopedWritable writable(file);
+            const auto written = writable.status() ? replaceFile(file, data) : writable.status();
+            if (!written)
+                return fail(written.error().code, "{} can't be written: {}", path, written.error().message);
+        }
+        return kept;
+    }
+    std::vector<std::size_t> entries;
+    {
+        const auto archive = PakArchive::open(place);
+        if (!archive)
+            return std::unexpected(archive.error());
+        for (const auto& [path, data] : changed.files) {
+            const auto entry = std::ranges::find((*archive)->entries(), toLower(path), &ArchiveEntry::path);
+            if (entry == (*archive)->entries().end())
+                return fail(ErrorCode::Unsupported, "{} would be new in {}. Unpack that first", path, text(place.filename()));
+            entries.push_back(static_cast<std::size_t>(entry - (*archive)->entries().begin()));
+        }
+    }
+    if (auto done = keep(place); !done)
+        return std::unexpected(done.error());
+    const ScopedWritable writable(place);
+    if (!writable.status())
+        return std::unexpected(writable.status().error());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto archive = PakArchive::open(place); // (each change moves what comes after)
+        const auto done = archive ? (*archive)->replace(entries[i], changed.files[i].second) : Result<ReplaceReport>(std::unexpected(archive.error()));
+        if (!done)
+            return std::unexpected(done.error());
+    }
+    return kept;
 }
 
 std::string usualName(std::string_view path)

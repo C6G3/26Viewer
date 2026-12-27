@@ -5,6 +5,7 @@
 
 #include "AddOns.hpp"
 #include "CarModel.hpp"
+#include "CarPicture.hpp"
 #include "ChunkFile.hpp"
 #include "FlaskValues.hpp"
 #include "BafBank.hpp"
@@ -895,6 +896,167 @@ TEST_CASE("A new add-on car starts as another add-on")
     }
 }
 
+namespace {
+
+/// The largest difference of two pictures where both are solid.
+int apart(const Image& a, const Image& b)
+{
+    REQUIRE(a.width == b.width);
+    REQUIRE(a.height == b.height);
+    int most = 0;
+    for (std::size_t i = 0; i + 3 < a.rgba.size(); i += 4)
+        for (std::size_t c = 0; c < 3 && a.rgba[i + 3] == 255 && b.rgba[i + 3] == 255; ++c)
+            most = std::max(most, std::abs(a.rgba[i + c] - b.rgba[i + c]));
+    return most;
+}
+
+/// A block as large as a car: its roof and its sides are drawn with the first material, its front with the second.
+Mesh block(const Mesh::Part& first, const Mesh::Part& second)
+{
+    Mesh mesh;
+    mesh.leftHanded = true;
+    for (int i = 0; i < 8; ++i)
+        for (const float value : {i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : 0.0f, i & 4 ? 2.2f : -2.2f})
+            mesh.positions.push_back(value);
+    const std::vector<std::uint32_t> body{2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5}, front{4, 5, 7, 4, 7, 6};
+    mesh.nodes.push_back({"e_exterior"});
+    for (const auto& [part, triangles] : {std::pair(&first, &body), std::pair(&second, &front)}) {
+        mesh.parts.push_back(*part);
+        mesh.parts.back().node = 0;
+        mesh.parts.back().lods = {{static_cast<std::uint32_t>(mesh.indices.size()), static_cast<std::uint32_t>(triangles->size())}};
+        mesh.indices.append_range(*triangles);
+    }
+    return mesh;
+}
+
+Mesh::Part drawnWith(const char* shader, std::uint32_t colour)
+{
+    Mesh::Part part;
+    part.shader = shader;
+    part.color = colour;
+    return part;
+}
+
+} // namespace
+
+TEST_CASE("The paint in the picture of a car")
+{
+    constexpr std::uint32_t kGrey = 0x808080, kRed = 0xC00000, kGreen = 0x00A000;
+    using Pixel = std::array<int, 4>;
+    const auto at = [](const Image& image, std::size_t x, std::size_t y) {
+        Pixel out{};
+        for (std::size_t c = 0; c < 4; ++c)
+            out[c] = image.rgba[(y * image.width + x) * 4 + c];
+        return out;
+    };
+    // One sees the front of the block, and its left side.
+    const auto front = [&](const Image& image) { return at(image, 200, 230); };
+    const auto side = [&](const Image& image) { return at(image, 420, 230); };
+    const auto isRed = [](const Pixel& p) { return p[3] == 255 && p[0] > 1.5 * p[1] && p[0] > 1.5 * p[2]; };
+
+    // The game's cars have parts that are painted.
+    const Mesh car = block(drawnWith("veh_Paint_a_b_c.fx", kGrey), drawnWith("veh_Default_a_b_c_f.fx", kGrey));
+    CHECK(isPaintable(car));
+    const Image own = pictureOfCar(car), painted = pictureOfCar(car, kRed);
+    CHECK(own.width == kCarPictureSize);
+    CHECK(at(own, 5, 5)[3] == 0); // nothing around it
+    CHECK_FALSE(isRed(side(own)));
+    CHECK(isRed(side(painted)));
+    CHECK(front(own)[3] == 255);
+    CHECK(front(own) == front(painted));
+    CHECK(apart(pictureOfCar(car, kGrey), own) == 0);
+
+    // A body of somebody else says it with the name of its material, however little there is of it.
+    auto body = drawnWith("", kGrey), trim = drawnWith("", kGrey);
+    body.surface = trim.surface = Mesh::Part::Surface{.metallic = 0, .roughness = 0.5f};
+    body.material = "CARSKIN_0x12";
+    trim.material = "Trim";
+    const Mesh named = block(body, trim);
+    CHECK_FALSE(isPaintable(named));
+    CHECK(isRed(side(pictureOfCar(named, kRed))));
+    CHECK(front(pictureOfCar(named, kRed)) == front(pictureOfCar(named)));
+    // Without such a name it is what one sees most of: the front.
+    body.material = "Material.004";
+    trim.color = kGreen;
+    const Mesh nameless = block(body, trim);
+    CHECK_FALSE(isRed(front(pictureOfCar(nameless))));
+    CHECK(isRed(front(pictureOfCar(nameless, kRed))));
+    CHECK(side(pictureOfCar(nameless, kRed)) == side(pictureOfCar(nameless)));
+
+    CHECK(pictureOfCar({}, kRed).width == kCarPictureSize); // (an empty picture, and no crash)
+}
+
+TEST_CASE("The picture of an add-on is taken again")
+{
+    if (installed().empty())
+        SKIP("BLUR_DIR isn't set");
+    const Folder folder;
+    const BlurAddOnTools tools;
+    REQUIRE(tools.hasPortraits());
+    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}));
+    const std::filesystem::path place = folder.path / "addons/My Car";
+    const Seen before(place);
+
+    const auto check = [&](const std::filesystem::path& addOn, std::uint32_t colour, const Seen& was) {
+        auto portrait = tools.portrait(installed(), addOn);
+        if (!portrait)
+            FAIL(portrait.error().message);
+        CHECK((*portrait)->now().width == kCarPictureSize);
+        REQUIRE((*portrait)->ownPaint());
+        const Image own = (*portrait)->take({}), taken = (*portrait)->take(colour);
+        CHECK(apart(own, (*portrait)->take((*portrait)->ownPaint())) == 0);
+        CHECK(apart(own, taken) > 25);
+        const auto kept = (*portrait)->save(taken);
+        if (!kept)
+            FAIL(kept.error().message);
+        CHECK(apart((*portrait)->now(), taken) <= 1);
+
+        const auto again = tools.portrait(installed(), addOn);
+        REQUIRE(again);
+        CHECK(apart((*again)->now(), taken) <= 1); // (they are stored by how solid they are, and rounded)
+        const Seen now(addOn);
+        REQUIRE(now.files.size() == was.files.size());
+        for (const auto& [path, data] : was.files) {
+            INFO(path);
+            CHECK((data == now.files.at(path)) != path.ends_with(".bpr"));
+        }
+        // The other picture in there, the maker's badge, is the same.
+        const auto badge = [](const Seen& seen) { return UiPackTextures().surfaces(seen.files.at("ui/data/my_car.bpr"), 1).value().data; };
+        CHECK(badge(now) == badge(was));
+        return *kept;
+    };
+    const auto first = check(place, 0x1F5FD0, before);
+    CHECK(first == folder.path / "addons/backup/My Car/ui/data/my_car.bpr");
+    CHECK(readFile(first).value() == before.files.at("ui/data/my_car.bpr"));
+    CHECK(check(place, 0xD01F1F, Seen(place)) == first); // the first one stays
+    CHECK(readFile(first).value() == before.files.at("ui/data/my_car.bpr"));
+
+    // The same in a single file.
+    REQUIRE(tools.pack(place, {folder.path / "packed", true, {}}, {}));
+    const std::filesystem::path file = folder.path / "packed/My Car.pak";
+    const ByteBuffer packed = readFile(file).value();
+    CHECK(readFile(check(file, 0x1FD05F, Seen(file))).value() == packed);
+
+    // One that shows the picture of the game's car gets one of its own.
+    std::filesystem::remove(place / "ui/data/my_car.bpr");
+    FlaskNames names;
+    names.change = [](const std::string& field, const std::string& text) { return field == "UiIconName" ? std::string("Dodge_ViperACR_Stock") : text; };
+    const auto table = renamedFlask(readFile(place / "my_car.bin").value(), names);
+    REQUIRE(table);
+    REQUIRE(writeFile(place / "my_car.bin", *table));
+    auto borrowed = tools.portrait(installed(), place);
+    REQUIRE(borrowed);
+    CHECK((*borrowed)->now().width > 0);
+    const Image own = (*borrowed)->take(0x8020C0);
+    REQUIRE((*borrowed)->save(own));
+    REQUIRE((*borrowed)->save(own)); // once more, now that it has one
+    CHECK(valuesIn(place / "my_car.bin", "AmaxVehicle")["UiIconName"].asString() == "my_car");
+    CHECK(apart((*tools.portrait(installed(), place))->now(), own) <= 1);
+
+    CHECK_FALSE(tools.portrait(installed(), folder.path));
+    CHECK_FALSE(tools.portrait(folder.path, place));
+}
+
 TEST_CASE("A recording becomes the sound of an engine")
 {
     // A tone at 100 Hz for 3000 revs, in a loop that ends where it begins.
@@ -1068,7 +1230,7 @@ TEST_CASE("A car for Blur Map Builder becomes an add-on")
                                                {"logo/logo.png", image::encodePng(plain(40, 10, {200, 0, 0, 255})).value()}, {"sounds/revs.wav", audio::encodeWav(revs)}});
         std::ofstream(source, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
     }
-    const auto made = tools.convert(installed(), source, {folder.path / "addons", false, {}}, {});
+    const auto made = tools.convert(installed(), source, {folder.path / "addons", false, {}}, {}, {});
     if (!made)
         FAIL(made.error().message);
     CHECK(made->path == folder.path / "addons/Test (own) car");
@@ -1154,12 +1316,12 @@ TEST_CASE("A car for Blur Map Builder becomes an add-on")
     CHECK(std::ranges::any_of(made->notes, [](const std::string& note) { return note.contains("e_handbrake_left"); }));
 
     // The same as a single file. There is one of that name now, so it has to be told that it may replace it.
-    CHECK_FALSE(tools.convert(installed(), source, {folder.path / "addons", true, {}}, {}));
+    CHECK_FALSE(tools.convert(installed(), source, {folder.path / "addons", true, {}}, {}, {}));
     gone.clear();
-    REQUIRE(tools.convert(installed(), source, {folder.path / "addons", true, throwAway}, {}));
+    REQUIRE(tools.convert(installed(), source, {folder.path / "addons", true, throwAway}, {}, {}));
     CHECK(gone == std::vector<std::string>{"Test (own) car"});
     CHECK(tools.look(folder.path / "addons/Test (own) car.pak"));
-    CHECK_FALSE(tools.convert(installed(), folder.path / "nothing.blurcar", {folder.path / "addons", true, throwAway}, {}));
+    CHECK_FALSE(tools.convert(installed(), folder.path / "nothing.blurcar", {folder.path / "addons", true, throwAway}, {}, {}));
 }
 
 TEST_CASE("A damaged add-on is an error, whatever is broken in it")

@@ -6,6 +6,8 @@ qt_standard_project_setup()
 
 qt_add_executable(viewer_app WIN32
     main.cpp
+    AddOnPicturePage.cpp
+    AddOnPicturePage.hpp
     AddOnWindow.cpp
     AddOnWindow.hpp
     AssetEditor.cpp
