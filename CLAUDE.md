@@ -29,6 +29,8 @@ unclear, so write our own code, and credit it (README, "Credits").
   `--screenshot` in both `--theme light` and `--theme dark`.
 - Sources are listed explicitly in each `CMakeLists.txt`.
 - Whatever can be done with an archive goes into all three front-ends: app, CLI, MCP server.
-- The user's game folders are only read. Try changes on copies (`Untitled project/`, git-ignored).
+- The user's game folders are only read. Try changes on copies (`Untitled project/`, git-ignored). Real copies: a hard link is
+  the user's own file under a second name.
+- A release needs both the installer and the zip under their usual names: the updater of every earlier version looks for them.
 - Keep the build warning-free and `ctest` green. Never commit game data, `build/` or `dist/`.
 - Explain changes in plain language.
