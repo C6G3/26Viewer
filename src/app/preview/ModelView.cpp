@@ -894,6 +894,10 @@ void ModelCanvas::paintGL()
             if (m_materials && !part.shadow && !part.collision)
                 look = part.surface ? lookFor(*part.surface, part.color ? ownColor(part.color) : base)
                                     : lookFor(part.shader, m_paint);
+            if (look.known && !part.surface && part.mirror && part.mirror->straight > 0.5f && part.color)
+                look = lookFor("_chrome", m_paint); // a mirror has hardly any colour of its own
+            else if (look.known && !part.surface && part.color)
+                look.color = ownColor(part.color);
             if (!look.known)
                 look.color = part.shadow ? hull : part.color ? ownColor(part.color) : base;
             if (m_materials && part.tint == Mesh::Part::Tint::Paint)

@@ -2,10 +2,13 @@
 // says how the two go together ("glb_fit"). Blur Map Builder writes every own body into the model of one car of the
 // game, the Bowler Nemesis: a body is made as long as that car and stands where it does, on its wheels' places.
 // (csharp/src/Bmb.Core/Cars.cs: CarModel.FitGlb and CarParts, https://github.com/MdPro64/blur-map-builder.)
+//
+// The game puts every wheel where the car's handling says, not where its model has it (that is up to 14 cm elsewhere).
 
 #include "CustomCar.hpp"
 
 #include "FlaskTable.hpp"
+#include "FlaskValues.hpp"
 #include "MapBuilder.hpp"
 #include "MeshBuilder.hpp"
 #include "ModelDecoder.hpp"
@@ -26,9 +29,15 @@ namespace {
 
 using Point = std::array<float, 3>;
 
-/// Of the Bowler Nemesis in the game (metres, measured in its model): the painted part of its body, and its wheels.
+/// Where the hubs of a car's wheels are, in metres from its middle. They are as high as that.
+struct Stance {
+    float front = 0, back = 0; ///< To the side, of each pair.
+    float axle = 0;            ///< Forwards and backwards.
+};
+
+/// Of the Bowler Nemesis in the game (metres): the painted part of its body, measured in its model, and its wheels.
 constexpr Point kBodyLow{-1.0791f, -0.29858f, -2.29102f}, kBodyHigh{1.0791f, 1.34277f, 2.15039f};
-constexpr float kWheelAside = 0.84217f, kWheelHeight = -0.00005f, kFrontAxle = 1.37415f, kBackAxle = -1.37397f;
+constexpr Stance kBowlerStance{1.743f / 2, 1.821f / 2, 2.729f / 2};
 
 struct Corner {
     std::string_view element; ///< In the names of the game's elements, without the "_" they may have.
@@ -70,29 +79,29 @@ std::optional<std::size_t> cornerOf(const Mesh& mesh, const Mesh::Part& part, bo
     return std::nullopt;
 }
 
-struct Wheel {
-    Point middle; ///< Of the box around its tyre.
-    Point hub;    ///< Where the car has it. The tyre is further out.
-};
+using Hubs = std::array<std::optional<Point>, 4>;
 
-std::array<std::optional<Wheel>, 4> wheelsOf(const Mesh& car)
+/// Where the model of one of the game's cars has its wheels.
+Hubs hubsOf(const Mesh& car)
 {
-    std::array<Box, 4> tyres;
-    std::array<Point, 4> hubs{};
+    Hubs out;
     for (const Mesh::Part& part : car.parts) {
         bool isTyre = false;
-        if (const auto corner = cornerOf(car, part, &isTyre); corner && isTyre) {
-            tyres[*corner].include(car, part);
-            if (part.node >= 0) {
-                const Matrix43& at = car.nodes[static_cast<std::size_t>(part.node)].transform;
-                hubs[*corner] = {at[9], at[10], at[11]};
-            }
+        if (const auto corner = cornerOf(car, part, &isTyre); corner && isTyre && part.node >= 0) {
+            const Matrix43& at = car.nodes[static_cast<std::size_t>(part.node)].transform;
+            out[*corner] = Point{at[9], at[10], at[11]};
         }
     }
-    std::array<std::optional<Wheel>, 4> out;
-    for (std::size_t corner = 0; corner < out.size(); ++corner)
-        if (!tyres[corner].empty())
-            out[corner] = Wheel{{tyres[corner].middle(0), tyres[corner].middle(1), tyres[corner].middle(2)}, hubs[corner]};
+    return out;
+}
+
+Hubs hubsOf(const Stance& stance)
+{
+    Hubs out;
+    for (std::size_t i = 0; i < kCorners.size(); ++i) {
+        const float aside = kCorners[i].front ? stance.front : stance.back;
+        out[i] = Point{kCorners[i].left ? -aside : aside, 0, kCorners[i].front ? stance.axle : -stance.axle};
+    }
     return out;
 }
 
@@ -145,33 +154,61 @@ struct Rims {
     Axle front, back;
 };
 
-/// The game's list of cars (gamedata/xt/amax.bin) says which file they are in, and where they go.
+/// What the game's list of cars (gamedata/xt/amax.bin) says about one. `read` is asked until it gives something.
+template <typename Read>
+auto fromListOfCars(const std::string& car, const DecompileContext& context, const Read& read) -> decltype(read(FlaskPack(), FlaskPack::Record()))
+{
+    if (context.findFiles)
+        for (const DecompileContext::File& list : context.findFiles("amax.bin"))
+            if (const auto pack = readFlask(list.data)) {
+                const auto record = std::ranges::find_if(pack->records, [&](const FlaskPack::Record& r) {
+                    return pack->types[r.type].name == "AmaxVehicle" && toLower(flaskText(*pack, r, "Name").value_or("")) == toLower(car);
+                });
+                if (record != pack->records.end())
+                    if (auto found = read(*pack, *record))
+                        return found;
+            }
+    return std::nullopt;
+}
+
+/// The list says which file they are in, and where they go.
 std::optional<Rims> rimsOf(const std::string& car, const DecompileContext& context)
 {
-    if (!context.findFiles)
-        return std::nullopt;
-    for (const DecompileContext::File& list : context.findFiles("amax.bin")) {
-        const auto pack = readFlask(list.data);
-        if (!pack)
-            continue;
-        const auto record = std::ranges::find_if(pack->records, [&](const FlaskPack::Record& r) {
-            return pack->types[r.type].name == "AmaxVehicle" && toLower(flaskText(*pack, r, "Name").value_or("")) == toLower(car);
-        });
-        if (record == pack->records.end())
-            continue;
-        const auto wheels = std::ranges::find(pack->records, flaskReference(*pack, *record, "wheelModel").value_or(0), &FlaskPack::Record::id);
-        const auto file = wheels != pack->records.end() ? flaskText(*pack, *wheels, "fileName") : std::nullopt;
+    return fromListOfCars(car, context, [&](const FlaskPack& pack, const FlaskPack::Record& record) -> std::optional<Rims> {
+        const auto wheels = std::ranges::find(pack.records, flaskReference(pack, record, "wheelModel").value_or(0), &FlaskPack::Record::id);
+        const auto file = wheels != pack.records.end() ? flaskText(pack, *wheels, "fileName") : std::nullopt;
         if (!file)
             return std::nullopt;
         const auto axle = [&](std::string_view which) {
-            return Rims::Axle{flaskNumber(*pack, *record, std::format("wheelScale{}", which)).value_or(1),
-                              flaskNumber(*pack, *record, std::format("wheelDepth{}", which)).value_or(0)};
+            return Rims::Axle{flaskNumber(pack, record, std::format("wheelScale{}", which)).value_or(1),
+                              flaskNumber(pack, record, std::format("wheelDepth{}", which)).value_or(0)};
         };
         for (const DecompileContext::File& model : context.findFiles(*file + ".model"))
             if (toLower(model.path).contains("/wheels/"))
                 if (auto mesh = ModelDecoder().decode(model.data))
                     return Rims{std::move(*mesh), axle("Front"), axle("Rear")};
-    }
+        return std::nullopt;
+    });
+}
+
+/// Where a car of the game has its wheels, from its handling (gamedata/xt/racingphysics.bin).
+std::optional<Stance> stanceOf(const std::string& car, const DecompileContext& context)
+{
+    const auto handling = fromListOfCars(car, context, [](const FlaskPack& pack, const FlaskPack::Record& record) {
+        return flaskReference(pack, record, "dynamics");
+    });
+    if (handling)
+        for (const DecompileContext::File& table : context.findFiles("racingphysics.bin"))
+            if (const auto pack = readFlask(table.data)) {
+                const auto record = std::ranges::find(pack->records, *handling, &FlaskPack::Record::id);
+                const auto values = record != pack->records.end() ? flaskValues(*pack, *record) : Result<json::Value>(json::Value());
+                if (!values)
+                    continue;
+                const auto half = [&](std::string_view path) { return static_cast<float>(valueAt(*values, path).asNumber() / 2); };
+                const Stance stance{half("geometry.trackWidthFront"), half("geometry.trackWidthRear"), half("geometry.wheelBase")};
+                if (stance.front > 0 && stance.back > 0 && stance.axle > 0)
+                    return stance;
+            }
     return std::nullopt;
 }
 
@@ -198,12 +235,15 @@ public:
         if (!body.empty()) {
             if (auto ok = addOwnBody(body); !ok)
                 return std::unexpected(ok.error());
-            std::array<std::optional<Point>, 4> places;
-            for (std::size_t i = 0; i < kCorners.size(); ++i)
-                places[i] = Point{kCorners[i].left ? -kWheelAside : kWheelAside, kWheelHeight,
-                                  kCorners[i].front ? kFrontAxle : kBackAxle};
+            // They stand as far apart as the Bowler's, and the fit moves them further out or in.
+            const json::Value& fit = m_car["glb_fit"];
+            const auto metres = [&](std::string_view name) {
+                return static_cast<float>(std::clamp(fit[name].asNumber(), -100.0, 100.0));
+            };
+            const float front = metres("track"), back = fit["track_r"].isNull() ? front : metres("track_r");
             if (const auto car = gameCar(wheels, m_context))
-                addWheels(*car, wheels, places, m_car["glb_fit"]);
+                addWheels(*car, wheels,
+                          hubsOf(Stance{kBowlerStance.front + front / 2, kBowlerStance.back + back / 2, kBowlerStance.axle + metres("wb") / 2}));
             else
                 note("Its wheels are those of the " + carName(wheels) + ". Open Blur to see them, too");
         } else {
@@ -212,18 +252,18 @@ public:
                 return fail(ErrorCode::NotFound, "this car has the body of the {}, which is in the game. Open Blur to see it",
                             carName(base));
             const bool ownWheels = toLower(wheels) == toLower(base);
-            addGameBody(*car, carName(base), ownWheels ? base : "");
-            if (!ownWheels) {
-                const auto own = wheelsOf(*car);
-                std::array<std::optional<Point>, 4> places;
-                for (std::size_t i = 0; i < own.size(); ++i)
-                    if (own[i])
-                        places[i] = own[i]->middle;
-                if (const auto other = gameCar(wheels, m_context))
-                    addWheels(*other, wheels, places, {});
-                else
-                    note("The wheels of the " + carName(wheels) + " aren't in the open game");
-            }
+            const auto other = ownWheels ? std::nullopt : gameCar(wheels, m_context);
+            if (!ownWheels && !other)
+                note("The wheels of the " + carName(wheels) + " aren't in the open game");
+            const Hubs own = hubsOf(*car);
+            addGameBody(*car, carName(base), own);
+            const auto stance = stanceOf(base, m_context);
+            Hubs places = stance ? hubsOf(*stance) : own;
+            for (std::size_t i = 0; i < places.size(); ++i)
+                if (!own[i])
+                    places[i].reset(); // (it is still on the body)
+            if (ownWheels || other)
+                addWheels(ownWheels ? *car : *other, wheels, places);
         }
         m_builder.mesh().notes.insert(m_builder.mesh().notes.begin(), m_notes.begin(), m_notes.end());
         return std::move(m_builder.mesh());
@@ -263,13 +303,14 @@ private:
         return {};
     }
 
-    /// With its wheels, if `wheels` is its name for the engine.
-    void addGameBody(const Mesh& car, const std::string& name, const std::string& wheels)
+    /// Without its wheels, as far as they were found.
+    void addGameBody(const Mesh& car, const std::string& name, const Hubs& wheels)
     {
         const int root = m_builder.addNode(name);
         std::map<int, int> nodes; // of the car → here; only those that have something
         const auto nodeFor = [&](const Mesh::Part& part) -> std::optional<int> {
-            if (part.shadow || part.collision || (wheels.empty() && cornerOf(car, part)))
+            const auto corner = cornerOf(car, part);
+            if (part.shadow || part.collision || (corner && wheels[*corner]))
                 return std::nullopt;
             if (part.node < 0)
                 return root;
@@ -284,41 +325,23 @@ private:
         const std::size_t first = m_builder.mesh().parts.size();
         m_builder.add(car, kInPlace, nodeFor);
         paintFrom(first);
-        if (wheels.empty())
-            return;
-        const auto own = wheelsOf(car);
-        std::array<std::optional<Hub>, 4> hubs;
-        for (std::size_t i = 0; i < own.size(); ++i)
-            if (own[i])
-                hubs[i] = Hub{own[i]->hub, root};
-        addRims(wheels, hubs);
     }
 
-    /// The wheels of a car of the game with their middles at `places`; `fit` moves them further apart.
-    void addWheels(const Mesh& car, const std::string& engineName, const std::array<std::optional<Point>, 4>& places,
-                   const json::Value& fit)
+    /// The wheels of a car of the game with their hubs at `places`.
+    void addWheels(const Mesh& car, const std::string& engineName, const Hubs& places)
     {
-        const auto metres = [&](std::string_view name) {
-            return static_cast<float>(std::clamp(fit[name].asNumber(), -100.0, 100.0));
-        };
-        const float longer = metres("wb"), front = metres("track");
-        const float back = fit["track_r"].isNull() ? front : metres("track_r");
-        const auto from = wheelsOf(car);
+        const Hubs from = hubsOf(car);
         std::array<std::optional<Hub>, 4> hubs;
         const int root = m_builder.addNode("Wheels (" + carName(engineName) + ")");
         const std::size_t first = m_builder.mesh().parts.size();
         for (std::size_t corner = 0; corner < kCorners.size(); ++corner) {
             if (!from[corner] || !places[corner])
                 continue;
-            Point to = *places[corner];
-            to[0] += (kCorners[corner].front ? front : back) / 2 * (to[0] < 0 ? -1.0f : 1.0f); // (may be less than 0)
-            to[2] += longer / 2 * (to[2] < 0 ? -1.0f : 1.0f);
+            const Point &hub = *from[corner], &to = *places[corner];
             const int wheel = m_builder.addNode(std::string(kCorners[corner].name), root, to);
+            hubs[corner] = Hub{to, wheel};
             std::map<int, int> nodes;
-            const auto& [middle, hub] = *from[corner];
-            const Point by{to[0] - middle[0], to[1] - middle[1], to[2] - middle[2]};
-            hubs[corner] = Hub{{hub[0] + by[0], hub[1] + by[1], hub[2] + by[2]}, wheel};
-            const Matrix43 place{1, 0, 0, 0, 1, 0, 0, 0, 1, by[0], by[1], by[2]};
+            const Matrix43 place{1, 0, 0, 0, 1, 0, 0, 0, 1, to[0] - hub[0], to[1] - hub[1], to[2] - hub[2]};
             m_builder.add(car, place, [&](const Mesh::Part& part) -> std::optional<int> {
                 if (cornerOf(car, part) != corner)
                     return std::nullopt;

@@ -8,6 +8,7 @@
 #include "ChunkFile.hpp"
 #include "ModelDecoder.hpp"
 #include "PakArchive.hpp"
+#include "SceneStream.hpp"
 
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Text.hpp"
@@ -682,6 +683,86 @@ TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
         REQUIRE(clip);
         CHECK(clip->frames() == (*bank)->sounds()[i].frames);
     }
+}
+
+TEST_CASE("Every part of a real Blur model lies where its file says (set BLUR_DIR to enable)")
+{
+    const char* dir = std::getenv("BLUR_DIR");
+    if (!dir) {
+        SUCCEED("BLUR_DIR not set; skipping");
+        return;
+    }
+    // The scene has a box around each part. Triangles made of the corners of another part don't stay in it.
+    auto pak = PakArchive::open(std::filesystem::path(dir) / "cache" / "root.pak");
+    REQUIRE(pak);
+    std::size_t models = 0, parts = 0, outside = 0;
+    std::string which;
+    for (std::size_t i = 0; i < (*pak)->entries().size(); ++i) {
+        if (!(*pak)->entries()[i].path.ends_with(".model"))
+            continue;
+        const ByteBuffer file = (*pak)->read(i).value();
+        const auto mesh = ModelDecoder().decode(file);
+        if (!mesh)
+            continue; // two that hold no shapes
+        ++models;
+        const std::string_view all(reinterpret_cast<const char*>(file.data()), file.size());
+        const auto scene = scene::read(ByteSpan(file).subspan(all.find("ARCH")));
+        REQUIRE(scene);
+        std::multimap<int, std::array<float, 8>> boxes; // by element
+        const auto add = [&](const std::vector<scene::Object>& objects) {
+            for (const scene::Object& object : objects) {
+                if (!object.list)
+                    continue;
+                const scene::RenderList& list = *object.list;
+                for (std::size_t k = 0; k < std::min(list.parts.items.size(), list.bounds.items.size()); ++k)
+                    boxes.emplace(static_cast<int>(list.parts.items[k].element & 0xFFFF), list.bounds.items[k].box);
+                for (std::size_t k = 0; k < std::min(list.draws.items.size(), list.drawBounds.items.size()); ++k)
+                    if (const std::uint32_t drawn = list.draws.items[k].geometry; drawn < list.geometry.items.size())
+                        boxes.emplace(static_cast<int>(list.geometry.items[drawn].element & 0xFFFF), list.drawBounds.items[k].box);
+            }
+        };
+        add(scene->object.objects.items);
+        for (const scene::Package& package : scene->packages)
+            if (!package.levels.empty())
+                add(package.levels.front().objects.items);
+        for (const Mesh::Part& part : mesh->parts) {
+            if (part.collision || part.node < 0 || !part.bones.empty() || !boxes.contains(part.node))
+                continue;
+            const std::array<float, 12>& at = mesh->nodes[static_cast<std::size_t>(part.node)].transform;
+            std::array<float, 6> own{1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f}, placed = own;
+            for (const Mesh::Range& range : part.lods)
+                for (std::uint32_t k = range.firstIndex; k < range.firstIndex + range.indexCount; ++k) {
+                    const float* p = &mesh->positions[3 * std::size_t{mesh->indices[k]}];
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        const float back = (p[0] - at[9]) * at[3 * axis] + (p[1] - at[10]) * at[3 * axis + 1] + (p[2] - at[11]) * at[3 * axis + 2];
+                        own[axis] = std::min(own[axis], back);
+                        own[axis + 3] = std::max(own[axis + 3], back);
+                        placed[axis] = std::min(placed[axis], p[axis]);
+                        placed[axis + 3] = std::max(placed[axis + 3], p[axis]);
+                    }
+                }
+            float nearest = 1e9f, nearestPlaced = 1e9f;
+            const auto [first, last] = boxes.equal_range(part.node);
+            for (auto box = first; box != last; ++box) {
+                float off = 0, offPlaced = 0;
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    off = std::max({off, box->second[axis] - own[axis], own[axis + 3] - box->second[axis + 3]});
+                    offPlaced = std::max({offPlaced, box->second[axis] - placed[axis], placed[axis + 3] - box->second[axis + 3]});
+                }
+                nearest = std::min(nearest, off);
+                nearestPlaced = std::min(nearestPlaced, offPlaced);
+            }
+            ++parts;
+            if (std::min(nearest, nearestPlaced) > 0.02f) {
+                ++outside;
+                which += std::format("{}: {} by {:.2f} m or {:.2f}\n", (*pak)->entries()[i].path, part.name, nearest, nearestPlaced);
+            }
+        }
+    }
+    INFO(outside << " of " << parts << "\n" << which.substr(0, 4000));
+    CHECK(models > 1500);
+    CHECK(parts > 13'000);
+    CHECK(outside == 0);
 }
 
 TEST_CASE("Every real Blur text file survives load + save byte for byte (set BLUR_DIR to enable)")

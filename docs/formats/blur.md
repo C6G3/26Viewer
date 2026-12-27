@@ -318,7 +318,8 @@ car is silent. The game compiles all wirings once (0x549AE0) and then lets go of
 Chunk file `CPModel { Header, MdlDat { Header, StrTab, … }, Models, Element, Constr, Render { Header, Scene } }`.
 `StrTab` holds element names (`e_exterior`, `e_wheels`, `e_door_left`, …); `Scene` is an
 `ARCH` stream: a serialized object graph where every record starts with `"RA"` + u16 version.
-`src/games/blur/ModelDecoder.cpp` reads only the geometry records:
+`src/games/blur/SceneStream.cpp` reads and writes all of it, and `ModelDecoder.cpp` shows what it says. Only for a
+scene that can't be read (a damaged file) the decoder searches the geometry records and works out what belongs together:
 
 | Record | Layout |
 |---|---|
@@ -332,12 +333,13 @@ Chunk file `CPModel { Header, MdlDat { Header, StrTab, … }, Models, Element, C
 - Draws tile each index buffer exactly. Whether a part's indices are a triangle strip
   (stitched with degenerate triangles) or a plain list is stored in its geometry record
   (below) — it can't be told from the indices, since short strips look like lists.
-- Buffer numbers are *not* file order: each number's buffer is solved from constraints
-  (all groups using it must fit; one buffer per number). Shadow-hull groups carry all-zero
-  streams, so a buffer that fits a group exactly wins over the mapped one.
+- Buffer numbers are *not* file order: they count in the render list's `vb` vector (below). Until 26Viewer 0.5.0 each
+  number's buffer was solved from constraints (all groups using it must fit; one buffer per number). That was wrong for
+  52 parts of the game's own models, and tore cars apart whose parts had been replaced: never guess it.
 - Vertex element 0 is the position: 3 floats (12/16 bytes) or 4 halves (8 bytes).
   Buffers with only a position are shadow hulls (`veh_Shadow.fx`).
-- 1,539 of 1,543 models decode; the other 4 contain no geometry.
+- 1,541 of 1,543 models decode; the other 2 contain no geometry. Every part lies in the box that the render list has
+  for it (`bounds`; a test checks all 13,121).
 - **A buffer is never empty** ✅: none of the 1,543 models has a vertex or index buffer with 0 entries. The
   game creates one Direct3D 9 buffer per record; Direct3D refuses a size of zero, the game then marks the
   whole package as failed (`0x6ea2a0`) and crashes at `0x724e6a` when the car is to be shown (seen with
@@ -372,7 +374,9 @@ holds texture copies (one size each). Facts checked over every model:
   slot indexes the render list's `ib` vector of (package, buffer). Each pass is `RA00` +
   u32 [vertex buffer slot, ?, byte offset, ?] + MaterialIndex (value set, process type);
   pass 0's slot indexes the render list's `vb` vector, and byte offset / stride is the
-  part's first vertex. 15,387 of 15,399 parts matched against the old solver.
+  part's first vertex.
+- **Draws** (two models, e.g. `carriage_trainyellow.model`): u32 number in the render list's second geometry list, a value
+  set of type `Instance`, streams (none: the mesh's own), u32. Their boxes are the second bounds list.
 - **Draw ranges**: start, count, min index, vertex count — min/count are exactly the
   indices used. Unused level: count 0, min 0x7FFFFFFF, vertex count 0. Index buffers are
   always 16-bit; strip or list per part (the geometry record's primitive).
@@ -437,8 +441,22 @@ holds texture copies (one size each). Facts checked over every model:
   entry's values in declared order: 1/2/4 bytes per value by type; a DATA_INDEX is
   `RA00` + two u32 — the animated data it reads, e.g. the vehicle's lighting or a
   wheel's). A draw group names its value sets after its first stream record
-  (`RA00`, u32 set, u32 0): pass 1 is the material's main entry. Decoded for 1,725 of
-  1,744 models, every byte accounted for. ✅
+  (`RA00`, u32 set, u32 0): pass 1 is the material's main entry. Every render list has a
+  table of its own. ✅
+- **What a car's surface looks like** ✅ (from the compiled effects `veh_*.fxb`):
+  `g_vMtlParameters` is 8 floats. 0 and 1 say how much it mirrors, seen straight on and at a
+  flat angle; 4 to 6 are the colour, as light, of one without a picture (effects with an
+  `_a`; a second reading of black plastic is 0, 0, 0 with 0.05 and 0.35). With *n·v* = 1
+  straight on and 0 at the edge:
+
+  > mirror = flat + (straight − flat) · n·v
+  > light = colour · daylight · (1 − mirror) + surroundings² · mirror · openness · (0.1 + 0.9 · min(1, 10 · n·v))
+
+  and the square root of that is shown. `surroundings` is a cube map of the track, `openness`
+  the first byte of the corner's colour. Typical pairs: 0.05/0.35 plastic, 0/0 rubber and
+  cloth, 1/1 chrome, 0.5/1 glass, 0.1/0.01 rims (their colour comes from the car's record), 0.09/0.6 paint. The paint the player
+  picks has a picture instead that gives colour and mirror for every angle (`VEH_MaterialPaint`),
+  and a light edge: + colour · daylight · (1 − n·v)^15.
 - **Which texture a TEXTURE_INDEX means** ✅ (from Blur.exe: `FUN_006cd820` builds the
   table, `FUN_006ed6d0` binds `table[index]` when a material is drawn): after the
   material values, the scene stores three (package, index) vectors in a row — each
@@ -1013,9 +1031,14 @@ With `body_glb` the car has a body of its own. The program writes it into the mo
 2. Made as long as the painted part of the Nemesis (4.44141 m) times `size`.
 3. Its middle on the middle of that, its lowest point at y = −0.29858 plus `up`, moved forward by `fwd` (metres).
 
-The wheels come from the car `wheels` names, each with the middle of its tyre where the Nemesis has it: 0.84217 m to the
-side, 1.37415 m in front of and 1.37397 m behind the middle. `track` and `track_r` set the front and back pair that much
-wider apart, `wb` the axles. A `wheel_glb` is only named; the program doesn't put it into the file.
+The wheels come from the car `wheels` names, with their hubs where the game has those of the Nemesis: 1.743 m apart in
+front and 1.821 m at the back, the axles 2.729 m apart. `track` and `track_r` set the front and back pair that much wider
+apart, `wb` the axles. A `wheel_glb` is only named; the program doesn't put it into the file.
+
+**Where a wheel is, is part of the handling**, not of the model ✅: the game puts each hub at half of
+`geometry.trackWidthFront` or `trackWidthRear` to the side and half of `geometry.wheelBase` from the middle
+(`racingphysics.bin`, `RP_CarDynamics`). Most models have them elsewhere, 1 to 2 cm in general, up to 14 cm (Ford F-100
+Off-Road); the Nemesis has its rear wheels 7 cm further in.
 
 The wheels of the game's cars are in two files. The car's own has the tyres, the inside of the rims and the brakes, on
 elements whose origin is the hub. The front of the rim with its spokes is in `models/vehicles/wheels/<fileName>.model`:

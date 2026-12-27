@@ -31,12 +31,8 @@ Vec unit(const Vec& a) noexcept
 }
 Vec mixed(const Vec& a, const Vec& b, float share) noexcept { return a * (1 - share) + b * share; }
 
-float toLight(float screen) noexcept { return screen <= 0.04045f ? screen / 12.92f : std::pow((screen + 0.055f) / 1.055f, 2.4f); }
-float toScreen(float light) noexcept
-{
-    const float v = std::clamp(light, 0.0f, 1.0f);
-    return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
-}
+using image::toLight;
+using image::toScreen;
 
 /// How a part looks.
 struct Look {

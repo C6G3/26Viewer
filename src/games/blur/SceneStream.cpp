@@ -344,10 +344,10 @@ void geometry(auto& s, Geometry& g)
 void draw(auto& s, Draw& d)
 {
     s.version(d.version);
-    s.number(d.material);
-    pair(s, d.geometry);
+    s.number(d.geometry);
+    pair(s, d.instance);
     list(s, d.streams, [&](Stream& st) { stream(s, st); });
-    s.number(d.values);
+    s.number(d.unknown);
 }
 
 void instanced(auto& s, Instanced& i)

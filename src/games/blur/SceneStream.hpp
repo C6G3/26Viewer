@@ -153,12 +153,13 @@ struct Geometry {
     std::vector<Stream> streams; ///< One per pass.
 };
 
+/// A mesh put somewhere, in the way of a level's props.
 struct Draw {
     Version version = 0;
-    std::uint32_t material = 0;
-    Pair geometry;
-    List<Stream> streams;
-    std::uint32_t values = 0;
+    std::uint32_t geometry = 0; ///< Which entry of RenderList::geometry.
+    Pair instance;              ///< The ValueSet that places it.
+    List<Stream> streams;       ///< None: the mesh's own.
+    std::uint32_t unknown = 0;
 };
 
 struct Instanced {

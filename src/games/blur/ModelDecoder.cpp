@@ -1,50 +1,23 @@
 // Blur model geometry.
 //
-// The Scene chunk holds an "ARCH" stream: a serialized object graph in which
-// every object/field starts with "RA" + u16 version. We don't decode the whole
-// graph, only the records that describe geometry:
+// The Scene chunk holds an "ARCH" stream: what is drawn, kept as the game keeps it. SceneStream reads it field by field.
+// A part names everything it needs there: its index buffer, its vertex buffer and the place of its first corner in it,
+// the element it moves with, its effect, its values and textures, and how near the camera has to be.
 //
-//   vertex buffer  "RA" 00 00, u32 n, u16 elementOffsets[n], u32 vertexCount, blob
-//   index buffer   "RA" 01 00, u32 indexCount, u32 0, blob (u16 indices)
-//   draw group     "RA" 00 00, u32 n, then n draws (consecutive records, one per
-//                  level of detail, most detailed first; unused slots are empty
-//                  draws with minIndex 0x7FFFFFFF):
-//   draw           "RA" 00 00, u32 startIndex, u32 indexCount, u32 minIndex, u32 vertexCount
-//   streams        right after a group: "RA" 00 00, u32 count (1-4), then
-//                  "RA" 00 00, u32 buffer, u32 ?, u32 byteOffset, u32 ? — the first
-//                  stream's byteOffset / stride is the group's base vertex
-//   blob           "RA" 00 00, u32 byteSize, u32 16, zero padding, data — the data
-//                  starts at the first 16-byte boundary (counted from "ARCH") that
-//                  is at least 5 bytes past the align field.
-//   boxes          one per drawn record of a render list, in the same order:
-//                  "RA" 00 00, u32 n, n x ("RA" 00 00, f32 box[6], f32 nearest,
-//                  f32 furthest it is drawn at; 8.5e37 = no limit)
+// Whether a part's indices are a triangle strip (stitched with degenerate triangles; most parts) or a plain triangle
+// list (about 2,700 parts, e.g. the Viper's reversing lights and back indicators) is one of those fields, too. It can't
+// be told from the indices: short strips look like lists. Vertex buffers holding only a position are shadow hulls
+// (veh_Shadow.fx on cars); they are marked as such when there is real geometry.
 //
 // No buffer is empty in the game's own files, and it stops while loading a model that has an
 // empty one (Direct3D refuses a size of zero). They are counted, so that it can be told.
 //
-// Draws tile each index buffer from start to end. The stream's buffer number is
-// not an index into the file's buffer order, so the buffer for each number is
-// solved from the constraints (every group using that number must fit, and a
-// buffer belongs to one number). Vertex buffers holding only a position are
-// shadow hulls (veh_Shadow.fx on cars); they are marked as such when there is real
-// geometry. Each group's geometry record says whether its indices are a triangle
-// strip (stitched with degenerate triangles; most parts) or a plain triangle list
-// (about 2,700 parts, e.g. the Viper's reversing lights and back indicators).
-// Element 0 of a vertex is the position: 3 floats (12/16 bytes)
-// or 4 halves (8 bytes).
+// A stream that can't be read like that (damaged, or cut short) is searched for what looks like buffers and parts. See
+// "A scene that can't be read".
 //
-// Each vertex buffer is preceded by its element list: one record per element,
-// "RA" 00 00, u32 type, u32 0, u32 usage, u32 usage index. Usages are Direct3D's
-// (0 position, 3 normal, 5 texture coordinates); the type codes are the
-// engine's own: 0x06 float3, 0x07 float4, 0x08 half2, 0x09 half4, 0x0B four
-// bytes mapped to -1..1 (normals), 0x0A four bytes.
-//
-// Materials: a list of effect names ("veh_Paint_a_b_c.fx"); a draw group's
-// material number indexes it. Textures are stored in the file: full ones
-// (name, "RA" 01 00 header, hash, size, then the .texture Data layout and the
-// pixels) and streamed ones, one record per size (16x16, 32x32...) whose
-// pixels follow in a blob — the largest holds the most detailed level.
+// Textures are stored in the file: full ones (name, "RA" 01 00 header, hash, size, then the .texture Data layout and
+// the pixels) and streamed ones, one record per size (16x16, 32x32...) whose pixels follow in a blob — the largest
+// holds the most detailed level.
 //
 // Collision: the "Coll" chunk after Render (see Physics.cpp). A car part's
 // body is tied to its element by the element's render tag.
@@ -53,6 +26,9 @@
 
 #include "ChunkFile.hpp"
 #include "Physics.hpp"
+#include "SceneStream.hpp"
+
+#include "viewer/core/FileTypes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -67,37 +43,56 @@ namespace viewer::games::blur {
 
 namespace {
 
-struct Blob {
-    std::size_t start = 0;
-    std::size_t size = 0;
-};
+// ---- What a model draws ----
 
+/// Corners, and what is where in one (in bytes; -1: it has none).
 struct VertexBuffer {
-    std::vector<std::uint16_t> offsets;
+    ByteSpan data;
     std::uint32_t count = 0;
     std::uint32_t stride = 0;
-    Blob data;
-    int normalAt = -1;       ///< Byte offset of the normal within a vertex (-1: none).
-    int uvAt = -1;           ///< Byte offset of the first texture coordinates (-1: none).
-    std::uint32_t uvType = 0;
-    int slotsAt = -1;        ///< Skinning: four bone slots (bytes), or -1.
-    int weightsAt = -1;      ///< Skinning: four weights (bytes, 0..255), or -1.
+    int positionAt = -1;
+    bool halfPositions = false; ///< 4 halves instead of 3 or 4 floats.
+    int normalAt = -1;
+    int uvAt = -1; ///< The first texture coordinates.
+    bool halfUvs = false;
+    int slotsAt = -1;    ///< Skinning: four bone slots (bytes).
+    int weightsAt = -1;  ///< Skinning: four weights (bytes, 0..255).
+    bool isHull = false; ///< Nothing but positions.
 };
 
-// Vertex element type codes (see the comment at the top).
-constexpr std::uint32_t kFloat3 = 0x06, kFloat4 = 0x07, kHalf2 = 0x08, kHalf4 = 0x09, kUByte4 = 0x0A, kUByte4N = 0x0B;
-
-struct Draw {
-    std::size_t at = 0; ///< File position of the record (groups are consecutive records).
-    std::uint32_t start = 0;
-    std::uint32_t count = 0;
-    std::uint32_t minIndex = 0;
-    std::uint32_t vertices = 0;
+/// What a part's effect is given.
+struct MaterialValues {
+    std::vector<Mesh::TextureSlot> textures;
+    std::vector<Mesh::Constant> constants;
+    std::vector<std::string> bones; ///< Skinned parts: the bone each slot means ("g_mPalette").
 };
 
-struct Stream {
-    std::uint32_t buffer = 0; ///< Buffer number (see the header comment).
-    std::uint32_t byteOffset = 0;
+/// A part of the model: one effect on one element.
+struct Drawn {
+    struct Level {
+        std::uint32_t start = 0;
+        std::uint32_t count = 0; ///< 0: it isn't drawn at this level of detail.
+    };
+    std::vector<Level> levels; ///< Which of the indices, the most detailed level first.
+    std::uint32_t primitive = scene::Geometry::kStrip;
+    std::size_t indexBuffer = 0;
+    std::size_t vertexBuffer = 0;
+    std::uint32_t firstCorner = 0; ///< Its indices count from this one on.
+    int element = -1;              ///< MdlDat element it belongs to (its name and placement).
+    std::uint32_t material = 0;
+    std::string effect;
+    std::optional<float> within{}; ///< The game draws it only while the camera is this near (metres).
+    MaterialValues values;
+};
+
+struct Drawing {
+    std::vector<VertexBuffer> vertexBuffers;
+    std::vector<std::vector<std::uint32_t>> indexBuffers;
+    std::vector<Drawn> parts;
+    std::size_t emptyBuffers = 0;
+    std::size_t valueSets = 0;
+    std::size_t textures = 0; ///< How many the scene has. MaterialValues count them in the order of the file.
+    std::size_t leftOut = 0;  ///< Parts that aren't understood.
 };
 
 /// A node of MdlDat's Element table: name, parent and placement.
@@ -180,20 +175,200 @@ std::vector<Element> readElements(ByteSpan d)
     return elements;
 }
 
-/// The draws for one mesh part at each level of detail, and where its vertices are.
-struct Group {
-    const std::vector<std::uint16_t>* indices = nullptr;
-    std::vector<Draw> lods;
-    std::size_t slots = 0; ///< LOD slots, including empty ones (the part isn't drawn at those levels).
-    std::optional<Stream> stream;
-    std::size_t record = 0;      ///< Where its geometry record starts in the file (0: not found).
-    int element = -1;            ///< MdlDat element it belongs to (its name and placement).
-    std::uint32_t material = 0;  ///< Material slot.
-    std::uint32_t primitive = 1; ///< 0 triangle list, 1 triangle strip, 2 points (nothing to draw).
-    int values = -1;             ///< Its material's values (index into the value table), or -1.
-    std::vector<int> passValues; ///< Every pass's values (the first is `values`; skinned parts keep their bones in another).
-    std::uint32_t highestIndex = 0;
-    std::uint64_t vertexRange = 0; ///< max(minIndex + vertexCount)
+// ---- As the scene says it ----
+
+/// What the viewer shows of the things a corner is made of. Characters keep their bones' slots and
+/// weights as texture coordinates 3 and 4.
+void readLayout(VertexBuffer& buffer, std::span<const scene::VertexElement> elements, std::span<const std::uint16_t> offsets)
+{
+    using enum scene::VertexElement::Type;
+    using enum scene::VertexElement::Usage;
+    constexpr std::uint32_t kWeights = 1, kSlots = 2;
+    for (std::size_t i = 0; i < std::min(elements.size(), offsets.size()); ++i) {
+        const std::uint32_t type = elements[i].type, usage = elements[i].usage, index = elements[i].index;
+        const bool isFloats = type == kFloat3 || type == kFloat4, isHalves = type == kHalf2 || type == kHalf4;
+        const std::uint32_t size = type == kFloat3 ? 12 : type == kFloat4 ? 16 : type == kHalf4 ? 8 : 4;
+        if (offsets[i] + size > buffer.stride)
+            continue;
+        if (usage == kPosition && index == 0 && buffer.positionAt < 0 && (isFloats || type == kHalf4)) {
+            buffer.positionAt = offsets[i];
+            buffer.halfPositions = isHalves;
+        } else if (usage == kNormal && index == 0 && buffer.normalAt < 0 && type == kShares) {
+            buffer.normalAt = offsets[i];
+        } else if (usage == kTexture && index == 0 && buffer.uvAt < 0 && (isFloats || isHalves)) {
+            buffer.uvAt = offsets[i];
+            buffer.halfUvs = isHalves;
+        } else if (type == kBytes && ((usage == kTexture && index == 3) || usage == kSlots)) {
+            buffer.slotsAt = offsets[i];
+        } else if (type == kShares && ((usage == kTexture && index == 4) || usage == kWeights)) {
+            buffer.weightsAt = offsets[i];
+        }
+    }
+    buffer.isHull = offsets.size() == 1;
+}
+
+/// Things that the packages of a scene hold, counted through all of them.
+struct Counted {
+    std::vector<std::size_t> first; ///< The first one of each package, and behind the last how many there are.
+
+    [[nodiscard]] std::optional<std::size_t> numberOf(const scene::Index& index) const
+    {
+        if (std::size_t{index.package} + 1 >= first.size()
+            || index.item >= first[std::size_t{index.package} + 1] - first[index.package])
+            return std::nullopt;
+        return first[index.package] + index.item;
+    }
+    [[nodiscard]] std::optional<std::size_t> numberOf(const std::vector<scene::Index>& slots, std::uint32_t slot) const
+    {
+        return slot < slots.size() ? numberOf(slots[slot]) : std::nullopt;
+    }
+};
+
+/// The name of the bone behind a value of a palette: the only input of its row's type.
+std::string boneOf(const scene::RenderList& list, const scene::Pair& row)
+{
+    if (row.second == 0 || row.second > list.extra.items.size())
+        return {};
+    const scene::MaterialList& table = list.extra.items[row.second - 1];
+    if (row.first >= table.values.sets.size() || table.values.sets[row.first].type >= table.types.size())
+        return {};
+    const scene::MaterialType& type = table.types[table.values.sets[row.first].type];
+    return type.effect == "AnimatedParam" && !type.inputs.empty() ? type.inputs.front().name : std::string{};
+}
+
+/// The sets of values that the parts of a render list name. `textureOf` counts the textures.
+template <typename TextureOf>
+std::vector<MaterialValues> valuesOf(const scene::RenderList& list, const TextureOf& textureOf)
+{
+    const std::vector<scene::MaterialType>& types = list.materials.types;
+    std::vector<MaterialValues> out;
+    for (const scene::ValueSet& set : (list.values.sets.empty() ? list.materials.values : list.values).sets) {
+        MaterialValues& values = out.emplace_back();
+        std::size_t next = 0;
+        for (const scene::MaterialInput& input : types[set.type].inputs) {
+            Mesh::Constant constant{input.name, {}};
+            for (std::uint32_t k = 0; k < input.count && next < set.values.size(); ++k, ++next) {
+                const scene::MaterialValue& value = set.values[next];
+                if (input.type == scene::MaterialInput::kTexture)
+                    values.textures.push_back({input.name, textureOf(loadScalar<std::uint32_t>(value.raw, 0))});
+                else if (input.type == scene::MaterialInput::kFloat)
+                    constant.values.push_back(loadScalar<float>(value.raw, 0));
+                else if (input.type == scene::MaterialInput::kData && input.name == "g_mPalette")
+                    values.bones.push_back(boneOf(list, value.pair));
+            }
+            if (!constant.values.empty())
+                values.constants.push_back(std::move(constant));
+        }
+    }
+    return out;
+}
+
+/// Everything that a scene draws. The corners stay where they are, in `scene`.
+Drawing drawingOf(const scene::Scene& scene)
+{
+    Drawing out;
+    Counted vertexBuffers, indexBuffers, textures;
+    out.textures = scene.object.textures.size(); // these come first in the file
+    std::vector<const scene::RenderList*> lists;
+    const auto addLists = [&](const std::vector<scene::Object>& objects) {
+        for (const scene::Object& object : objects)
+            if (object.list)
+                lists.push_back(object.list.get());
+    };
+    addLists(scene.object.objects.items);
+    const auto count = [&] {
+        vertexBuffers.first.push_back(out.vertexBuffers.size());
+        indexBuffers.first.push_back(out.indexBuffers.size());
+        textures.first.push_back(out.textures);
+    };
+    for (const scene::Package& package : scene.packages) {
+        count();
+        if (package.levels.empty())
+            continue;
+        const scene::PackageLevel& level = package.levels.front(); // the others hold larger sizes of the textures
+        for (const scene::VertexBuffer& from : level.vertexBuffers.items) {
+            VertexBuffer& buffer = out.vertexBuffers.emplace_back();
+            buffer.data = from.blob.data;
+            buffer.stride = from.stride;
+            buffer.count = static_cast<std::uint32_t>(std::min<std::size_t>(from.count, from.stride ? buffer.data.size() / from.stride : 0));
+            readLayout(buffer, from.elements, from.offsets);
+            out.emptyBuffers += buffer.count == 0;
+        }
+        for (const scene::IndexBuffer& from : level.indexBuffers.items) {
+            const std::size_t size = from.format ? 4 : 2;
+            std::vector<std::uint32_t>& indices = out.indexBuffers.emplace_back(std::min<std::size_t>(from.count, from.blob.data.size() / size));
+            for (std::size_t i = 0; i < indices.size(); ++i)
+                indices[i] = from.format ? loadScalar<std::uint32_t>(from.blob.data, i * size) : loadScalar<std::uint16_t>(from.blob.data, i * size);
+            out.emptyBuffers += indices.empty();
+        }
+        out.textures += level.textures.size();
+        addLists(level.objects.items);
+    }
+    count();
+
+    for (const scene::RenderList* list : lists) {
+        const auto textureOf = [&](std::uint32_t slot) {
+            if (slot >= list->textures.items.size())
+                return -1;
+            const scene::Index& index = list->textures.items[slot];
+            if (index.package == scene::Index::kNone)
+                return index.item < scene.object.textures.size() ? static_cast<int>(index.item) : -1;
+            const auto number = textures.numberOf(index);
+            return number ? static_cast<int>(*number) : -1;
+        };
+        const std::vector<MaterialValues> values = valuesOf(*list, textureOf);
+        out.valueSets += values.size();
+        const auto add = [&](const scene::Geometry& part, const scene::Bounds* bounds) {
+            if (part.primitive > scene::Geometry::kStrip
+                || std::ranges::all_of(part.ranges, [](const scene::Range& range) { return range.count == 0; }))
+                return; // points, or nothing at any distance
+            const auto indices = indexBuffers.numberOf(list->indexBuffers.items, part.indexBuffer);
+            const auto corners = part.streams.empty() ? std::nullopt : vertexBuffers.numberOf(list->vertexBuffers.items, part.streams.front().buffer);
+            if (!indices || !corners || out.vertexBuffers[*corners].count == 0 || part.streams.front().offset % out.vertexBuffers[*corners].stride) {
+                ++out.leftOut;
+                return;
+            }
+            Drawn drawn{.levels = {},
+                        .primitive = part.primitive,
+                        .indexBuffer = *indices,
+                        .vertexBuffer = *corners,
+                        .firstCorner = part.streams.front().offset / out.vertexBuffers[*corners].stride,
+                        .element = static_cast<int>(part.element & 0xFFFF),
+                        .material = part.effect,
+                        .effect = part.effect < scene.object.effects.items.size() ? scene.object.effects.items[part.effect].name : std::string{},
+                        .within = {},
+                        .values = {}};
+            for (const scene::Range& range : part.ranges)
+                drawn.levels.push_back({range.start, range.count});
+            if (bounds && bounds->box[7] > 0 && bounds->box[7] < 1e30f) // (8.5e37 means from anywhere)
+                drawn.within = bounds->box[7];
+            // Every pass has values of its own. A skinned part's bones may be in a later one's.
+            for (std::size_t pass = 0; pass < part.streams.size(); ++pass) {
+                const scene::Pair& set = part.streams[pass].values;
+                if (set.second != 0 || set.first >= values.size())
+                    continue;
+                if (pass == 0)
+                    drawn.values = values[set.first];
+                else if (drawn.values.bones.empty())
+                    drawn.values.bones = values[set.first].bones;
+            }
+            out.parts.push_back(std::move(drawn));
+        };
+        for (std::size_t i = 0; i < list->parts.items.size(); ++i)
+            add(list->parts.items[i], i < list->bounds.items.size() ? &list->bounds.items[i] : nullptr);
+        for (const scene::Geometry& part : list->geometry.items)
+            add(part, nullptr);
+        out.leftOut += list->instanced.items.size();
+    }
+    std::ranges::stable_sort(out.parts, {}, &Drawn::indexBuffer);
+    return out;
+}
+
+// ---- The bytes of a scene ----
+
+struct Blob {
+    std::size_t start = 0;
+    std::size_t size = 0;
 };
 
 class Scanner {
@@ -236,6 +411,51 @@ std::size_t find(ByteSpan d, std::string_view what, std::size_t from = 0)
     const auto pos = hay.find(what, from);
     return pos == std::string_view::npos ? d.size() : pos;
 }
+
+// ---- A scene that can't be read ----
+//
+// Something in it isn't as the game expects it, so its records are searched for one by one, by what they look like:
+//
+//   vertex buffer  "RA" 00 00, u32 n, u16 elementOffsets[n], u32 vertexCount, blob; in front of it its elements,
+//                  n x ("RA" 00 00, u32 type, u32 0, u32 usage, u32 usage index)
+//   index buffer   "RA" 01 00, u32 indexCount, u32 0, blob (u16 indices)
+//   draw group     "RA" 00 00, u32 n, then n draws (consecutive records, one per level of detail, most detailed first;
+//                  unused slots are empty draws with minIndex 0x7FFFFFFF):
+//   draw           "RA" 00 00, u32 startIndex, u32 indexCount, u32 minIndex, u32 vertexCount
+//   streams        right after a group: "RA" 00 00, u32 count (1-4), then "RA" 00 00, u32 buffer, u32 ?,
+//                  u32 byteOffset, u32 ?
+//   blob           "RA" 00 00, u32 byteSize, u32 16, zero padding, data — the data starts at the first 16-byte boundary
+//                  (counted from "ARCH") that is at least 5 bytes past the align field
+//
+// Draws tile each index buffer from start to end. A stream's buffer number means nothing without the list it counts in,
+// so which buffer it is gets solved from what fits: every group with that number must, and a buffer has one number. It
+// is a guess (cars whose parts were replaced fit in more ways than one).
+
+struct Draw {
+    std::size_t at = 0; ///< File position of the record (groups are consecutive records).
+    std::uint32_t start = 0;
+    std::uint32_t count = 0;
+    std::uint32_t minIndex = 0;
+    std::uint32_t vertices = 0;
+};
+
+struct Stream {
+    std::uint32_t buffer = 0;
+    std::uint32_t byteOffset = 0;
+};
+
+/// The draws for one mesh part at each level of detail, and where its vertices are.
+struct Group {
+    std::size_t indexBuffer = 0;
+    std::vector<Draw> lods;
+    std::size_t slots = 0; ///< LOD slots, including empty ones (the part isn't drawn at those levels).
+    std::optional<Stream> stream;
+    int element = -1;
+    std::uint32_t material = 0;
+    std::uint32_t primitive = scene::Geometry::kStrip;
+    std::uint32_t highestIndex = 0;
+    std::uint64_t vertexRange = 0; ///< max(minIndex + vertexCount)
+};
 
 /// Chain of draws covering [0, indexCount) exactly (dynamic programming from the end).
 std::optional<std::vector<Draw>> tile(std::size_t indexCount, const std::vector<Draw>& candidates)
@@ -323,359 +543,215 @@ bool followsElementList(const Scanner& s, std::size_t p, std::uint32_t n)
     return true;
 }
 
-/// The element list in front of the vertex buffer record at `p` (n elements):
-/// where the normal and the first texture coordinates are.
-void readVertexElements(const Scanner& s, std::size_t p, std::uint32_t n, VertexBuffer& vb)
+/// The vertex buffer whose record is at `p`, if there is one.
+std::optional<VertexBuffer> vertexBufferAt(const Scanner& s, ByteSpan d, std::size_t p)
 {
-    if (!followsElementList(s, p, n))
-        return;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const std::size_t q = p - 20 * (n - i);
-        const auto type = s.u32(q + 4), usage = s.u32(q + 12), index = s.u32(q + 16);
-        const auto space = (i + 1 < n ? vb.offsets[i + 1] : vb.stride) - vb.offsets[i];
-        if (usage == 3 && index == 0 && type == kUByte4N && space >= 3 && vb.normalAt < 0) {
-            vb.normalAt = vb.offsets[i];
-        } else if (usage == 5 && index == 0 && vb.uvAt < 0
-                   && ((type == kHalf2 || type == kHalf4) ? space >= 4 : (type == kFloat3 || type == kFloat4) && space >= 8)) {
-            vb.uvAt = vb.offsets[i];
-            vb.uvType = type;
-        } else if (space >= 4 && type == kUByte4 && ((usage == 5 && index == 3) || usage == 2)) {
-            vb.slotsAt = vb.offsets[i]; // skinned characters keep bone slots and weights as texture sets 3 and 4
-        } else if (space >= 4 && type == kUByte4N && ((usage == 5 && index == 4) || usage == 1)) {
-            vb.weightsAt = vb.offsets[i];
+    const std::uint32_t n = s.u32(p + 4);
+    if (n == 0 || n > 16 || p + 8 + 2 * std::size_t{n} + 4 > d.size())
+        return std::nullopt;
+    std::vector<std::uint16_t> offsets;
+    for (std::uint32_t i = 0; i < n; ++i)
+        offsets.push_back(s.u16(p + 8 + 2 * i));
+    const std::size_t end = p + 8 + 2 * std::size_t{n};
+    const auto blob = s.blobAt(end + 4);
+    if (!blob)
+        return std::nullopt;
+    VertexBuffer vb;
+    vb.data = d.subspan(blob->start, blob->size);
+    vb.count = s.u32(end);
+    const bool isNamed = followsElementList(s, p, n);
+    if (vb.count == 0 && blob->size == 0 && isNamed)
+        return vb;
+    if (vb.count == 0 || blob->size % vb.count || offsets.front() != 0 || !std::ranges::is_sorted(offsets))
+        return std::nullopt;
+    vb.stride = static_cast<std::uint32_t>(blob->size / vb.count);
+    if (offsets.back() >= vb.stride || vb.stride > 256)
+        return std::nullopt;
+    std::vector<scene::VertexElement> elements(isNamed ? n : 0);
+    for (std::uint32_t i = 0; i < elements.size(); ++i) {
+        const std::size_t q = p - 20 * std::size_t{n - i};
+        elements[i].type = s.u32(q + 4);
+        elements[i].usage = s.u32(q + 12);
+        elements[i].index = s.u32(q + 16);
+    }
+    readLayout(vb, elements, offsets);
+    // The position is always the first element. Its size says how it is kept.
+    const std::uint32_t size = n > 1 ? offsets[1] : vb.stride;
+    vb.positionAt = size == 8 || size == 12 || size == 16 ? 0 : -1;
+    vb.halfPositions = size == 8;
+    return vb;
+}
+
+/// Finds the groups of an index buffer among the draws.
+void findGroups(const Scanner& s, ByteSpan d, const std::vector<std::uint32_t>& indices, std::size_t number, std::vector<Draw> draws,
+                std::vector<Group>& groups)
+{
+    std::ranges::sort(draws, {}, &Draw::at);
+    for (std::size_t i = 0; i < draws.size();) {
+        Group g;
+        g.indexBuffer = number;
+        g.lods.push_back(draws[i++]);
+        while (i < draws.size() && draws[i].at == g.lods.back().at + 20)
+            g.lods.push_back(draws[i++]);
+        // Unused LOD slots are empty draws (count 0, minIndex 0x7FFFFFFF) that
+        // sit between the real draws and the streams.
+        std::size_t end = g.lods.back().at + 20;
+        g.slots = g.lods.size();
+        while (end + 20 <= d.size() && s.isRA(end, 0) && s.u32(end + 8) == 0 && s.u32(end + 12) == scene::Range::kEmpty) {
+            end += 20;
+            ++g.slots;
         }
+        if (end + 28 <= d.size() && s.isRA(end, 0) && s.isRA(end + 8, 0) && s.u32(end + 4) >= 1 && s.u32(end + 4) <= 4)
+            g.stream = Stream{s.u32(end + 12), s.u32(end + 20)};
+        // Before the group: "RA" 01 00, u32 material, u32 ?, u32 primitive, u32 index
+        // buffer slot, u32 element (low 16 bits; the high bits are flags).
+        if (const std::size_t first = g.lods.front().at; first >= 0x54 && s.isRA(first - 0x54, 1)) {
+            g.material = s.u32(first - 0x50);
+            g.primitive = s.u32(first - 0x48);
+            g.element = static_cast<int>(s.u32(first - 0x40) & 0xFFFF);
+        }
+        for (const Draw& lod : g.lods) {
+            const auto slice = std::span(indices).subspan(lod.start, lod.count);
+            g.highestIndex = std::max(g.highestIndex, *std::ranges::max_element(slice));
+            g.vertexRange = std::max<std::uint64_t>(g.vertexRange, std::uint64_t{lod.minIndex} + lod.vertices);
+        }
+        groups.push_back(std::move(g));
     }
 }
 
-/// The material list: "RA" 00 00, u32 count, then per material an empty record
-/// and "RA" 00 00, u32 length, the effect's name. Found from its first name.
-std::vector<std::string> readShaderNames(const Scanner& s, ByteSpan d, std::size_t arch)
+/// Which vertex buffer each group is drawn from, as far as it can be told.
+std::vector<std::optional<std::size_t>> guessBuffers(const std::vector<VertexBuffer>& vbs, const std::vector<Group>& groups)
 {
-    const std::string_view hay(reinterpret_cast<const char*>(d.data()), d.size());
-    for (std::size_t fx = hay.find(".fx", arch); fx != std::string_view::npos; fx = hay.find(".fx", fx + 1)) {
-        // the record holding this name: "RA" 00 00, u32 length, name
-        for (std::uint32_t len = 4; len <= 64 && len <= fx + 3; ++len) {
-            const std::size_t name = fx + 3 - len;
-            if (name < arch + 16 || !s.isRA(name - 8, 0) || s.u32(name - 4) != len)
-                continue;
-            const std::size_t first = name - 8 - 4; // the empty record before it
-            if (!s.isRA(first, 0) || !s.isRA(first - 8, 0))
-                return {};
-            const std::uint32_t count = s.u32(first - 4);
-            if (count == 0 || count > 256)
-                return {};
-            std::vector<std::string> names;
-            std::size_t p = first;
-            for (std::uint32_t i = 0; i < count; ++i) {
-                if (p + 12 > d.size() || !s.isRA(p, 0) || !s.isRA(p + 4, 0))
-                    break;
-                const std::uint32_t n = s.u32(p + 8);
-                if (n == 0 || n > 128 || p + 12 + n > d.size())
-                    break;
-                names.emplace_back(reinterpret_cast<const char*>(d.data() + p + 12), n);
-                p += 12 + n;
-            }
-            return names;
+    // Groups lie end to end in their buffer: a group whose vertices end where
+    // the buffer ends ("exact"), or where another group with its stream number
+    // starts ("chained"), sits in that buffer.
+    const auto exactFit = [&](const Group& group, std::size_t i) {
+        const std::uint32_t offset = group.stream ? group.stream->byteOffset : 0;
+        return fits(vbs[i], group) && vbs[i].count == offset / vbs[i].stride + group.vertexRange;
+    };
+    const auto chainFit = [&](const Group& group, std::size_t i) {
+        if (!group.stream || !fits(vbs[i], group))
+            return false;
+        const std::uint64_t end = std::uint64_t{group.stream->byteOffset} + group.vertexRange * vbs[i].stride;
+        return std::ranges::any_of(groups, [&](const Group& other) {
+            return &other != &group && other.stream && other.stream->buffer == group.stream->buffer
+                   && other.stream->byteOffset == end && fits(vbs[i], other);
+        });
+    };
+    // How many groups of a stream number line up in buffer i (one could be chance).
+    const auto lineUps = [&](std::uint32_t number, std::size_t i) {
+        return std::ranges::count_if(groups, [&](const Group& g) {
+            return g.stream && g.stream->buffer == number && (exactFit(g, i) || chainFit(g, i));
+        });
+    };
+    const auto mapping = solveBuffers(vbs, groups);
+    std::vector<std::optional<std::size_t>> out;
+    for (const Group& group : groups) {
+        // The solved stream mapping — unless the group
+        // doesn't line up in it and does in another buffer (exactly, or chained
+        // where at least two groups of its number line up: buffer number 0 is
+        // shared by several buffers, and all-zero streams on shadow hulls are
+        // placeholders) — else an exact fit, a chained one, the smallest fit.
+        std::optional<std::size_t>& buffer = out.emplace_back();
+        if (group.stream)
+            if (const auto it = mapping.find(group.stream->buffer); it != mapping.end() && fits(vbs[it->second], group))
+                buffer = it->second;
+        if (buffer && !exactFit(group, *buffer) && !chainFit(group, *buffer)) {
+            const auto mappedLineUps = lineUps(group.stream->buffer, *buffer);
+            std::optional<std::size_t> better;
+            for (std::size_t i = 0; i < vbs.size() && !better; ++i)
+                if (i != *buffer && exactFit(group, i))
+                    better = i;
+            for (std::size_t i = 0; i < vbs.size() && !better; ++i)
+                if (i != *buffer && chainFit(group, i)) {
+                    const auto n = lineUps(group.stream->buffer, i);
+                    if (n >= 2 && n > mappedLineUps)
+                        better = i;
+                }
+            if (better)
+                buffer = better;
+        }
+        if (!buffer) {
+            for (std::size_t i = 0; i < vbs.size() && !buffer; ++i)
+                if (exactFit(group, i))
+                    buffer = i;
+            for (std::size_t i = 0; i < vbs.size() && !buffer; ++i)
+                if (chainFit(group, i))
+                    buffer = i;
+            for (std::size_t i = 0; i < vbs.size(); ++i)
+                if (fits(vbs[i], group) && (!buffer || (!exactFit(group, *buffer) && !chainFit(group, *buffer)
+                                                        && vbs[i].count < vbs[*buffer].count)))
+                    buffer = i;
         }
     }
-    return {};
-}
-
-// ---- Material values -----------------------------------------------------------------------
-//
-// The render list ("RenderingData::RenderListNode_Common") declares, per pass of
-// each material, the effect and its inputs: "RA" 00 00, u32 count, then per
-// entry "RA" 00 00 + effect name; "RA" 00 00, u32 n, n x ("RA" 00 00 + name,
-// u32 type, u32 count); u32 dataSize, u32 align; "RA" 00 00, u32 n, u16
-// offsets[n]; u32 material, u32 0. Types are the game's MaterialElementType:
-// 0 S8, 1 U8, 2 S16, 3 U16, 4 S32, 5 U32, 6 F32, 7 TEXTURE_INDEX, 8
-// MATERIAL_INDEX, 9 DATA_INDEX (animated data: "RA" 00 00 + two u32), 10
-// TEXTURE_PTR. Texture indices number the textures stored in the file in order.
-//
-// The values follow the draw records: "RA" 00 00, u32 0, u32 count, u32 bytes,
-// then count x (u32 render-list entry, that entry's values in declared order).
-// A draw group names its material's value set right after its first stream.
-
-struct MaterialInput {
-    std::string name;
-    std::uint32_t type = 0;
-    std::uint32_t count = 0;
-};
-
-struct RenderListEntry {
-    std::string effect;
-    std::vector<MaterialInput> inputs;
-    std::uint32_t dataSize = 0;
-};
-
-struct MaterialValues {
-    std::vector<Mesh::TextureSlot> textures;
-    std::vector<Mesh::Constant> constants;
-    std::vector<std::uint32_t> palette; ///< "g_mPalette": the bones of a skinned part (DATA_INDEX numbers).
-    std::vector<std::string> bones;      ///< The palette's bone names (filled in by readMaterials).
-};
-
-/// Where a TEXTURE_INDEX points (Blur.exe builds this table in FUN_006cd820):
-/// package -1 is the model's keyed table (`texture`-th entry); any other is a
-/// streamed package, numbered in file order.
-struct TextureSource {
-    std::int32_t package = -1;
-    std::uint32_t texture = 0;
-};
-
-struct Materials {
-    std::vector<MaterialValues> sets;
-    std::vector<TextureSource> textures; ///< Per texture index; empty when not found.
-};
-
-constexpr std::uint32_t kTextureIndex = 7, kDataIndex = 9, kF32 = 6;
-
-/// A length-prefixed string at `p` (up to 64 printable characters).
-std::optional<std::string> stringAt(const Scanner& s, ByteSpan d, std::size_t p)
-{
-    if (p + 4 > d.size())
-        return std::nullopt;
-    const std::uint32_t n = s.u32(p);
-    if (n > 64 || p + 4 + n > d.size())
-        return std::nullopt;
-    std::string out(reinterpret_cast<const char*>(d.data() + p + 4), n);
-    if (!std::ranges::all_of(out, [](char c) { return c >= 32 && c < 127; }))
-        return std::nullopt;
     return out;
 }
 
-std::vector<RenderListEntry> readRenderListAt(const Scanner& s, ByteSpan d, std::size_t p, std::size_t& end);
-
-/// The render list; `end` is set to where it stops.
-std::vector<RenderListEntry> readRenderList(const Scanner& s, ByteSpan d, std::size_t arch, std::size_t& end)
+/// What can be found of a scene that can't be read: its shapes, without their materials.
+Drawing searchScene(const Scanner& s, ByteSpan d, std::size_t arch)
 {
-    const std::size_t cls = find(d, "RenderingData::RenderListNode_Common", arch);
-    if (cls == d.size())
-        return {};
-    // The header: "RA" 00 00, u32 count, then the first entry's name record.
-    std::size_t p = cls;
-    for (; p + 16 <= d.size() && p < cls + 0x400; ++p)
-        if (s.isRA(p, 0) && s.isRA(p + 8, 0) && s.u32(p + 4) >= 1 && s.u32(p + 4) <= 4096)
-            if (const auto name = stringAt(s, d, p + 12); name && name->size() >= 3)
-                break;
-    if (p + 16 > d.size() || p >= cls + 0x400)
-        return {};
-    return readRenderListAt(s, d, p, end);
-}
-
-/// A render list from its header at `p` ("RA" 00 00, u32 count, entries).
-std::vector<RenderListEntry> readRenderListAt(const Scanner& s, ByteSpan d, std::size_t p, std::size_t& end)
-{
-    const std::uint32_t count = s.u32(p + 4);
-    p += 8;
-    std::vector<RenderListEntry> entries;
-    for (std::uint32_t e = 0; e < count; ++e) {
-        RenderListEntry entry;
-        const auto effect = s.isRA(p, 0) ? stringAt(s, d, p + 4) : std::nullopt;
-        if (!effect)
-            return {};
-        entry.effect = *effect;
-        p += 8 + effect->size();
-        if (!s.isRA(p, 0) || p + 8 > d.size())
-            return {};
-        const std::uint32_t n = s.u32(p + 4);
-        p += 8;
-        if (n > 64)
-            return {};
-        for (std::uint32_t i = 0; i < n; ++i) {
-            const auto name = s.isRA(p, 0) ? stringAt(s, d, p + 4) : std::nullopt;
-            if (!name || p + 16 + name->size() > d.size())
-                return {};
-            p += 8 + name->size();
-            entry.inputs.push_back({*name, s.u32(p), s.u32(p + 4)});
-            if (entry.inputs.back().type > 10 || entry.inputs.back().count > 256)
-                return {};
-            p += 8;
-        }
-        if (p + 16 > d.size())
-            return {};
-        entry.dataSize = s.u32(p);
-        p += 8; // dataSize, align
-        if (!s.isRA(p, 0))
-            return {};
-        const std::uint32_t offsets = s.u32(p + 4);
-        if (offsets != n)
-            return {};
-        p += 8 + 2 * std::size_t{offsets} + 8; // offsets, material, 0
-        entries.push_back(std::move(entry));
-    }
-    end = p;
-    return entries;
-}
-
-/// The animated data a DATA_INDEX names: a second list in the same layout whose
-/// entry 0 is "Element" and whose "AnimatedParam" entries name a bone (their
-/// one input). Returns the bone name per entry ("" for others).
-std::vector<std::string> readDataNames(const Scanner& s, ByteSpan d, std::size_t from)
-{
-    static constexpr char kElement[] = {7, 0, 0, 0, 'E', 'l', 'e', 'm', 'e', 'n', 't'};
-    const std::string_view hay(reinterpret_cast<const char*>(d.data()), d.size());
-    for (std::size_t at = hay.find({kElement, sizeof kElement}, from); at != std::string_view::npos;
-         at = hay.find({kElement, sizeof kElement}, at + 1)) {
-        if (at < 12 || !s.isRA(at - 4, 0) || !s.isRA(at - 12, 0))
-            continue;
-        std::size_t end = 0;
-        const std::vector<RenderListEntry> entries = readRenderListAt(s, d, at - 12, end);
-        if (entries.empty())
-            continue;
-        std::vector<std::string> names;
-        for (const RenderListEntry& e : entries)
-            names.push_back(e.effect == "AnimatedParam" && !e.inputs.empty() ? e.inputs.front().name : std::string{});
-        return names;
-    }
-    return {};
-}
-
-/// Reads count value sets at `p`; empty when they don't parse or their sizes
-/// don't add up to `bytes`.
-std::vector<MaterialValues> readValueSets(const Scanner& s, ByteSpan d, const std::vector<RenderListEntry>& entries,
-                                          std::size_t p, std::uint32_t count, std::uint32_t bytes, std::size_t& end)
-{
-    std::vector<MaterialValues> sets;
-    std::uint64_t total = 0;
-    for (std::uint32_t k = 0; k < count; ++k) {
-        if (p + 4 > d.size() || s.u32(p) >= entries.size())
-            return {};
-        const RenderListEntry& entry = entries[s.u32(p)];
-        total += entry.dataSize;
-        p += 4;
-        MaterialValues values;
-        for (const MaterialInput& input : entry.inputs) {
-            Mesh::Constant constant{input.name, {}};
-            for (std::uint32_t i = 0; i < input.count; ++i) {
-                if (input.type == kDataIndex) {
-                    if (!s.isRA(p, 0) || p + 12 > d.size())
-                        return {};
-                    if (input.name == "g_mPalette")
-                        values.palette.push_back(s.u32(p + 4));
-                    p += 12;
+    Drawing out;
+    std::vector<Draw> candidates;
+    for (std::size_t p = find(d, "RA", arch); p + 8 <= d.size(); p = find(d, "RA", p)) {
+        if (s.isRA(p, 0)) {
+            if (auto vb = vertexBufferAt(s, d, p)) {
+                p = static_cast<std::size_t>(vb->data.data() - d.data()) + vb->data.size();
+                if (vb->count)
+                    out.vertexBuffers.push_back(*vb);
+                else
+                    ++out.emptyBuffers;
+                continue;
+            }
+            if (p + 20 <= d.size())
+                candidates.push_back({p, s.u32(p + 4), s.u32(p + 8), s.u32(p + 12), s.u32(p + 16)});
+        } else if (s.isRA(p, 1) && p + 12 <= d.size()) {
+            const std::uint32_t count = s.u32(p + 4);
+            if (const auto blob = s.blobAt(p + 12); blob && blob->size == std::size_t{count} * 2) {
+                p = blob->start + blob->size;
+                if (count == 0) {
+                    ++out.emptyBuffers;
                     continue;
                 }
-                const std::size_t size = input.type <= 1 ? 1 : input.type <= 3 ? 2 : 4;
-                if (p + size > d.size())
-                    return {};
-                if (input.type == kTextureIndex)
-                    values.textures.push_back({input.name, static_cast<int>(s.u32(p))});
-                else if (input.type == kF32)
-                    constant.values.push_back(loadScalar<float>(d, p));
-                p += size;
+                std::vector<std::uint32_t>& indices = out.indexBuffers.emplace_back(count);
+                for (std::uint32_t i = 0; i < count; ++i)
+                    indices[i] = s.u16(blob->start + 2 * std::size_t{i});
+                continue;
             }
-            if (!constant.values.empty())
-                values.constants.push_back(std::move(constant));
         }
-        sets.push_back(std::move(values));
+        p += 2;
     }
-    if (total != bytes)
-        return {};
-    end = p;
-    return sets;
-}
-
-/// A vector of (package, index) pairs at `p` ("RA" 00 00, u32 count, pairs);
-/// `next` is set to where it ends.
-std::optional<std::vector<TextureSource>> sourcePairs(const Scanner& s, ByteSpan d, std::size_t p, std::size_t& next)
-{
-    if (p + 8 > d.size() || !s.isRA(p, 0))
-        return std::nullopt;
-    const std::uint32_t count = s.u32(p + 4);
-    if (count > 4096 || p + 8 + 8 * std::size_t{count} > d.size())
-        return std::nullopt;
-    std::vector<TextureSource> pairs;
-    for (std::uint32_t k = 0; k < count; ++k) {
-        const auto package = static_cast<std::int32_t>(s.u32(p + 8 + 8 * k));
-        const std::uint32_t index = s.u32(p + 12 + 8 * k);
-        if (package < -1 || package >= 4096 || (index >= 65536 && index != 0xFFFFFFFF))
-            return std::nullopt;
-        pairs.push_back({package, index});
+    if (out.vertexBuffers.empty())
+        return out;
+    std::vector<Group> groups;
+    for (std::size_t i = 0; i < out.indexBuffers.size(); ++i) {
+        if (auto chain = tile(out.indexBuffers[i].size(), candidates))
+            findGroups(s, d, out.indexBuffers[i], i, std::move(*chain), groups);
+        else
+            ++out.leftOut;
     }
-    next = p + 8 + 8 * std::size_t{count};
-    return pairs;
-}
-
-/// The texture table: the scene's three (package, index) vectors follow its
-/// material values (Blur.exe's reader FUN_006ea950), the third one being the
-/// textures, then another "RA" record.
-std::vector<TextureSource> readTextureSources(const Scanner& s, ByteSpan d, std::size_t from)
-{
-    static constexpr char kRA[] = {'R', 'A', 0, 0};
-    const std::string_view hay(reinterpret_cast<const char*>(d.data()), d.size());
-    for (std::size_t p = hay.find({kRA, 4}, from); p != std::string_view::npos; p = hay.find({kRA, 4}, p + 1)) {
-        std::size_t second = 0, third = 0, after = 0;
-        if (!sourcePairs(s, d, p, second) || !sourcePairs(s, d, second, third))
+    const auto buffers = guessBuffers(out.vertexBuffers, groups);
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        const Group& group = groups[i];
+        if (!buffers[i]) {
+            ++out.leftOut;
             continue;
-        auto textures = sourcePairs(s, d, third, after);
-        if (textures && !textures->empty() && after + 4 <= d.size() && s.isRA(after, 0))
-            return std::move(*textures);
-    }
-    return {};
-}
-
-/// The material value table (see above), found after the render list, and the
-/// texture table after it.
-Materials readMaterials(const Scanner& s, ByteSpan d, std::size_t arch)
-{
-    std::size_t end = 0;
-    const std::vector<RenderListEntry> entries = readRenderList(s, d, arch, end);
-    if (entries.empty())
-        return {};
-    static constexpr char kHeader[] = {'R', 'A', 0, 0, 0, 0, 0, 0};
-    const std::string_view hay(reinterpret_cast<const char*>(d.data()), d.size());
-    for (std::size_t p = hay.find({kHeader, 8}, end); p != std::string_view::npos && p + 16 <= d.size();
-         p = hay.find({kHeader, 8}, p + 1)) {
-        const std::uint32_t count = s.u32(p + 8), bytes = s.u32(p + 12);
-        if (count == 0 || count > 65536 || bytes > d.size())
-            continue;
-        // A cheap check before parsing: the first set names a render-list entry.
-        if (s.u32(p + 16) >= entries.size())
-            continue;
-        std::size_t after = 0;
-        if (auto sets = readValueSets(s, d, entries, p + 16, count, bytes, after); sets.size() == count) {
-            if (std::ranges::any_of(sets, [](const MaterialValues& v) { return !v.palette.empty(); })) {
-                const std::vector<std::string> names = readDataNames(s, d, end);
-                for (MaterialValues& v : sets)
-                    for (const std::uint32_t n : v.palette)
-                        v.bones.push_back(n < names.size() ? names[n] : std::string{});
-            }
-            return {std::move(sets), readTextureSources(s, d, after)};
         }
+        Drawn drawn;
+        drawn.primitive = group.primitive;
+        drawn.indexBuffer = group.indexBuffer;
+        drawn.vertexBuffer = *buffers[i];
+        drawn.firstCorner = group.stream ? group.stream->byteOffset / out.vertexBuffers[*buffers[i]].stride : 0;
+        drawn.element = group.element;
+        drawn.material = group.material;
+        drawn.levels.resize(group.slots);
+        for (std::size_t level = 0; level < group.lods.size(); ++level)
+            drawn.levels[level] = {group.lods[level].start, group.lods[level].count};
+        out.parts.push_back(std::move(drawn));
     }
-    return {};
+    return out;
 }
 
-/// Which stored texture (file order) each texture index means, from the
-/// texture table: keyed entries count the keyed textures, streamed packages
-/// hold the streamed ones in file order. Empty when the table doesn't fit.
-std::vector<int> textureOrder(const std::vector<TextureSource>& sources, const std::vector<bool>& streamed)
-{
-    std::vector<int> keyed, inPackages;
-    for (std::size_t t = 0; t < streamed.size(); ++t)
-        (streamed[t] ? inPackages : keyed).push_back(static_cast<int>(t));
-    std::vector<std::pair<std::int32_t, std::uint32_t>> packaged;
-    for (const TextureSource& src : sources)
-        if (src.package >= 0)
-            packaged.emplace_back(src.package, src.texture);
-    std::ranges::sort(packaged);
-    packaged.erase(std::ranges::unique(packaged).begin(), packaged.end());
-    if (packaged.size() != inPackages.size())
-        return {};
-    std::vector<int> order;
-    for (const TextureSource& src : sources) {
-        if (src.package < 0) {
-            if (src.texture >= keyed.size())
-                return {};
-            order.push_back(keyed[src.texture]);
-        } else {
-            const auto at = std::ranges::lower_bound(packaged, std::pair{src.package, src.texture});
-            order.push_back(inPackages[static_cast<std::size_t>(at - packaged.begin())]);
-        }
-    }
-    return order;
-}
+// ---- Textures ----
 
 /// Consecutive mip levels of a texture stored together, from width x height down.
 struct PixelRun {
@@ -693,7 +769,6 @@ struct StoredTexture {
     image::PixelFormat format{};
     std::vector<PixelRun> runs;
     std::uint32_t mipCount = 0;
-    bool streamed = false; ///< In a streamed group ("RA" 02 before its name), not the keyed table.
 };
 
 /// Every texture stored in the file.
@@ -701,8 +776,7 @@ std::vector<StoredTexture> findTextures(const Scanner& s, ByteSpan d, std::size_
 {
     struct Candidate {
         std::string name;
-        bool first = false; ///< A texture's own record ("RA" 01 header), not a larger streamed size.
-        bool streamed = false;
+        bool first = false; ///< A texture's own record, not a larger streamed size.
         std::uint32_t width = 0, height = 0;
         image::PixelFormat format{};
         std::size_t pixels = 0, size = 0;
@@ -715,9 +789,12 @@ std::vector<StoredTexture> findTextures(const Scanner& s, ByteSpan d, std::size_
         const auto format = image::fromD3DFormat(s.u32(f + 16));
         const auto w = s.u32(f), h = s.u32(f + 4), depth = s.u32(f + 8), mips = s.u32(f + 12);
         // the header in front: "RA" 01 00 and 12 words (full) or 13 (a streamed texture's
-        // first size: ..., hash, 1, 28); its larger sizes have just "RA" 00 00, 2, 1, 28
-        const std::size_t ra = s.isRA(f - 52, 1) ? f - 52 : s.isRA(f - 56, 1) ? f - 56 : 0;
+        // first size: ..., hash, 1, 28), or "RA" 00 00 and one word less in the oldest files;
+        // its larger sizes have just "RA" 00 00, 2, 1, 28
+        std::size_t ra = s.isRA(f - 52, 1) ? f - 52 : s.isRA(f - 56, 1) ? f - 56 : 0;
         const bool nextSize = !ra && s.isRA(f - 16, 0) && s.u32(f - 8) == 1 && s.u32(f - 4) == 28;
+        if (const std::size_t oldest = s.u32(f - 4) == 28 ? f - 52 : f - 48; !ra && !nextSize && s.isRA(oldest, 0))
+            ra = oldest;
         if (!format || w == 0 || h == 0 || w > 4096 || h > 4096 || depth != 1 || mips == 0 || mips > 13
             || (!ra && !nextSize))
             continue;
@@ -746,8 +823,6 @@ std::vector<StoredTexture> findTextures(const Scanner& s, ByteSpan d, std::size_
             std::string name(reinterpret_cast<const char*>(d.data() + ra - len), len);
             if (std::ranges::all_of(name, [](char ch) { return ch >= 32 && ch < 127; }))
                 c.name = std::move(name);
-            // keyed table: "RA" 00 00, "RA" 00 00, u32 2, name; streamed group: "RA" 02 00, "RA" 00 00, u32 2, name
-            c.streamed = ra >= len + 16 && s.isRA(ra - len - 16, 2);
             break;
         }
         found.push_back(std::move(c));
@@ -762,7 +837,7 @@ std::vector<StoredTexture> findTextures(const Scanner& s, ByteSpan d, std::size_
         const PixelRun run{c.pixels, c.size, c.width, c.height};
         if (c.first) {
             textures.push_back({c.name.empty() ? std::format("texture {}", textures.size() + 1) : c.name, c.format,
-                                {run}, 0, c.streamed});
+                                {run}, 0});
             continue;
         }
         if (textures.empty() || textures.back().format != c.format)
@@ -828,6 +903,8 @@ std::vector<StoredTexture> modelTextures(ByteSpan d)
     return findTextures(Scanner(d, arch), d, arch);
 }
 
+// ---- The rest ----
+
 /// The model's collision shapes (its "Coll" chunk) as collision parts, named
 /// after the element each body moves with. Returns how many were added.
 std::size_t addCollision(ByteSpan d, const std::vector<Element>& elements, Mesh& mesh)
@@ -863,66 +940,24 @@ std::size_t addCollision(ByteSpan d, const std::vector<Element>& elements, Mesh&
     return mesh.parts.size() - before;
 }
 
-/// A list of geometry records: where each one starts, and where the list ends.
-struct RecordList {
-    std::vector<std::size_t> starts;
-    std::size_t end = 0;
-};
-
-/// Reads the list whose header ("RA" 00 00, u32 count) is at `p`; empty when it is something else.
-/// A record is 0x54 bytes, a draw (20 bytes) per detail level, "RA" 00 00, u32 passes and 32 bytes
-/// for each of those.
-RecordList recordsAt(const Scanner& s, ByteSpan d, std::size_t p)
+/// The effects of cars are told in numbers what a surface looks like: how much it mirrors, seen straight on and at a flat
+/// angle, two numbers more, and as light the colour of one that has no picture. (What the player can paint, and rims, get
+/// their colours from the game's tables.)
+void readSurface(Mesh::Part& part)
 {
-    if (p + 12 > d.size() || !s.isRA(p, 0) || !s.isRA(p + 8, 1))
-        return {};
-    const std::uint32_t count = s.u32(p + 4);
-    RecordList list{{}, p + 8};
-    while (list.starts.size() < count) {
-        const std::size_t at = list.end;
-        if (at + 0x54 > d.size() || !s.isRA(at, 1) || s.u32(at + 0x50) > 16)
-            return {};
-        const std::size_t passes = at + 0x54 + 20 * std::size_t{s.u32(at + 0x50)};
-        if (passes + 8 > d.size() || !s.isRA(passes, 0) || s.u32(passes + 4) > 16)
-            return {};
-        list.starts.push_back(at);
-        list.end = passes + 8 + 32 * std::size_t{s.u32(passes + 4)};
-    }
-    return list;
-}
-
-/// From how far away the records of a car's render lists are drawn at most (record → metres;
-/// those without a limit are left out). See "boxes" at the top.
-std::map<std::size_t, float> readDrawDistances(const Scanner& s, ByteSpan d, std::size_t arch)
-{
-    constexpr std::size_t kBox = 36;
-    static constexpr std::string_view kClass = "RenderingData::RenderListNode_Common";
-    std::map<std::size_t, float> distances;
-    for (std::size_t from = find(d, kClass, arch); from < d.size();) {
-        const std::size_t next = find(d, kClass, from + kClass.size());
-        RecordList list;
-        for (std::size_t p = find(d, "RA", from); p < next && list.starts.empty(); p = find(d, "RA", p + 2))
-            list = recordsAt(s, d, p);
-        const std::size_t count = list.starts.size();
-        const auto boxesAt = [&](std::size_t p) {
-            if (p + 8 + kBox * count > d.size() || !s.isRA(p, 0) || s.u32(p + 4) != count)
-                return false;
-            for (std::size_t i = 0; i < count; ++i)
-                if (!s.isRA(p + 8 + kBox * i, 0))
-                    return false;
-            return true;
-        };
-        for (std::size_t p = count ? find(d, "RA", list.end) : next; p < next; p = find(d, "RA", p + 2)) {
-            if (!boxesAt(p))
-                continue;
-            for (std::size_t i = 0; i < count; ++i)
-                if (const float furthest = loadScalar<float>(d, p + 8 + kBox * i + 32); furthest > 0 && furthest < 1e30f)
-                    distances[list.starts[i]] = furthest;
-            break;
-        }
-        from = next;
-    }
-    return distances;
+    const std::string effect = toLower(part.shader);
+    const auto numbers = std::ranges::find(part.constants, "g_vMtlParameters", &Mesh::Constant::name);
+    if (!effect.starts_with("veh_") || numbers == part.constants.end() || numbers->values.size() < 7)
+        return;
+    const std::vector<float>& values = numbers->values;
+    part.mirror = Mesh::Part::Mirror{std::clamp(values[0], 0.0f, 1.0f), std::clamp(values[1], 0.0f, 1.0f)};
+    const bool isPlain = std::ranges::none_of(part.textures, [](const Mesh::TextureSlot& slot) { return slot.name == "g_MeshTexture"; });
+    if (!isPlain || !(effect.starts_with("veh_default") || effect.starts_with("veh_matt") || effect.starts_with("veh_paint")))
+        return;
+    std::uint32_t colour = 0;
+    for (std::size_t i = 4; i < 7; ++i)
+        colour = colour << 8 | static_cast<std::uint32_t>(std::lround(255 * image::toScreen(values[i])));
+    part.color = colour ? colour : 0x010101; // (0 is no colour)
 }
 
 /// Moves a part from its element's local space into model space: its vertices
@@ -1028,124 +1063,17 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     if (arch == d.size())
         return fail(ErrorCode::InvalidFormat, "no scene data (ARCH) in this model");
     const Scanner s(d, arch);
+    const auto scene = scene::read(d.subspan(arch));
+    const Drawing drawing = scene ? drawingOf(*scene) : searchScene(s, d, arch);
+    const std::vector<VertexBuffer>& vbs = drawing.vertexBuffers;
+    const auto vertexBuffers = std::ranges::count_if(vbs, [](const VertexBuffer& vb) { return vb.count != 0; });
+    const auto indexBuffers = std::ranges::count_if(drawing.indexBuffers, [](const auto& indices) { return !indices.empty(); });
+    if (vertexBuffers == 0 || indexBuffers == 0)
+        return fail(ErrorCode::InvalidFormat, "no geometry found ({} vertex / {} index buffers)", vertexBuffers, indexBuffers);
 
-    // ---- 1. Records ------------------------------------------------------------------
-    std::vector<VertexBuffer> vbs;
-    std::vector<std::vector<std::uint16_t>> ibs;
-    std::vector<Draw> candidates;
-    std::size_t emptyBuffers = 0;
-    for (std::size_t p = find(d, "RA", arch); p + 4 <= d.size(); p = find(d, "RA", p)) {
-        if (s.isRA(p, 0) && p + 8 <= d.size()) {
-            const auto n = s.u32(p + 4);
-            if (n >= 1 && n <= 16 && p + 8 + 2 * n + 4 <= d.size()) {
-                VertexBuffer vb;
-                for (std::uint32_t i = 0; i < n; ++i)
-                    vb.offsets.push_back(s.u16(p + 8 + 2 * i));
-                const std::size_t q = p + 8 + 2 * n;
-                vb.count = s.u32(q);
-                const auto blob = s.blobAt(q + 4);
-                if (blob && vb.count == 0 && blob->size == 0 && followsElementList(s, p, n)) {
-                    ++emptyBuffers;
-                    p = blob->start;
-                    continue;
-                }
-                if (blob && vb.count && blob->size % vb.count == 0 && vb.offsets.front() == 0
-                    && std::ranges::is_sorted(vb.offsets)) {
-                    vb.stride = static_cast<std::uint32_t>(blob->size / vb.count);
-                    if (vb.offsets.back() < vb.stride && vb.stride <= 256) {
-                        vb.data = *blob;
-                        readVertexElements(s, p, n, vb);
-                        vbs.push_back(std::move(vb));
-                        p = blob->start + blob->size;
-                        continue;
-                    }
-                }
-            }
-            if (p + 20 <= d.size())
-                candidates.push_back({p, s.u32(p + 4), s.u32(p + 8), s.u32(p + 12), s.u32(p + 16)});
-        } else if (s.isRA(p, 1) && p + 12 <= d.size()) {
-            const auto count = s.u32(p + 4);
-            const auto blob = s.blobAt(p + 12);
-            if (blob && count == 0 && blob->size == 0) {
-                ++emptyBuffers;
-                p = blob->start;
-                continue;
-            }
-            if (blob && count && blob->size == std::size_t{count} * 2) {
-                std::vector<std::uint16_t> indices(count);
-                for (std::uint32_t i = 0; i < count; ++i)
-                    indices[i] = s.u16(blob->start + 2 * i);
-                ibs.push_back(std::move(indices));
-                p = blob->start + blob->size;
-                continue;
-            }
-        }
-        p += 2;
-    }
-    if (vbs.empty() || ibs.empty())
-        return fail(ErrorCode::InvalidFormat, "no geometry found ({} vertex / {} index buffers)", vbs.size(),
-                    ibs.size());
-
-    // ---- 2. Draw groups (levels of detail) and their streams ------------------------------
-    std::vector<Group> groups;
-    std::size_t untiled = 0;
-    for (const auto& ib : ibs) {
-        auto chain = tile(ib.size(), candidates);
-        if (!chain) {
-            ++untiled;
-            continue;
-        }
-        std::ranges::sort(*chain, {}, &Draw::at);
-        for (std::size_t i = 0; i < chain->size();) {
-            Group g;
-            g.indices = &ib;
-            g.lods.push_back((*chain)[i++]);
-            while (i < chain->size() && (*chain)[i].at == g.lods.back().at + 20)
-                g.lods.push_back((*chain)[i++]);
-            // Unused LOD slots are empty draws (count 0, minIndex 0x7FFFFFFF) that
-            // sit between the real draws and the streams.
-            std::size_t end = g.lods.back().at + 20;
-            g.slots = g.lods.size();
-            while (end + 20 <= d.size() && s.isRA(end, 0) && s.u32(end + 8) == 0 && s.u32(end + 12) == 0x7FFFFFFF) {
-                end += 20;
-                ++g.slots;
-            }
-            if (end + 28 <= d.size() && s.isRA(end, 0) && s.isRA(end + 8, 0) && s.u32(end + 4) >= 1
-                && s.u32(end + 4) <= 4) {
-                g.stream = Stream{s.u32(end + 12), s.u32(end + 20)};
-                // Per pass (u32 at end + 4): a stream record and the pass's material
-                // values, "RA" 00 00, u32 value set, u32 0 — 32 bytes in all.
-                for (std::uint32_t pass = 0; pass < s.u32(end + 4); ++pass) {
-                    const std::size_t at = end + 28 + 32 * std::size_t{pass};
-                    if (at + 12 > d.size() || !s.isRA(at, 0) || s.u32(at + 8) != 0)
-                        break;
-                    g.passValues.push_back(static_cast<int>(s.u32(at + 4)));
-                }
-                if (!g.passValues.empty())
-                    g.values = g.passValues.front();
-            }
-            // Before the group: "RA" 01 00, u32 material, u32 ?, u32 primitive, u32 index
-            // buffer slot, u32 element (low 16 bits; the high bits are flags).
-            if (const std::size_t first = g.lods.front().at; first >= 0x54 && s.isRA(first - 0x54, 1)) {
-                g.record = first - 0x54;
-                g.material = s.u32(first - 0x50);
-                g.primitive = s.u32(first - 0x48);
-                g.element = static_cast<int>(s.u32(first - 0x40) & 0xFFFF);
-            }
-            for (const Draw& lod : g.lods) {
-                const auto slice = std::span(ib).subspan(lod.start, lod.count);
-                g.highestIndex = std::max<std::uint32_t>(g.highestIndex, *std::ranges::max_element(slice));
-                g.vertexRange = std::max<std::uint64_t>(g.vertexRange, std::uint64_t{lod.minIndex} + lod.vertices);
-            }
-            groups.push_back(std::move(g));
-        }
-    }
-    const auto mapping = solveBuffers(vbs, groups);
-
-    // ---- 3. Triangles of every group at every level of detail ------------------------------
     Mesh mesh;
     mesh.leftHanded = true; // Direct3D
-    mesh.emptyBuffers = emptyBuffers;
+    mesh.emptyBuffers = drawing.emptyBuffers;
     const std::vector<Element> elements = readElements(d);
     for (const Element& e : elements) {
         Mesh::Node node{e.name, e.parent};
@@ -1156,51 +1084,41 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
     }
     std::map<std::size_t, std::uint32_t> baseVertex; // vb index -> first vertex in mesh.positions
     bool hasNormals = false, hasUvs = false, hasSkin = false; // these stay as long as positions until the end
-    const std::vector<std::string> shaders = readShaderNames(s, d, arch);
-    const Materials materials = readMaterials(s, d, arch);
-    const std::vector<MaterialValues>& materialValues = materials.sets;
-    const std::map<std::size_t, float> drawDistances = readDrawDistances(s, d, arch);
     const auto addVertexBuffer = [&](std::size_t vbIndex) -> std::optional<std::uint32_t> {
         if (const auto it = baseVertex.find(vbIndex); it != baseVertex.end())
             return it->second;
         const VertexBuffer& vb = vbs[vbIndex];
-        const std::uint32_t positionBytes = (vb.offsets.size() > 1 ? vb.offsets[1] : vb.stride) - vb.offsets[0];
-        if (positionBytes != 12 && positionBytes != 16 && positionBytes != 8)
+        if (vb.positionAt < 0)
             return std::nullopt;
         const auto base = static_cast<std::uint32_t>(mesh.vertexCount());
+        const auto numberAt = [&](std::size_t at, std::size_t which, bool half) {
+            const float value = half ? mesh::halfToFloat(loadScalar<std::uint16_t>(vb.data, at + 2 * which))
+                                     : loadScalar<float>(vb.data, at + 4 * which);
+            return std::isfinite(value) ? value : 0.0f;
+        };
+        const auto byteAt = [&](std::size_t at) { return static_cast<float>(std::to_integer<std::uint8_t>(vb.data[at])); };
         for (std::uint32_t v = 0; v < vb.count; ++v) {
-            const std::size_t at = vb.data.start + std::size_t{v} * vb.stride;
-            for (int axis = 0; axis < 3; ++axis) {
-                float value = positionBytes == 8 ? mesh::halfToFloat(s.u16(at + 2 * axis))
-                                                 : loadScalar<float>(d, at + 4 * axis);
-                if (!std::isfinite(value))
-                    value = 0.0f;
-                mesh.positions.push_back(value);
-            }
+            const std::size_t at = std::size_t{v} * vb.stride;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                mesh.positions.push_back(numberAt(at + static_cast<std::size_t>(vb.positionAt), axis, vb.halfPositions));
             if (vb.normalAt >= 0) {
-                for (int axis = 0; axis < 3; ++axis)
-                    mesh.normals.push_back(
-                        std::to_integer<std::uint8_t>(d[at + static_cast<std::size_t>(vb.normalAt) + axis]) / 127.5f - 1.0f);
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    mesh.normals.push_back(byteAt(at + static_cast<std::size_t>(vb.normalAt) + axis) / 127.5f - 1.0f);
                 hasNormals = true;
             } else {
                 mesh.normals.insert(mesh.normals.end(), {0.0f, 0.0f, 0.0f});
             }
             if (vb.uvAt >= 0) {
-                const std::size_t uv = at + static_cast<std::size_t>(vb.uvAt);
-                const bool half = vb.uvType == kHalf2 || vb.uvType == kHalf4;
-                for (int k = 0; k < 2; ++k) {
-                    const float value = half ? mesh::halfToFloat(s.u16(uv + 2 * k)) : loadScalar<float>(d, uv + 4 * k);
-                    mesh.uvs.push_back(std::isfinite(value) ? value : 0.0f);
-                }
+                for (std::size_t k = 0; k < 2; ++k)
+                    mesh.uvs.push_back(numberAt(at + static_cast<std::size_t>(vb.uvAt), k, vb.halfUvs));
                 hasUvs = true;
             } else {
                 mesh.uvs.insert(mesh.uvs.end(), {0.0f, 0.0f});
             }
             if (vb.slotsAt >= 0 && vb.weightsAt >= 0) {
-                for (int k = 0; k < 4; ++k) {
-                    mesh.boneSlots.push_back(std::to_integer<std::uint8_t>(d[at + static_cast<std::size_t>(vb.slotsAt) + k]));
-                    mesh.boneWeights.push_back(
-                        std::to_integer<std::uint8_t>(d[at + static_cast<std::size_t>(vb.weightsAt) + k]) / 255.0f);
+                for (std::size_t k = 0; k < 4; ++k) {
+                    mesh.boneSlots.push_back(std::to_integer<std::uint8_t>(vb.data[at + static_cast<std::size_t>(vb.slotsAt) + k]));
+                    mesh.boneWeights.push_back(byteAt(at + static_cast<std::size_t>(vb.weightsAt) + k) / 255.0f);
                 }
                 hasSkin = true;
             } else {
@@ -1212,104 +1130,46 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         return base;
     };
 
-    const bool hasRealGeometry = std::ranges::any_of(vbs, [](const VertexBuffer& vb) { return vb.offsets.size() > 1; });
-    std::size_t skipped = untiled;
+    const bool hasRealGeometry = std::ranges::any_of(vbs, [](const VertexBuffer& vb) { return vb.count != 0 && !vb.isHull; });
+    std::size_t skipped = drawing.leftOut;
     std::size_t shadows = 0;
-    // Groups lie end to end in their buffer: a group whose vertices end where
-    // the buffer ends ("exact"), or where another group with its stream number
-    // starts ("chained"), sits in that buffer.
-    const auto exactFit = [&](const Group& group, std::size_t i) {
-        const std::uint32_t offset = group.stream ? group.stream->byteOffset : 0;
-        return fits(vbs[i], group) && vbs[i].count == offset / vbs[i].stride + group.vertexRange;
-    };
-    const auto chainFit = [&](const Group& group, std::size_t i) {
-        if (!group.stream || !fits(vbs[i], group))
-            return false;
-        const std::uint64_t end = std::uint64_t{group.stream->byteOffset} + group.vertexRange * vbs[i].stride;
-        return std::ranges::any_of(groups, [&](const Group& other) {
-            return &other != &group && other.stream && other.stream->buffer == group.stream->buffer
-                   && other.stream->byteOffset == end && fits(vbs[i], other);
+    for (const Drawn& drawn : drawing.parts) {
+        const std::vector<std::uint32_t>& indices = drawing.indexBuffers[drawn.indexBuffer];
+        const VertexBuffer& vb = vbs[drawn.vertexBuffer];
+        // Does it stay within its buffers?
+        const bool isWhole = std::ranges::all_of(drawn.levels, [&](const Drawn::Level& level) {
+            if (level.count == 0)
+                return true;
+            if (std::uint64_t{level.start} + level.count > indices.size())
+                return false;
+            const auto slice = std::span(indices).subspan(level.start, level.count);
+            return std::uint64_t{drawn.firstCorner} + *std::ranges::max_element(slice) < vb.count;
         });
-    };
-    // How many groups of a stream number line up in buffer i (one could be chance).
-    const auto lineUps = [&](std::uint32_t number, std::size_t i) {
-        return std::ranges::count_if(groups, [&](const Group& g) {
-            return g.stream && g.stream->buffer == number && (exactFit(g, i) || chainFit(g, i));
-        });
-    };
-    for (const Group& group : groups) {
-        // Which vertex buffer: the solved stream mapping — unless the group
-        // doesn't line up in it and does in another buffer (exactly, or chained
-        // where at least two groups of its number line up: buffer number 0 is
-        // shared by several buffers, and all-zero streams on shadow hulls are
-        // placeholders) — else an exact fit, a chained one, the smallest fit.
-        std::optional<std::size_t> buffer;
-        if (group.stream)
-            if (const auto it = mapping.find(group.stream->buffer); it != mapping.end() && fits(vbs[it->second], group))
-                buffer = it->second;
-        if (buffer && !exactFit(group, *buffer) && !chainFit(group, *buffer)) {
-            const auto mappedLineUps = lineUps(group.stream->buffer, *buffer);
-            std::optional<std::size_t> better;
-            for (std::size_t i = 0; i < vbs.size() && !better; ++i)
-                if (i != *buffer && exactFit(group, i))
-                    better = i;
-            for (std::size_t i = 0; i < vbs.size() && !better; ++i)
-                if (i != *buffer && chainFit(group, i)) {
-                    const auto n = lineUps(group.stream->buffer, i);
-                    if (n >= 2 && n > mappedLineUps)
-                        better = i;
-                }
-            if (better)
-                buffer = better;
-        }
-        if (!buffer) {
-            for (std::size_t i = 0; i < vbs.size() && !buffer; ++i)
-                if (exactFit(group, i))
-                    buffer = i;
-            for (std::size_t i = 0; i < vbs.size() && !buffer; ++i)
-                if (chainFit(group, i))
-                    buffer = i;
-            for (std::size_t i = 0; i < vbs.size(); ++i)
-                if (fits(vbs[i], group) && (!buffer || (!exactFit(group, *buffer) && !chainFit(group, *buffer)
-                                                        && vbs[i].count < vbs[*buffer].count)))
-                    buffer = i;
-        }
-        if (!buffer) {
-            ++skipped;
-            continue;
-        }
-        const auto bufferStart = addVertexBuffer(*buffer);
+        const auto bufferStart = isWhole ? addVertexBuffer(drawn.vertexBuffer) : std::nullopt;
         if (!bufferStart) {
             ++skipped;
             continue;
         }
-        const std::uint32_t base =
-            *bufferStart + (group.stream ? group.stream->byteOffset / vbs[*buffer].stride : 0);
+        const std::uint32_t base = *bufferStart + drawn.firstCorner;
 
         Mesh::Part part;
-        part.shadow = hasRealGeometry && vbs[*buffer].offsets.size() == 1;
-        part.group = part.shadow ? std::string("Shadow hulls") : std::format("Buffer {}", *buffer + 1);
-        for (std::size_t level = 0; level < group.slots; ++level) {
+        part.shadow = hasRealGeometry && vb.isHull;
+        part.group = part.shadow ? std::string("Shadow hulls") : std::format("Buffer {}", drawn.vertexBuffer + 1);
+        for (const Drawn::Level& level : drawn.levels) {
             Mesh::Range range{static_cast<std::uint32_t>(mesh.indices.size()), 0};
-            if (level < group.lods.size()) {
-                const Draw& draw = group.lods[level];
-                const auto slice = std::span(*group.indices).subspan(draw.start, draw.count);
-                // The geometry record says how the indices are drawn (Blur.exe FUN_006e5310
-                // turns it into the Direct3D primitive): a strip or a plain list. It can't be
-                // told from the indices — short strips look like lists.
-                const auto emit = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-                    if (a == b || b == c || a == c)
-                        return; // degenerate (strip stitching)
-                    mesh.indices.insert(mesh.indices.end(), {base + a, base + b, base + c});
-                };
-                if (group.primitive == 0) {
-                    for (std::size_t i = 0; i + 2 < slice.size(); i += 3)
-                        emit(slice[i], slice[i + 1], slice[i + 2]);
-                } else if (group.primitive == 1) {
-                    for (std::size_t i = 0; i + 2 < slice.size(); ++i) // strips alternate winding
-                        i % 2 ? emit(slice[i], slice[i + 2], slice[i + 1])
-                              : emit(slice[i], slice[i + 1], slice[i + 2]);
-                }
+            const auto slice = level.count ? std::span(indices).subspan(level.start, level.count) : std::span<const std::uint32_t>();
+            const auto emit = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+                if (a == b || b == c || a == c)
+                    return; // degenerate (strip stitching)
+                mesh.indices.insert(mesh.indices.end(), {base + a, base + b, base + c});
+            };
+            // (Blur.exe FUN_006e5310 turns the number into the Direct3D primitive)
+            if (drawn.primitive == scene::Geometry::kList) {
+                for (std::size_t i = 0; i + 2 < slice.size(); i += 3)
+                    emit(slice[i], slice[i + 1], slice[i + 2]);
+            } else if (drawn.primitive == scene::Geometry::kStrip) {
+                for (std::size_t i = 0; i + 2 < slice.size(); ++i) // strips alternate winding
+                    i % 2 ? emit(slice[i], slice[i + 2], slice[i + 1]) : emit(slice[i], slice[i + 1], slice[i + 2]);
             }
             range.indexCount = static_cast<std::uint32_t>(mesh.indices.size()) - range.firstIndex;
             part.lods.push_back(range);
@@ -1317,25 +1177,20 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         if (std::ranges::all_of(part.lods, [](const Mesh::Range& r) { return r.indexCount == 0; }))
             continue;
         shadows += part.shadow;
-        const bool named = group.element >= 0 && static_cast<std::size_t>(group.element) < elements.size()
-                           && !elements[static_cast<std::size_t>(group.element)].name.empty();
-        part.node = named ? group.element : -1;
-        part.name = named ? elements[static_cast<std::size_t>(group.element)].name
+        const bool named = drawn.element >= 0 && static_cast<std::size_t>(drawn.element) < elements.size()
+                           && !elements[static_cast<std::size_t>(drawn.element)].name.empty();
+        part.node = named ? drawn.element : -1;
+        part.name = named ? elements[static_cast<std::size_t>(drawn.element)].name
                           : std::format("Part {}", mesh.parts.size() + 1);
-        part.material = std::format("Material {}", group.material);
-        if (group.material < shaders.size())
-            part.shader = shaders[group.material];
-        if (const auto distance = drawDistances.find(group.record); distance != drawDistances.end())
-            part.drawnWithin = distance->second;
-        if (group.values >= 0 && static_cast<std::size_t>(group.values) < materialValues.size()) {
-            part.textures = materialValues[static_cast<std::size_t>(group.values)].textures;
-            part.constants = materialValues[static_cast<std::size_t>(group.values)].constants;
-        }
-        for (const int set : group.passValues)
-            if (set >= 0 && static_cast<std::size_t>(set) < materialValues.size() && part.bones.empty())
-                part.bones = materialValues[static_cast<std::size_t>(set)].bones;
-        if (named && !elements[static_cast<std::size_t>(group.element)].isIdentity())
-            placePart(mesh, part, elements[static_cast<std::size_t>(group.element)]);
+        part.material = std::format("Material {}", drawn.material);
+        part.shader = drawn.effect;
+        part.drawnWithin = drawn.within;
+        part.textures = drawn.values.textures;
+        part.constants = drawn.values.constants;
+        part.bones = drawn.values.bones;
+        readSurface(part);
+        if (named && !elements[static_cast<std::size_t>(drawn.element)].isIdentity())
+            placePart(mesh, part, elements[static_cast<std::size_t>(drawn.element)]);
         mesh.parts.push_back(std::move(part));
     }
     if (mesh.indices.empty())
@@ -1349,39 +1204,26 @@ Result<Mesh> ModelDecoder::decode(ByteSpan d) const
         mesh.boneWeights.clear();
     }
     mesh.textures = readTextures(s, d, arch);
-    // Texture indices go through the texture table to the stored textures (one
-    // that didn't decode is kept empty, so positions line up). Without a table
-    // the stored order is used, unless some textures are streamed.
-    std::vector<bool> streamed;
-    for (const StoredTexture& t : findTextures(s, d, arch))
-        streamed.push_back(t.streamed);
-    const std::vector<int> order = textureOrder(materials.textures, streamed);
-    const bool unmapped = order.empty() && std::ranges::find(streamed, true) != streamed.end();
-    for (Mesh::Part& part : mesh.parts)
-        for (Mesh::TextureSlot& slot : part.textures) {
-            if (!order.empty())
-                slot.texture = slot.texture >= 0 && static_cast<std::size_t>(slot.texture) < order.size()
-                                   ? order[static_cast<std::size_t>(slot.texture)]
-                                   : -1;
-            else if (unmapped)
-                slot.texture = -1;
-            // a slot past the end is a texture this file doesn't hold
-            if (slot.texture < 0 || static_cast<std::size_t>(slot.texture) >= mesh.textures.size())
-                slot.texture = -1;
-        }
     const auto textured = std::ranges::count_if(mesh.parts, [](const Mesh::Part& p) { return !p.textures.empty(); });
-    if (!materialValues.empty())
-        mesh.notes.push_back(std::format("{} material value set(s); {} part(s) with textures", materialValues.size(),
-                                         textured));
-    if (unmapped && textured)
-        mesh.notes.push_back("This model's texture table wasn't found, so its streamed textures aren't shown");
+    if (drawing.valueSets)
+        mesh.notes.push_back(std::format("{} material value set(s); {} part(s) with textures", drawing.valueSets, textured));
+    if (textured && drawing.textures != mesh.textures.size()) { // (one that doesn't decode is kept empty, so they are as many)
+        for (Mesh::Part& part : mesh.parts)
+            for (Mesh::TextureSlot& slot : part.textures)
+                slot.texture = -1;
+        mesh.notes.push_back(std::format("{} of this model's {} textures were found, so none are shown on it", mesh.textures.size(), drawing.textures));
+    }
     const std::size_t collisionParts = addCollision(d, elements, mesh);
     mesh.notes.push_back(std::format("{} vertex buffer(s), {} index buffer(s), {} part(s), {} detail level(s)",
-                                     vbs.size(), ibs.size(), mesh.parts.size(), mesh.lodCount()));
-    if (emptyBuffers)
+                                     vertexBuffers, indexBuffers, mesh.parts.size(), mesh.lodCount()));
+    if (!scene)
+        mesh.notes.push_back(std::format("The game can't read this model ({}). What is shown was searched for in it: parts may be "
+                                         "missing or wrong, and they have no materials",
+                                         scene.error().message));
+    if (mesh.emptyBuffers)
         mesh.notes.push_back(std::format("{} more buffer(s) with nothing in them: the game stops while loading this "
                                          "model",
-                                         emptyBuffers));
+                                         mesh.emptyBuffers));
     if (shadows)
         mesh.notes.push_back(std::format("{} shadow-hull part(s) (hidden until ticked in the parts list)", shadows));
     if (skipped)

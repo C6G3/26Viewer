@@ -1142,6 +1142,7 @@ TEST_CASE("A car for Blur Map Builder becomes an add-on")
     }
     CHECK(triangles == 12);
     CHECK(outside == 12);
+    CHECK(std::ranges::any_of(mesh->parts, [](const Mesh::Part& part) { return part.color == 0x0000FF && part.mirror; })); // its blue door
     REQUIRE(boxes.contains("e_exterior"));
     REQUIRE(boxes.contains("e_door_left")); // the number behind its name doesn't matter
     CHECK_FALSE(boxes.contains("e_door_right"));

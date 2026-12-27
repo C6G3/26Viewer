@@ -68,6 +68,12 @@ struct Mesh {
             float glow = 0;      ///< 1: it shines by itself and has its colour whatever the light, like a lamp.
         };
         std::optional<Surface> surface{};
+        /// How much of what is around it a part mirrors, from 0 to 1, when the file says that: seen straight on, and at a flat angle.
+        struct Mirror {
+            float straight = 0;
+            float flat = 0;
+        };
+        std::optional<Mirror> mirror{};
     };
     /// A named node of the model's hierarchy ("e_exterior" > "e_door_left" > "e_mirror_left").
     struct Node {

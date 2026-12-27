@@ -56,6 +56,11 @@ struct Surfaces {
     ByteBuffer data;
 };
 
+/// How much light a value of a picture stands for, both from 0 to 1 (sRGB)...
+[[nodiscard]] float toLight(float screen) noexcept;
+/// ...and the value for that much light.
+[[nodiscard]] float toScreen(float light) noexcept;
+
 /// Block-compressed (DXT / BC) formats: stored in 4x4 pixel blocks.
 [[nodiscard]] bool isCompressed(PixelFormat format) noexcept;
 

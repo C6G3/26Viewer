@@ -655,9 +655,10 @@ TEST_CASE("Custom cars on the game's own wheels (set BLUR_DIR to enable)")
         std::string_view name;
         double x, z;
     };
-    // Where the Bowler Nemesis has them, 0.1 m further out in front, 0.05 m further in at the back, 0.2 m longer.
-    for (const Wheel& wheel : {Wheel{"Front left", -0.94217, 1.57415}, Wheel{"Front right", 0.94217, 1.57415},
-                               Wheel{"Back left", -0.79217, -1.57397}, Wheel{"Back right", 0.79217, -1.57397}}) {
+    // Where the game puts those of the Bowler Nemesis (1.743 and 1.821 m apart, 2.729 m long), 0.1 m further out in front,
+    // 0.05 m further in at the back, 0.2 m longer.
+    for (const Wheel& wheel : {Wheel{"Front left", -0.9715, 1.5645}, Wheel{"Front right", 0.9715, 1.5645},
+                               Wheel{"Back left", -0.8605, -1.5645}, Wheel{"Back right", 0.8605, -1.5645}}) {
         INFO(wheel.name);
         const auto node = std::ranges::find(own->nodes, wheel.name, &Mesh::Node::name);
         REQUIRE(node != own->nodes.end());
@@ -668,7 +669,7 @@ TEST_CASE("Custom cars on the game's own wheels (set BLUR_DIR to enable)")
         const Box rim = boxOf(*own, std::string(wheel.name) + " rim");
         CHECK(rim.size(1) == Approx(0.522).margin(0.01));
         CHECK(rim.middle(2) == Approx(wheel.z).margin(0.01));
-        CHECK((wheel.x < 0 ? -rim.low[0] : rim.high[0]) - std::abs(wheel.x) == Approx(0.17).margin(0.01));
+        CHECK((wheel.x < 0 ? -rim.low[0] : rim.high[0]) - std::abs(wheel.x) == Approx(0.192).margin(0.01));
     }
 
     // One of the game's cars on the wheels of another: painted, and with four wheels where its own were.
@@ -681,6 +682,12 @@ TEST_CASE("Custom cars on the game's own wheels (set BLUR_DIR to enable)")
     REQUIRE(plain);
     CHECK(plain->nodes.front().name == "Dodge Viper ACR");
     CHECK(boxOf(*plain, "Back right rim").size(1) > 0.45f);
+    // The Bowler's own wheels stand further out than its model has them.
+    const auto bowler = CustomCarDecoder().decodeWith(carFile(R"({"base": "Bowler_Nemesis_Stock"})"), context);
+    REQUIRE(bowler);
+    CHECK(boxOf(*bowler, "Front left").middle(0) == Approx(-0.8735).margin(0.004));
+    CHECK(boxOf(*bowler, "Back right").middle(0) == Approx(0.9125).margin(0.004));
+    CHECK(std::ranges::count_if(bowler->parts, [&](const Mesh::Part& part) { return part.name.contains("yre_"); }) == 8); // no wheel is there twice
     CHECK(boxOf(*mixed, "Back right rim").size(1) > 0.45f);
     CHECK(boxOf(*mixed, "Front left").middle(2) > 0.5f);
     CHECK(boxOf(*mixed, "Back left").middle(2) < -0.5f);

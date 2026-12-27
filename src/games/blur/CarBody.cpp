@@ -28,16 +28,6 @@ bool hasAny(std::string_view text, std::initializer_list<std::string_view> words
     return std::ranges::any_of(words, [&](std::string_view word) { return text.contains(word); });
 }
 
-float toLight(float screen) noexcept
-{
-    return screen <= 0.04045f ? screen / 12.92f : std::pow((screen + 0.055f) / 1.055f, 2.4f);
-}
-std::uint8_t toScreen(float light) noexcept
-{
-    const float v = std::clamp(light, 0.0f, 1.0f);
-    return static_cast<std::uint8_t>(std::lround(255 * (v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f)));
-}
-
 /// "e_door_left.001", as Blender calls the second one of a name, without the number.
 std::string withoutNumber(std::string name)
 {
@@ -194,7 +184,7 @@ private:
         out.look.mirror = {std::lerp(0.06f * smooth, 0.15f + 0.5f * smooth, metal), std::lerp(0.5f * smooth, 0.3f + 0.7f * smooth, metal)};
         std::array<float, 3> colour{};
         for (std::size_t i = 0; i < 3; ++i)
-            colour[i] = toLight(static_cast<float>(part.color >> (16 - 8 * i) & 255) / 255);
+            colour[i] = image::toLight(static_cast<float>(part.color >> (16 - 8 * i) & 255) / 255);
         if (texture >= 0) {
             const bool hasHoles = part.alpha == Mesh::Part::Alpha::CutOut || part.alpha == Mesh::Part::Alpha::Blend;
             out.look.picture = pictureOf(texture, part.color, colour, hasHoles);
@@ -219,7 +209,7 @@ private:
             std::array<std::array<std::uint8_t, 256>, 3> mixed{};
             for (std::size_t c = 0; c < 3; ++c)
                 for (std::size_t i = 0; i < 256; ++i)
-                    mixed[c][i] = toScreen(toLight(static_cast<float>(i) / 255) * light[c]);
+                    mixed[c][i] = static_cast<std::uint8_t>(std::lround(255 * image::toScreen(image::toLight(static_cast<float>(i) / 255) * light[c])));
             for (std::size_t at = 0; at < image->rgba.size(); ++at)
                 if (at % 4 != 3)
                     image->rgba[at] = mixed[at % 4][image->rgba[at]];
