@@ -46,6 +46,8 @@ qt_add_executable(viewer_app WIN32
     SettingsDialog.cpp
     SettingsDialog.hpp
     QtConvert.hpp
+    Reflections.cpp
+    Reflections.hpp
     Session.cpp
     Session.hpp
     TextEditorWindow.cpp

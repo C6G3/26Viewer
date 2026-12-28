@@ -419,7 +419,7 @@ void MainWindow::buildActions()
         const AddOnHere here = currentAddOn();
         showAddOnTools();
         if (m_addOnWindow && here.tools && here.kind == AddOnHere::Kind::Convertible)
-            m_addOnWindow->convert(here.place);
+            m_addOnWindow->convert({here.place});
     });
     tools->addSeparator();
     QAction* mcp = tools->addAction(icons::theme(TI::NetworkWired, QStyle::SP_DriveNetIcon), tr("&AI Assistant (MCP)…"));
@@ -1140,13 +1140,16 @@ void MainWindow::showForScreenshot(const QString& name)
         m_mcpWindow->test();
     } else if (name == "updates") {
         showUpdates();
-    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2, addons3: its pages; addons3=<path>,#1db6ff: with this one
+    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2, addons3: its pages; addons1=<folder>; addons3=<path>,#1db6ff,:studio
         showAddOnTools();
         if (!m_addOnWindow)
             return;
-        m_addOnWindow->showPage(name.mid(6).section(QLatin1Char('='), 0, 0).toInt());
-        if (const QString which = name.section(QLatin1Char('='), 1); !which.isEmpty())
-            m_addOnWindow->takePicture(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1));
+        const int page = name.mid(6).section(QLatin1Char('='), 0, 0).toInt();
+        m_addOnWindow->showPage(page);
+        if (const QString which = name.section(QLatin1Char('='), 1); page == 1 && !which.isEmpty())
+            m_addOnWindow->convert({toPath(which)});
+        else if (!which.isEmpty())
+            m_addOnWindow->takePicture(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1, 1), which.section(QLatin1Char(','), 2));
     }
 }
 
@@ -1196,7 +1199,7 @@ void MainWindow::useAddOn()
         return;
     if (here.kind == AddOnHere::Kind::Convertible) {
         showAddOnTools();
-        m_addOnWindow->convert(here.place);
+        m_addOnWindow->convert({here.place});
         return;
     }
     const auto session = m_session;

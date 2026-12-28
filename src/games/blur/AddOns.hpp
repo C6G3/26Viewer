@@ -25,7 +25,7 @@ public:
     std::vector<std::string> convertible() const override { return {"blurcar"}; }
     std::string aboutConverting() const override { return "Make an add-on from Map Builder's .blurcar vehicles"; }
     Result<AddOnResult> convert(const std::filesystem::path& install, const std::filesystem::path& from, const AddOnTarget& to,
-                                AddOnPaint paint, const Progress& progress) const override;
+                                const PortraitStyle& style, const Progress& progress) const override;
     Result<std::vector<AddOnStart>> starts(const std::filesystem::path& install) const override;
     Result<AddOnStart> asStart(const std::filesystem::path& place) const override;
     Result<AddOnResult> create(const std::filesystem::path& install, const std::string& start, const std::string& name,

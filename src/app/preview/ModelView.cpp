@@ -2,13 +2,12 @@
 
 #include "../Icons.hpp"
 #include "../QtConvert.hpp"
+#include "../Reflections.hpp"
 #include "TextureFileList.hpp"
 
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
-#include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -16,7 +15,6 @@
 #include <QLabel>
 #include <QLocale>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QSettings>
@@ -107,22 +105,38 @@ varying float vOpen;
 
 // With reflections the light comes from what is around the model (Environment), and shiny surfaces mirror that.
 uniform float surrounded;    // 1: with reflections
-uniform samplerCube around;  // each smaller level is more blurred
+uniform samplerCube around;  // for rough surfaces: each level is more blurred
+uniform samplerCube clear;   // for smooth ones: each level is only smaller
 uniform vec3 waves[9];       // the light on a matt surface, by where it faces: Environment::lightWaves
 uniform mat3 toWorld;        // turns directions as the camera sees them back
 uniform vec3 mirror;         // how much the surface mirrors seen straight on, at a flat angle, and how fast that changes
 uniform float roughness;
 uniform float metal;         // how much more it mirrors in its own colour, as metal does
 uniform float lacquer;       // how much of a clear, smooth coat is over it
-uniform float blurs;         // the last level
-uniform float sharpest;      // the first level that is fine enough for how large the model is on the screen
+uniform float blurs;         // the last level for rough surfaces, if the smooth one is 0
+uniform float fineness;      // how many values of the first clear level go to a direction's length
 
-// Every triangle would choose a level of its own, and its edges would show. So the same is taken for all, if that is possible.
 #ifdef GL_ARB_shader_texture_lod
-vec3 mirrored(vec3 to, float level) { return textureCubeLod(around, to, level).rgb; }
+// A car mirrors a whole street in a few hand's breadths, and in a bend all of it in a few pixels. So each pixel takes four places of
+// its own, from the level that is about as fine as they are. What is made for rough surfaces is no help from further away: it is so
+// blurred that nothing of the street would be left.
+vec3 clearly(vec3 to) {
+    vec3 right = dFdx(to), down = dFdy(to);
+    float level = max(0.5 * log2(max(dot(right, right), dot(down, down)) * fineness * fineness + 1e-9) - 1.5, 0.0);
+    vec3 one = 0.125 * right + 0.375 * down, other = 0.375 * right - 0.125 * down;
+    return 0.25 * (textureCubeLod(clear, to + one, level).rgb + textureCubeLod(clear, to - one, level).rgb
+                   + textureCubeLod(clear, to + other, level).rgb + textureCubeLod(clear, to - other, level).rgb);
+}
+vec3 blurred(vec3 to, float level) { return textureCubeLod(around, to, level).rgb; }
 #else
-vec3 mirrored(vec3 to, float level) { return textureCube(around, to, level).rgb; }
+vec3 clearly(vec3 to) { return textureCube(clear, to).rgb; }
+vec3 blurred(vec3 to, float level) { return textureCube(around, to, level).rgb; }
 #endif
+vec3 mirrored(vec3 to, float rough) {
+    float level = rough * blurs;
+    vec3 light = level < 1.0 ? clearly(to) : vec3(0.0);
+    return level > 0.0 ? mix(light, blurred(to, max(level - 1.0, 0.0)), min(level, 1.0)) : light;
+}
 
 vec3 daylight(vec3 n) {
     vec3 light = waves[0] + waves[1] * n.y + waves[2] * n.z + waves[3] * n.x + waves[4] * (n.x * n.y) + waves[5] * (n.y * n.z)
@@ -156,8 +170,8 @@ vec4 litBySurroundings(vec3 base, float covers) {
     float share = mix(mirror.x, mirror.y, pow(1.0 - straight, mirror.z));
     float coat = lacquer * (0.055 + 0.6 * pow(1.0 - straight, 4.0));
     vec3 light = own * daylight(facing) * mix(0.3, 1.0, vOpen) * (1.0 - share) * (1.0 - metal) * covers;
-    light += mirrored(back, max(roughness * blurs, sharpest)) * (vec3(share) + own * metal * (1.0 - share)) * reach;
-    light = light * (1.0 - coat) + mirrored(back, sharpest) * (coat * reach);
+    light += mirrored(back, roughness) * (vec3(share) + own * metal * (1.0 - share)) * reach;
+    light = light * (1.0 - coat) + clearly(back) * (coat * reach);
     light = mix(own * covers, light, lit);
     return vec4(onScreen(light), covers + (1.0 - covers) * share * reach);
 }
@@ -289,7 +303,6 @@ QMatrix4x4 shadowMatrix(float h)
 }
 
 /// In the settings: what a model mirrors when it isn't the street or a picture of one's own.
-const QString kStudio = QStringLiteral(":studio");
 
 constexpr int kFloats = 12; // per vertex: position, normal, uv, lightmap uv, alpha, openness
 constexpr int kStride = kFloats * sizeof(float);
@@ -315,8 +328,9 @@ ModelCanvas::~ModelCanvas()
 {
     makeCurrent();
     releaseTextures();
-    if (m_aroundTexture)
-        glDeleteTextures(1, &m_aroundTexture);
+    for (const GLuint texture : {m_aroundTexture, m_clearTexture})
+        if (texture)
+            glDeleteTextures(1, &texture);
     m_vertices.destroy();
     m_triangles.destroy();
     m_edges.destroy();
@@ -795,22 +809,27 @@ void ModelCanvas::uploadSurroundings()
         return;
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {
     }
-    if (!m_aroundTexture)
-        glGenTextures(1, &m_aroundTexture);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, m_aroundTexture);
+    // `sideOf` says what is in a side. The first level of the one for rough surfaces isn't needed: it is as clear as the other.
+    const auto send = [&](GLenum unit, GLuint& texture, std::size_t first, const auto& sideOf) {
+        if (!texture)
+            glGenTextures(1, &texture);
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+        for (std::size_t level = first; level < Environment::kLevels; ++level)
+            for (std::size_t side = 0; side < Environment::kSides; ++side) {
+                const auto width = static_cast<GLsizei>(Environment::widthOf(level));
+                glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(side), static_cast<GLint>(level - first), GL_RGB16F, width, width, 0,
+                             GL_RGB, GL_FLOAT, sideOf(level, side).data());
+            }
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(Environment::kLevels - first) - 1);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    for (std::size_t level = 0; level < Environment::kLevels; ++level)
-        for (std::size_t side = 0; side < Environment::kSides; ++side) {
-            const auto width = static_cast<GLsizei>(Environment::widthOf(level));
-            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(side), static_cast<GLint>(level), GL_RGB16F, width, width, 0, GL_RGB,
-                         GL_FLOAT, m_surroundings->side(level, side).data());
-        }
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(Environment::kLevels) - 1);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    send(GL_TEXTURE2, m_aroundTexture, 1, [&](std::size_t level, std::size_t side) { return m_surroundings->side(level, side); });
+    send(GL_TEXTURE3, m_clearTexture, 0, [&](std::size_t level, std::size_t side) { return m_surroundings->clearSide(level, side); });
     m_surroundingsReady = glGetError() == GL_NO_ERROR; // (a very old driver has no such textures: no reflections then)
     if (context()->hasExtension(QByteArrayLiteral("GL_ARB_seamless_cube_map")) || context()->format().version() >= std::pair(3, 2))
         glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS); // the sides' edges don't show
@@ -882,20 +901,21 @@ void ModelCanvas::paintGL()
     m_program.setUniformValue("view", view);
     m_program.setUniformValue("normalMatrix", view.normalMatrix());
     m_program.setUniformValue("around", 2); // (also without reflections: two kinds of textures can't share a unit)
+    m_program.setUniformValue("clear", 3);
     m_program.setUniformValue("surrounded", 0.0f);
     if (reflections && m_surroundingsReady) {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_CUBE_MAP, m_aroundTexture);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_clearTexture);
         glActiveTexture(GL_TEXTURE0);
         QMatrix4x4 turn;
         turn.rotate(m_pitch, 1, 0, 0);
         turn.rotate(m_yaw, 0, 1, 0);
         m_program.setUniformValue("toWorld", turn.transposed().toGenericMatrix<3, 3>());
         m_program.setUniformValueArray("waves", m_surroundings->lightWaves().front().data(), 9, 3);
-        // On a car the whole street is mirrored in a few hand's breadths. Far away that is finer than the pixels, and would flicker.
-        const float pixels = 2 * m_radius / m_distance * static_cast<float>(height() * devicePixelRatio()) / 0.83f;
-        m_program.setUniformValue("sharpest", std::clamp(std::log2(1400.0f / std::max(pixels, 1.0f)), 0.0f, 3.0f));
         m_program.setUniformValue("blurs", static_cast<float>(Environment::kLevels - 1));
+        m_program.setUniformValue("fineness", static_cast<float>(Environment::kWidth) / 2);
     }
     m_program.setUniformValue("alpha", 1.0f);
     m_program.setUniformValue("specular", 0.0f);
@@ -1255,8 +1275,14 @@ ModelView::ModelView(QWidget* parent)
     m_surroundings->setAutoRaise(true);
     m_surroundings->setIcon(icons::forCategory(FileCategory::Texture));
     m_surroundings->setToolTip(tr("What the model mirrors"));
-    connect(m_surroundings, &QToolButton::clicked, this, &ModelView::showSurroundingsMenu);
-    showSurroundings(settings.value("preview/model/surroundings").toString(), /*isNew=*/false);
+    connect(m_surroundings, &QToolButton::clicked, this, [this] {
+        QSettings store;
+        if (const auto chosen = chooseReflections(m_surroundings, store.value("preview/model/surroundings").toString())) {
+            store.setValue("preview/model/surroundings", *chosen);
+            showSurroundings(*chosen);
+        }
+    });
+    showSurroundings(settings.value("preview/model/surroundings").toString());
     const auto enableMaterialOptions = [this] {
         const bool materials = m_materials->isChecked();
         m_paint->setEnabled(materials);
@@ -1836,63 +1862,10 @@ void ModelView::setCollisionShown(bool on)
     applyVisibility();
 }
 
-void ModelView::showSurroundings(const QString& picture, bool isNew)
+void ModelView::showSurroundings(const QString& which)
 {
-    // Every model that is opened asks for the same one, so the last is kept.
-    static QString lastPicture;
-    static std::shared_ptr<const Environment> last;
-    const auto builtIn = [](const Environment& environment) { return std::shared_ptr<const Environment>(&environment, [](const Environment*) {}); };
-    if (picture.isEmpty() || picture == kStudio) {
-        m_canvas->setSurroundings(builtIn(picture.isEmpty() ? Environment::street() : Environment::studio()));
-    } else if (!isNew && last && lastPicture == picture) {
-        m_canvas->setSurroundings(last);
-    } else {
-        QFile file(picture);
-        const QByteArray bytes = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
-        auto made = bytes.isEmpty() ? Result<Environment>(fail(ErrorCode::Io, "it can't be read"))
-                                    : Environment::fromPicture(asBytes(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size()))));
-        if (!made) {
-            m_canvas->setSurroundings(builtIn(Environment::street())); // (one that is gone since the last time isn't worth a word)
-            if (isNew)
-                QMessageBox::warning(this, tr("Reflections"),
-                                     tr("“%1” can't be used: %2").arg(QFileInfo(picture).fileName(), toQString(made.error().message)));
-            return;
-        }
-        lastPicture = picture;
-        last = std::make_shared<const Environment>(std::move(*made));
-        m_canvas->setSurroundings(last);
-    }
-    if (isNew)
-        QSettings().setValue("preview/model/surroundings", picture);
-}
-
-void ModelView::showSurroundingsMenu()
-{
-    const QString current = QSettings().value("preview/model/surroundings").toString();
-    QMenu menu(this);
-    const auto entry = [&](const QString& text, bool isCurrent) {
-        QAction* action = menu.addAction(text);
-        action->setCheckable(true);
-        action->setChecked(isCurrent);
-        return action;
-    };
-    const QAction* street = entry(tr("Outdoors"), current.isEmpty());
-    const QAction* studio = entry(tr("Studio"), current == kStudio);
-    if (!current.isEmpty() && current != kStudio)
-        entry(QFileInfo(current).fileName().replace(QLatin1Char('&'), QStringLiteral("&&")), true);
-    menu.addSeparator();
-    const QAction* choose = menu.addAction(tr("Choose a Picture…"));
-    const QAction* chosen = menu.exec(m_surroundings->mapToGlobal(QPoint(0, m_surroundings->height())));
-    if (chosen == street) {
-        showSurroundings({}, /*isNew=*/true);
-    } else if (chosen == studio) {
-        showSurroundings(kStudio, /*isNew=*/true);
-    } else if (chosen == choose) {
-        const QString file = QFileDialog::getOpenFileName(this, tr("What the Model Mirrors"), QFileInfo(current).path(),
-                                                          tr("Panoramas and mirror balls (*.hdr *.png *.jpg *.jpeg *.dds)"));
-        if (!file.isEmpty())
-            showSurroundings(file, /*isNew=*/true);
-    }
+    const auto around = loadReflections(which);
+    m_canvas->setSurroundings(around ? *around : loadReflections({}).value()); // (a picture that is gone since the last time isn't worth a word)
 }
 
 void ModelView::updatePaintButton()

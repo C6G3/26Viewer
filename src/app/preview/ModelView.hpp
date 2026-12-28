@@ -135,7 +135,8 @@ private:
     std::shared_ptr<const Environment> m_surroundings;
     bool m_surroundingsDirty = false;
     bool m_surroundingsReady = false; ///< On the GPU.
-    GLuint m_aroundTexture = 0;
+    GLuint m_aroundTexture = 0; ///< For rough surfaces.
+    GLuint m_clearTexture = 0;  ///< For smooth ones.
 
     QOpenGLShaderProgram m_program;
     QOpenGLBuffer m_vertices{QOpenGLBuffer::VertexBuffer};
@@ -199,10 +200,8 @@ private:
     /// Ticks or unticks every collision shape of the model (the "Collision" box).
     void setCollisionShown(bool on);
     void updatePaintButton();
-    /// What the model mirrors: a picture, one of those that are built in, or the street if it is empty. Says why when it
-    /// can't be used.
-    void showSurroundings(const QString& picture, bool isNew);
-    void showSurroundingsMenu();
+    /// What the model mirrors (Reflections.hpp).
+    void showSurroundings(const QString& which);
     void buildInfluences();
     void updateAnimationBar();
     /// Poses the model at `frame` and moves the timeline there.

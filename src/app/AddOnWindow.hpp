@@ -23,6 +23,8 @@ class QTreeWidgetItem;
 
 namespace viewer::app {
 
+class FileList;
+
 /// Turns the add-on at `place` into its other form (see changeForm) while a small window shows how it goes. Before another one
 /// of its name goes into the Recycle Bin, the user is asked. Nothing: it didn't work, and he has been told why.
 [[nodiscard]] std::optional<AddOnResult> changeAddOn(QWidget* parent, const AddOnTools& tools, const std::filesystem::path& install,
@@ -41,12 +43,12 @@ public:
     [[nodiscard]] static const Game* gameOf(const GameRegistry& games, const Session* session);
 
     void setSession(std::shared_ptr<Session> session);
-    /// Goes to the page that converts files, with this one.
-    void convert(const std::filesystem::path& file);
+    /// Goes to the page that converts files, with these too: files, and folders with such files.
+    void convert(const std::vector<std::filesystem::path>& places);
     /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one, 3 pictures.
     void showPage(int page);
     /// Has a new picture of this add-on shown on the page for them, in this colour (empty: its own).
-    void takePicture(const std::filesystem::path& place, const QString& paint);
+    void takePicture(const std::filesystem::path& place, const QString& paint, const Reflections& reflections);
 
 signals:
     /// There is a new add-on at `path`. What it was made from may be gone.
@@ -70,7 +72,8 @@ private:
     QWidget* buildList();
     QWidget* buildConverter();
     QWidget* buildNew();
-    [[nodiscard]] Form addForm(QWidget* page, QFormLayout* layout);
+    /// `asFile`: a single file is the usual one of the two.
+    [[nodiscard]] Form addForm(QWidget* page, QFormLayout* layout, bool asFile);
     [[nodiscard]] QWidget* buildInstall();
     /// Takes what is in the field as the game's folder, if it is one.
     void readInstall();
@@ -80,6 +83,8 @@ private:
     void chooseFolder();
     void chooseFile();
     void chooseConvertible();
+    void removeConvertible();
+    [[nodiscard]] bool isConvertible(const std::filesystem::path& file) const;
     /// What a new one can start as. It is read from the game when the page is first shown.
     void loadStarts();
     /// Puts an add-on that lies anywhere among them, and chooses it.
@@ -91,12 +96,13 @@ private:
     void chooseStartFile();
     void filterStarts(const QString& words);
     void updateButtons();
-    void convertFile();
+    /// What `form` says. Nothing: it can't be, and the user has been told.
+    [[nodiscard]] std::optional<AddOnTarget> targetOf(const Form& form);
+    /// Converts all files on the list. Those that are done leave it.
+    void convertFiles();
     void create();
-    /// Runs `job` with the target that `form` says, asks when there is one of that name, and shows what came of it.
-    void make(const QString& title, const Form& form,
-              std::function<Result<AddOnResult>(const AddOnTarget& to, const AddOnTools::Progress& progress)> job);
     void showResult(const AddOnResult& result, const std::filesystem::path& from);
+    void showResults(const std::vector<AddOnResult>& made, int failed);
     /// The add-on at `path` has another picture. The file with the first one is at `kept`.
     void showSaved(const std::filesystem::path& path, const std::filesystem::path& kept);
 
@@ -116,8 +122,9 @@ private:
     QPushButton* m_openFolder = nullptr;
     QTreeWidget* m_list = nullptr;
     QLabel* m_aboutConverting = nullptr;
-    QLineEdit* m_file = nullptr;
-    PaintField* m_paint = nullptr;
+    FileList* m_files = nullptr;
+    QPushButton* m_remove = nullptr;
+    StyleField* m_style = nullptr;
     Form m_convertedForm;
     QPushButton* m_convert = nullptr;
     QLineEdit* m_name = nullptr;

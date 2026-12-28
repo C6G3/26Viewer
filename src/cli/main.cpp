@@ -530,17 +530,20 @@ int addOnUsage()
   addon list    <game dir>                    What lies in the game's folder for add-ons
   addon pack    <game dir> <name or path>     Make a single file (.pak) of an add-on's folder
   addon unpack  <game dir> <name or path>     Make a folder of an add-on's file
-  addon convert <game dir> <file.blurcar>     Make an add-on of a car for Blur Map Builder
+  addon convert <game dir> <file.blurcar>...  Make an add-on of each car for Blur Map Builder
   addon cars    <game dir>                    What a new add-on can start as: the cars of the game and of its add-ons
   addon new     <game dir> <car> <name>       Start a new add-on: that car under another name. <car> can also be the
                                               path of an add-on: its folder or its .pak
   addon picture <game dir> <name or path>     Take its picture for the menus again, and put it into the add-on
         [picture.png]                         or into this file
 
-  --paint <rrggbb>  convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
-  --pak          convert, new: as a single file instead of a folder
-  --to <folder>  convert, new: where it goes. Without this, into the game's folder for add-ons
-  --replace      one that is there under the same name goes into the Recycle Bin
+  --paint <rrggbb>      convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
+  --reflections <what>  convert, picture: what the car mirrors there. outdoors (the usual), studio, or a picture:
+                        a panorama or a photo of a mirror ball (.hdr, .png, .jpg, .dds)
+  --folder              convert: as a folder instead of a single file (.pak)
+  --pak                 new: as a single file instead of a folder
+  --to <folder>         convert, new: where it goes. Without this, into the game's folder for add-ons
+  --replace             one that is there under the same name goes into the Recycle Bin
 
 pack and unpack put the original into the Recycle Bin if it was in the game's folder for add-ons; one from anywhere
 else stays where it is.)");
@@ -549,27 +552,35 @@ else stays where it is.)");
 
 int cmdAddOn(std::vector<std::string> args)
 {
-    const bool asFile = std::erase(args, "--pak") > 0, replace = std::erase(args, "--replace") > 0;
-    fs::path destination;
-    if (const auto option = std::ranges::find(args, "--to"); option != args.end()) {
-        if (option + 1 == args.end())
+    const bool wantsFile = std::erase(args, "--pak") > 0, wantsFolder = std::erase(args, "--folder") > 0, replace = std::erase(args, "--replace") > 0;
+    // What follows an option. Nothing: the option isn't there.
+    const auto valueOf = [&](std::string_view option) -> std::optional<std::string> {
+        const auto at = std::ranges::find(args, option);
+        if (at == args.end())
+            return std::nullopt;
+        std::string value = at + 1 != args.end() ? *(at + 1) : std::string();
+        args.erase(at, at + (at + 1 != args.end() ? 2 : 1));
+        return value;
+    };
+    const auto destination = valueOf("--to"), colour = valueOf("--paint"), reflections = valueOf("--reflections");
+    PortraitStyle style;
+    if (colour) {
+        const std::string_view digits = std::string_view(*colour).substr(colour->starts_with('#') ? 1 : 0);
+        std::uint32_t value = 0;
+        if (digits.size() != 6 || std::from_chars(digits.data(), digits.data() + digits.size(), value, 16).ptr != digits.data() + digits.size())
             return addOnUsage();
-        destination = fs::absolute(toPath(*(option + 1)));
-        args.erase(option, option + 2);
+        style.paint = value;
     }
-    AddOnPaint paint;
-    if (const auto option = std::ranges::find(args, "--paint"); option != args.end()) {
-        std::uint32_t colour = 0;
-        std::string_view digits = option + 1 != args.end() ? std::string_view(*(option + 1)) : std::string_view();
-        if (digits.starts_with('#'))
-            digits.remove_prefix(1);
-        if (digits.size() != 6 || std::from_chars(digits.data(), digits.data() + digits.size(), colour, 16).ptr != digits.data() + digits.size())
-            return addOnUsage();
-        paint = colour;
-        args.erase(option, option + 2);
-    }
-    if (args.size() < 2)
+    if (args.size() < 2 || (destination && destination->empty()) || (reflections && reflections->empty()))
         return addOnUsage();
+    if (reflections) {
+        auto around = Environment::named(toPath(*reflections));
+        if (!around) {
+            std::println(stderr, "error: {} can't be mirrored: {}", *reflections, around.error().message);
+            return 1;
+        }
+        style.around = std::move(*around);
+    }
     const std::string& what = args[0];
     const fs::path install = toPath(args[1]);
     GameRegistry games;
@@ -585,7 +596,8 @@ int cmdAddOn(std::vector<std::string> args)
         return done ? std::string() : done.error().message;
     };
     const auto progress = [](const std::string& step) { std::println(stderr, "  {}", step); };
-    const AddOnTarget to{destination.empty() ? tools->folder(install) : destination, asFile, replace ? AddOnRemover(remove) : AddOnRemover()};
+    const AddOnTarget to{destination ? fs::absolute(toPath(*destination)) : tools->folder(install), what == "convert" ? !wantsFolder : wantsFile,
+                         replace ? AddOnRemover(remove) : AddOnRemover()};
 
     if (what == "list" && args.size() == 2) {
         const auto addOns = tools->list(install);
@@ -617,7 +629,7 @@ int cmdAddOn(std::vector<std::string> args)
             std::println(stderr, "error: {}", portrait.error().message);
             return 1;
         }
-        const Image picture = (*portrait)->take(paint);
+        const Image picture = (*portrait)->take(style);
         if (args.size() == 4) {
             const auto png = image::encodePng(picture);
             const auto written = png ? writeFile(toPath(args[3]), *png) : std::unexpected(png.error());
@@ -636,6 +648,28 @@ int cmdAddOn(std::vector<std::string> args)
         std::println("{} has a new picture{}", toUtf8(place), kept->empty() ? "" : "; the file with the old one is kept: " + toUtf8(*kept));
         return 0;
     }
+    const auto tell = [](const AddOnResult& made) {
+        std::println("made {}", toUtf8(made.path));
+        for (const std::string& note : made.notes)
+            std::println("  {}", note);
+    };
+    if (what == "convert" && args.size() >= 3) {
+        const std::size_t all = args.size() - 2;
+        std::size_t done = 0;
+        for (std::size_t i = 0; i < all; ++i) {
+            if (all > 1)
+                std::println(stderr, "{} of {}: {}", i + 1, all, args[i + 2]);
+            if (const auto made = tools->convert(install, toPath(args[i + 2]), to, style, progress)) {
+                tell(*made);
+                ++done;
+            } else {
+                std::println(stderr, "error: {}{}", all > 1 ? args[i + 2] + ": " : "", made.error().message);
+            }
+        }
+        if (all > 1)
+            std::println(stderr, "{} of {} made", done, all);
+        return done == all ? 0 : 1;
+    }
     Result<AddOnResult> made = fail(ErrorCode::Unsupported, "");
     if ((what == "pack" || what == "unpack") && args.size() == 3) {
         fs::path place = toPath(args[2]);
@@ -648,8 +682,6 @@ int cmdAddOn(std::vector<std::string> args)
             return 1;
         }
         made = changeForm(*tools, install, place, replace, remove, progress);
-    } else if (what == "convert" && args.size() == 3) {
-        made = tools->convert(install, toPath(args[2]), to, paint, progress);
     } else if (what == "new" && args.size() == 4) {
         std::error_code ec;
         const fs::path base = toPath(args[2]);
@@ -661,9 +693,7 @@ int cmdAddOn(std::vector<std::string> args)
         std::println(stderr, "error: {}", made.error().message);
         return 1;
     }
-    std::println("made {}", toUtf8(made->path));
-    for (const std::string& note : made->notes)
-        std::println("  {}", note);
+    tell(*made);
     return 0;
 }
 

@@ -9,6 +9,7 @@
 
 #include <QApplication>
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -26,18 +27,22 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QProcess>
-#include <QProgressDialog>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
+#include <QShortcut>
 #include <QTabWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
 #include <algorithm>
+#include <iterator>
 
 namespace viewer::app {
 
@@ -70,44 +75,96 @@ std::string throwAway(const std::filesystem::path& path)
     return done ? std::string() : done.error().message;
 }
 
-/// Runs `job` on a worker thread. A small window shows what it is doing.
-Result<AddOnResult> runWithProgress(QWidget* parent, const QString& title,
-                                    const std::function<Result<AddOnResult>(const AddOnTools::Progress&)>& job)
+/// Runs jobs on a worker thread, one after the other, and shows how they go. It stays until they are done.
+class JobWindow final : public QDialog {
+public:
+    explicit JobWindow(QWidget* parent, int jobs = 1) : QDialog(parent), m_jobs(jobs), m_text(new QLabel(this)), m_bar(new QProgressBar(this))
+    {
+        setWindowTitle(windowName());
+        setWindowModality(Qt::WindowModal);
+        setMinimumWidth(420);
+        m_bar->setTextVisible(false);
+        m_bar->setRange(0, jobs > 1 ? jobs : 0); // (how far a single one is, nobody knows)
+        auto* layout = new QVBoxLayout(this);
+        layout->addWidget(m_text);
+        layout->addWidget(m_bar);
+        if (jobs > 1) {
+            auto* buttons = new QDialogButtonBox(this);
+            m_stop = buttons->addButton(AddOnWindow::tr("&Stop"), QDialogButtonBox::RejectRole);
+            QObject::connect(m_stop, &QPushButton::clicked, this, &JobWindow::reject);
+            layout->addWidget(buttons);
+        }
+    }
+
+    /// The user doesn't want the next one any more.
+    [[nodiscard]] bool isStopped() const noexcept { return m_isStopped; }
+
+    /// `number`: which of the jobs it is, from 0.
+    Result<AddOnResult> run(const QString& title, const std::function<Result<AddOnResult>(const AddOnTools::Progress&)>& job, int number = 0)
+    {
+        const QString heading = m_jobs > 1 ? AddOnWindow::tr("%1 (%2 of %3)").arg(title).arg(number + 1).arg(m_jobs) : title;
+        m_text->setText(heading + QLatin1Char('\n'));
+        m_bar->setValue(number);
+        const AddOnTools::Progress progress = [this, heading](const std::string& step) {
+            QMetaObject::invokeMethod(this, [this, text = heading + QLatin1Char('\n') + toQString(step)] { m_text->setText(text); }, Qt::QueuedConnection);
+        };
+        QFutureWatcher<Result<AddOnResult>> watcher;
+        QEventLoop loop;
+        QObject::connect(&watcher, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(300, &loop, [this] { show(); }); // (what goes wrong at once needs no window)
+        watcher.setFuture(QtConcurrent::run([&job, &progress] { return job(progress); }));
+        if (!watcher.isFinished())
+            loop.exec();
+        return watcher.result();
+    }
+
+    /// (Also for Escape and the X of the window.) The one that runs can't be stopped.
+    void reject() override
+    {
+        if (!m_stop)
+            return;
+        m_isStopped = true;
+        m_stop->setEnabled(false);
+        m_stop->setText(AddOnWindow::tr("Stopping after this one…"));
+    }
+
+private:
+    int m_jobs;
+    bool m_isStopped = false;
+    QLabel* m_text;
+    QProgressBar* m_bar;
+    QPushButton* m_stop = nullptr;
+};
+
+/// What the user wants when there is an add-on of the same name already.
+enum class Existing { Replace, Skip, Cancel };
+
+/// `forAll`: with others to come, he can say it for these at once, and gets it back whether he did.
+Existing askAboutExisting(QWidget* parent, const std::string& message, bool* forAll = nullptr)
 {
-    QProgressDialog dialog(title, QString(), 0, 0, parent);
-    dialog.setWindowTitle(windowName());
-    dialog.setWindowModality(Qt::WindowModal);
-    dialog.setCancelButton(nullptr);
-    dialog.setMinimumDuration(300);
-    dialog.setMinimumWidth(420);
-    const AddOnTools::Progress progress = [&dialog, title](const std::string& step) {
-        QMetaObject::invokeMethod(&dialog, [&dialog, text = title + QLatin1Char('\n') + toQString(step)] { dialog.setLabelText(text); },
-                                  Qt::QueuedConnection);
-    };
-    QFutureWatcher<Result<AddOnResult>> watcher;
-    QEventLoop loop;
-    QObject::connect(&watcher, &QFutureWatcher<Result<AddOnResult>>::finished, &loop, &QEventLoop::quit);
-    watcher.setFuture(QtConcurrent::run([&job, &progress] { return job(progress); }));
-    if (!watcher.isFinished())
-        loop.exec();
-    return watcher.result();
+    QMessageBox question(QMessageBox::Question, windowName(),
+                         AddOnWindow::tr("%1.\n\nPut it into the Recycle Bin and take the new one?").arg(toQString(message)), QMessageBox::NoButton, parent);
+    const QPushButton* const replace = question.addButton(AddOnWindow::tr("&Replace"), QMessageBox::AcceptRole);
+    const QPushButton* const skip = forAll ? question.addButton(AddOnWindow::tr("&Skip"), QMessageBox::RejectRole) : nullptr;
+    question.setDefaultButton(question.addButton(QMessageBox::Cancel));
+    if (forAll)
+        question.setCheckBox(new QCheckBox(AddOnWindow::tr("The same for the &others"), &question));
+    question.exec();
+    if (forAll)
+        *forAll = question.checkBox()->isChecked();
+    return question.clickedButton() == replace ? Existing::Replace : skip && question.clickedButton() == skip ? Existing::Skip : Existing::Cancel;
 }
 
-/// The same, and once more when there is an add-on of that name already and the user doesn't need it any more.
+/// Runs `job`, and once more when there is an add-on of that name already and the user doesn't need it any more.
 std::optional<AddOnResult> runAndReplace(QWidget* parent, const QString& title,
                                          const std::function<Result<AddOnResult>(bool replace, const AddOnTools::Progress&)>& job)
 {
-    auto result = runWithProgress(parent, title, [&](const AddOnTools::Progress& progress) { return job(false, progress); });
+    const auto run = [&](bool replace) { return JobWindow(parent).run(title, [&](const AddOnTools::Progress& progress) { return job(replace, progress); }); };
+    auto result = run(false);
     if (!result && result.error().code == ErrorCode::Exists) {
-        QMessageBox question(QMessageBox::Question, windowName(),
-                             AddOnWindow::tr("%1.\n\nPut it into the Recycle Bin and take the new one?").arg(toQString(result.error().message)),
-                             QMessageBox::NoButton, parent);
-        const QPushButton* replace = question.addButton(AddOnWindow::tr("&Replace"), QMessageBox::AcceptRole);
-        question.setDefaultButton(question.addButton(QMessageBox::Cancel));
-        question.exec();
-        if (question.clickedButton() != replace)
+        if (askAboutExisting(parent, result.error().message) != Existing::Replace)
             return std::nullopt;
-        result = runWithProgress(parent, title, [&](const AddOnTools::Progress& progress) { return job(true, progress); });
+        result = run(true);
     }
     if (result)
         return std::move(*result);
@@ -115,7 +172,43 @@ std::optional<AddOnResult> runAndReplace(QWidget* parent, const QString& title,
     return std::nullopt;
 }
 
+/// The files on this PC in what is dragged here.
+std::vector<std::filesystem::path> localFiles(const QMimeData* dragged)
+{
+    std::vector<std::filesystem::path> out;
+    for (const QUrl& url : dragged->urls())
+        if (url.isLocalFile())
+            out.push_back(toPath(url.toLocalFile()));
+    return out;
+}
+
 } // namespace
+
+/// A list of files. While it is empty, it says how to fill it.
+class FileList final : public QTreeWidget {
+public:
+    using QTreeWidget::QTreeWidget;
+
+    void setHint(const QString& hint)
+    {
+        m_hint = hint;
+        viewport()->update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QTreeWidget::paintEvent(event);
+        if (topLevelItemCount() != 0)
+            return;
+        QPainter painter(viewport());
+        painter.setPen(palette().color(QPalette::PlaceholderText));
+        painter.drawText(viewport()->rect().adjusted(12, 8, -12, -8), Qt::AlignCenter | Qt::TextWordWrap, m_hint);
+    }
+
+private:
+    QString m_hint;
+};
 
 std::optional<AddOnResult> changeAddOn(QWidget* parent, const AddOnTools& tools, const std::filesystem::path& install,
                                        const std::filesystem::path& place)
@@ -140,6 +233,10 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     m_pages->addTab(buildNew(), tr("New Add-on"));
     m_pages->addTab(m_pictures, tr("Preview Picture"));
     connect(m_pictures, &AddOnPicturePage::saved, this, &AddOnWindow::showSaved);
+    // Both pages have one place for what cars mirror.
+    connect(&m_style->reflections(), &ReflectionsField::changed, this, [this] { m_pictures->style().reflections().setReflections(m_style->reflections().reflections()); });
+    connect(&m_pictures->style().reflections(), &ReflectionsField::changed, this,
+            [this] { m_style->reflections().setReflections(m_pictures->style().reflections().reflections()); });
     connect(m_pages, &QTabWidget::currentChanged, this, [this](int page) {
         if (page == 2)
             loadStarts();
@@ -276,7 +373,7 @@ QWidget* AddOnWindow::buildList()
     return page;
 }
 
-AddOnWindow::Form AddOnWindow::addForm(QWidget* page, QFormLayout* layout)
+AddOnWindow::Form AddOnWindow::addForm(QWidget* page, QFormLayout* layout, bool asFile)
 {
     Form form{new QLineEdit(page), new QRadioButton(tr("A &folder"), page), new QRadioButton(page)}; // (what they say: setSession)
     form.destination->setAccessibleName(tr("Destination"));
@@ -294,9 +391,10 @@ AddOnWindow::Form AddOnWindow::addForm(QWidget* page, QFormLayout* layout)
     auto* group = new QButtonGroup(page);
     group->addButton(form.folder);
     group->addButton(form.file);
-    form.folder->setChecked(true);
-    layout->addRow(tr("Make:"), form.folder);
-    layout->addRow(QString(), form.file);
+    QRadioButton* const usual = asFile ? form.file : form.folder;
+    usual->setChecked(true);
+    layout->addRow(tr("Make:"), usual);
+    layout->addRow(QString(), asFile ? form.folder : form.file);
     return form;
 }
 
@@ -304,22 +402,36 @@ QWidget* AddOnWindow::buildConverter()
 {
     auto* page = new QWidget(m_pages);
     m_aboutConverting = wrappingLabel(page);
-    m_file = new QLineEdit(page);
-    m_file->setAccessibleName(tr("File"));
-    m_file->setClearButtonEnabled(true);
-    connect(m_file, &QLineEdit::textChanged, this, &AddOnWindow::updateButtons);
-    auto* browse = new QPushButton(tr("&Browse…"), page);
-    connect(browse, &QPushButton::clicked, this, &AddOnWindow::chooseConvertible);
+    m_files = new FileList(page);
+    m_files->setAccessibleName(tr("Files"));
+    m_files->setColumnCount(2); // the file, and why it couldn't be converted
+    m_files->setHeaderHidden(true);
+    m_files->setRootIsDecorated(false);
+    m_files->setAlternatingRowColors(true);
+    m_files->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_files->header()->setStretchLastSection(true);
+    m_files->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    connect(m_files, &QTreeWidget::itemSelectionChanged, this, &AddOnWindow::updateButtons);
+    auto* add = new QPushButton(tr("&Add…"), page);
+    connect(add, &QPushButton::clicked, this, &AddOnWindow::chooseConvertible);
+    m_remove = new QPushButton(tr("Re&move"), page);
+    m_remove->setToolTip(tr("Takes the chosen files off this list"));
+    connect(m_remove, &QPushButton::clicked, this, &AddOnWindow::removeConvertible);
+    connect(new QShortcut(QKeySequence::Delete, m_files, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &AddOnWindow::removeConvertible);
+    auto* besides = new QVBoxLayout;
+    besides->addWidget(add);
+    besides->addWidget(m_remove);
+    besides->addStretch(1);
     auto* files = new QHBoxLayout;
-    files->addWidget(m_file, 1);
-    files->addWidget(browse);
+    files->addWidget(m_files, 1);
+    files->addLayout(besides);
     auto* form = new QFormLayout;
-    form->addRow(tr("File:"), files);
-    m_paint = new PaintField(page);
-    form->addRow(tr("Preview paint:"), m_paint);
-    m_convertedForm = addForm(page, form);
+    form->addRow(tr("Files:"), files);
+    m_style = new StyleField(page);
+    form->addRow(tr("Preview paint:"), m_style);
+    m_convertedForm = addForm(page, form, /*asFile=*/true);
     m_convert = new QPushButton(tr("&Convert"), page);
-    connect(m_convert, &QPushButton::clicked, this, &AddOnWindow::convertFile);
+    connect(m_convert, &QPushButton::clicked, this, &AddOnWindow::convertFiles);
 
     auto* row = new QHBoxLayout;
     row->addStretch(1);
@@ -327,8 +439,7 @@ QWidget* AddOnWindow::buildConverter()
     auto* layout = new QVBoxLayout(page);
     layout->addWidget(m_aboutConverting);
     layout->addSpacing(8);
-    layout->addLayout(form);
-    layout->addStretch(1);
+    layout->addLayout(form, 1);
     layout->addLayout(row);
     return page;
 }
@@ -366,7 +477,7 @@ QWidget* AddOnWindow::buildNew()
     auto* form = new QFormLayout;
     form->addRow(tr("Name:"), m_name);
     form->addRow(tr("Base model:"), choice);
-    m_newForm = addForm(page, form);
+    m_newForm = addForm(page, form, /*asFile=*/false);
     m_create = new QPushButton(tr("C&reate"), page);
     connect(m_create, &QPushButton::clicked, this, &AddOnWindow::create);
 
@@ -424,7 +535,7 @@ void AddOnWindow::setSession(std::shared_ptr<Session> session)
     m_pages->setTabVisible(3, m_tools->hasPortraits());
     m_pictures->setGame(m_tools, m_install, m_session->source);
     m_aboutConverting->setText(toQString(m_tools->aboutConverting()));
-    m_file->setPlaceholderText(tr("Choose a file (%1), or drop it here").arg(endings.join(QStringLiteral(", "))));
+    m_files->setHint(tr("Drop %1 files here, or a folder with them").arg(endings.join(QStringLiteral(", "))));
     refreshList();
     updateButtons();
     if (m_pages->currentIndex() == 2)
@@ -445,11 +556,12 @@ void AddOnWindow::showPage(int page)
     m_pages->setCurrentIndex(page);
 }
 
-void AddOnWindow::takePicture(const std::filesystem::path& place, const QString& paint)
+void AddOnWindow::takePicture(const std::filesystem::path& place, const QString& paint, const Reflections& reflections)
 {
     showPage(3);
     if (const QColor colour(paint); colour.isValid())
-        m_pictures->setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
+        m_pictures->style().paint().setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
+    m_pictures->style().reflections().setReflections(reflections);
     m_pictures->choose(place);
 }
 
@@ -520,10 +632,47 @@ void AddOnWindow::chooseFile()
 
 // ---- making new ones ------------------------------------------------------------------------------------------
 
-void AddOnWindow::convert(const std::filesystem::path& file)
+void AddOnWindow::convert(const std::vector<std::filesystem::path>& places)
 {
-    m_file->setText(nativePath(file));
     showPage(1);
+    const auto isListed = [this](const QString& place) {
+        for (int i = 0; i < m_files->topLevelItemCount(); ++i)
+            if (m_files->topLevelItem(i)->data(0, kPlaceRole).toString().compare(place, Qt::CaseInsensitive) == 0)
+                return true;
+        return false;
+    };
+    std::vector<std::filesystem::path> files;
+    for (const std::filesystem::path& place : places) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(place, ec)) {
+            files.push_back(place);
+            continue;
+        }
+        for (std::filesystem::recursive_directory_iterator it(place, std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+            if (std::error_code other; it->is_regular_file(other) && isConvertible(it->path()))
+                files.push_back(it->path());
+    }
+    for (const std::filesystem::path& file : files) {
+        const QString place = toQString(file.lexically_normal());
+        if (isListed(place))
+            continue;
+        auto* item = new QTreeWidgetItem(m_files, {toQString(file.filename())});
+        item->setIcon(0, icons::archive());
+        item->setData(0, kPlaceRole, place);
+        item->setToolTip(0, QDir::toNativeSeparators(place));
+    }
+    updateButtons();
+}
+
+bool AddOnWindow::isConvertible(const std::filesystem::path& file) const
+{
+    return m_tools && std::ranges::contains(m_tools->convertible(), extensionOf(file));
+}
+
+void AddOnWindow::removeConvertible()
+{
+    qDeleteAll(m_files->selectedItems());
+    updateButtons();
 }
 
 void AddOnWindow::chooseConvertible()
@@ -534,12 +683,15 @@ void AddOnWindow::chooseConvertible()
     for (const std::string& ending : m_tools->convertible())
         patterns << QStringLiteral("*.") + toQString(ending);
     QSettings settings;
-    const QString file = QFileDialog::getOpenFileName(this, tr("Convert a File"), settings.value("paths/lastArchiveDir").toString(),
-                                                      tr("Files that can be converted (%1)").arg(patterns.join(QLatin1Char(' '))));
-    if (file.isEmpty())
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Convert Files"), settings.value("paths/lastArchiveDir").toString(),
+                                                            tr("Files that can be converted (%1)").arg(patterns.join(QLatin1Char(' '))));
+    if (files.isEmpty())
         return;
-    settings.setValue("paths/lastArchiveDir", QFileInfo(file).absolutePath());
-    m_file->setText(QDir::toNativeSeparators(file));
+    settings.setValue("paths/lastArchiveDir", QFileInfo(files.front()).absolutePath());
+    std::vector<std::filesystem::path> places;
+    for (const QString& file : files)
+        places.push_back(toPath(file));
+    convert(places);
 }
 
 void AddOnWindow::loadStarts()
@@ -660,51 +812,119 @@ void AddOnWindow::updateButtons()
     const auto isReady = [this](const Form& form) { return !m_install.empty() && (m_isOpen || (form.destination && !form.destination->text().trimmed().isEmpty())); };
     if (!m_create)
         return; // (the pages are being built)
-    m_convert->setEnabled(isReady(m_convertedForm) && QFileInfo(m_file->text().trimmed()).isFile());
+    const int files = m_files->topLevelItemCount();
+    m_convert->setEnabled(isReady(m_convertedForm) && files > 0);
+    m_convert->setText(files > 1 ? tr("&Convert %1 Files").arg(files) : tr("&Convert"));
+    m_remove->setEnabled(!m_files->selectedItems().isEmpty());
     const QTreeWidgetItem* start = m_starts->currentItem();
     m_create->setEnabled(isReady(m_newForm) && !m_name->text().trimmed().isEmpty() && start && start->data(0, kStartRole).isValid());
 }
 
-void AddOnWindow::make(const QString& title, const Form& form,
-                       std::function<Result<AddOnResult>(const AddOnTarget& to, const AddOnTools::Progress& progress)> job)
+std::optional<AddOnTarget> AddOnWindow::targetOf(const Form& form)
 {
     const QString chosen = form.destination->text().trimmed();
     const std::filesystem::path folder = chosen.isEmpty() ? m_tools->folder(m_install) : toPath(QDir::fromNativeSeparators(chosen));
-    if (!folder.is_absolute()) {
-        QMessageBox::warning(this, windowName(), tr("The destination has to be a whole path, such as %1").arg(nativePath(m_tools->folder(m_install))));
-        return;
-    }
-    const bool asFile = form.file->isChecked();
-    const auto result = runAndReplace(this, title, [&](bool replace, const AddOnTools::Progress& progress) {
-        return job(AddOnTarget{folder, asFile, replace ? AddOnRemover(throwAway) : AddOnRemover()}, progress);
-    });
-    if (result)
-        showResult(*result, {});
-    refreshList();
+    if (folder.is_absolute())
+        return AddOnTarget{folder, form.file->isChecked(), {}};
+    QMessageBox::warning(this, windowName(), tr("The destination has to be a whole path, such as %1").arg(nativePath(m_tools->folder(m_install))));
+    return std::nullopt;
 }
 
-void AddOnWindow::convertFile()
+void AddOnWindow::convertFiles()
 {
-    if (!m_tools)
+    const int count = m_files->topLevelItemCount();
+    const auto to = m_tools && count > 0 ? targetOf(m_convertedForm) : std::nullopt;
+    if (!to)
         return;
-    const std::filesystem::path file = toPath(QDir::fromNativeSeparators(m_file->text().trimmed()));
-    make(tr("Converting %1…").arg(toQString(file.filename())), m_convertedForm,
-         [tools = m_tools, install = m_install, file, paint = m_paint->paint()](const AddOnTarget& to, const AddOnTools::Progress& progress) {
-             return tools->convert(install, file, to, paint, progress);
-         });
+    std::vector<QTreeWidgetItem*> items;
+    for (int i = 0; i < count; ++i) {
+        items.push_back(m_files->topLevelItem(i));
+        items.back()->setText(1, {});
+        items.back()->setIcon(1, {});
+    }
+    std::vector<AddOnResult> made;
+    int failed = 0;
+    bool isCancelled = false;
+    std::optional<Existing> forAll; ///< What he said for all that are there already.
+    {
+        JobWindow jobs(this, count);
+        for (int i = 0; i < count && !isCancelled && !jobs.isStopped(); ++i) {
+            const std::filesystem::path file = toPath(items[static_cast<std::size_t>(i)]->data(0, kPlaceRole).toString());
+            const auto convert = [&](bool replace) {
+                return jobs.run(tr("Converting %1…").arg(toQString(file.filename())),
+                                [tools = m_tools, install = m_install, file, style = m_style->style(),
+                                 target = AddOnTarget{to->folder, to->packed, replace ? AddOnRemover(throwAway) : AddOnRemover()}](const AddOnTools::Progress& progress) {
+                                    return tools->convert(install, file, target, style(), progress);
+                                }, i);
+            };
+            auto result = convert(forAll == Existing::Replace);
+            if (!result && result.error().code == ErrorCode::Exists && !forAll) {
+                bool isForAll = false;
+                const Existing wanted = askAboutExisting(jobs.isVisible() ? static_cast<QWidget*>(&jobs) : this, result.error().message, count > 1 ? &isForAll : nullptr);
+                if (isForAll)
+                    forAll = wanted;
+                isCancelled = wanted == Existing::Cancel;
+                if (wanted == Existing::Replace)
+                    result = convert(true);
+            }
+            QTreeWidgetItem* const item = items[static_cast<std::size_t>(i)];
+            if (result) { // the list is what is still to be done
+                made.push_back(std::move(*result));
+                delete item;
+            } else if (!isCancelled) {
+                ++failed;
+                item->setText(1, toQString(result.error().message));
+                item->setToolTip(1, item->text(1));
+                item->setIcon(1, style()->standardIcon(QStyle::SP_MessageBoxWarning));
+            }
+        }
+    }
+    updateButtons();
+    showResults(made, failed);
+    refreshList();
 }
 
 void AddOnWindow::create()
 {
     const QTreeWidgetItem* start = m_starts->currentItem();
-    if (!m_tools || !start)
+    const auto to = m_tools && start ? targetOf(m_newForm) : std::nullopt;
+    if (!to)
         return;
     const QString name = m_name->text().trimmed();
-    make(tr("Making %1…").arg(name), m_newForm,
-         [tools = m_tools, install = m_install, id = start->data(0, kStartRole).toString().toStdString(),
-          called = name.toStdString()](const AddOnTarget& to, const AddOnTools::Progress& progress) {
-             return tools->create(install, id, called, to, progress);
-         });
+    const auto result = runAndReplace(this, tr("Making %1…").arg(name),
+                                      [tools = m_tools, install = m_install, id = start->data(0, kStartRole).toString().toStdString(), called = name.toStdString(),
+                                       to = *to](bool replace, const AddOnTools::Progress& progress) {
+                                          return tools->create(install, id, called, {to.folder, to.packed, replace ? AddOnRemover(throwAway) : AddOnRemover()}, progress);
+                                      });
+    if (result)
+        showResult(*result, {});
+    refreshList();
+}
+
+void AddOnWindow::showResults(const std::vector<AddOnResult>& made, int failed)
+{
+    if (made.size() == 1 && failed == 0) {
+        showResult(made.front(), {});
+        return;
+    }
+    QString text, notes;
+    if (!made.empty())
+        text = made.size() == 1 ? tr("<b>One add-on</b> is ready.") : tr("<b>%1 add-ons</b> are ready.").arg(made.size());
+    if (failed > 0)
+        text += QLatin1Char(' ') + (failed == 1 ? tr("One file couldn't be converted: the list says why.") : tr("%1 files couldn't be converted: the list says why.").arg(failed));
+    for (const AddOnResult& result : made)
+        for (const std::string& note : result.notes)
+            notes += QStringLiteral("<p><b>%1</b><br>%2.</p>").arg(toQString(result.path.filename()).toHtmlEscaped(), toQString(note).toHtmlEscaped());
+    m_result->setText(text.trimmed());
+    m_result->setToolTip(notes);
+    if (made.empty())
+        return;
+    m_made = made.back().path;
+    m_show->show();
+    m_reveal->show();
+    m_hasStarts = false; // they are something to start from, too
+    for (const AddOnResult& result : made)
+        emit changed(result.path, {});
 }
 
 void AddOnWindow::showResult(const AddOnResult& result, const std::filesystem::path& from)
@@ -714,6 +934,7 @@ void AddOnWindow::showResult(const AddOnResult& result, const std::filesystem::p
     for (const std::string& note : result.notes)
         text += QStringLiteral("<br>") + toQString(note).toHtmlEscaped() + QLatin1Char('.');
     m_result->setText(text);
+    m_result->setToolTip({});
     m_show->show();
     m_reveal->show();
     m_hasStarts = false; // it is something to start from, too
@@ -729,6 +950,7 @@ void AddOnWindow::showSaved(const std::filesystem::path& path, const std::filesy
     if (!kept.empty())
         text += QStringLiteral("<br>") + tr("The first one is kept: %1").arg(nativePath(kept).toHtmlEscaped());
     m_result->setText(text);
+    m_result->setToolTip({});
     m_show->show();
     m_reveal->show();
     emit changed(path, {});
@@ -738,21 +960,27 @@ void AddOnWindow::showSaved(const std::filesystem::path& path, const std::filesy
 
 void AddOnWindow::dragEnterEvent(QDragEnterEvent* event)
 {
-    const QList<QUrl> files = event->mimeData()->urls();
-    if (m_tools && files.size() == 1 && files.front().isLocalFile())
+    const auto files = localFiles(event->mimeData());
+    const auto isWanted = [this](const std::filesystem::path& file) { return isConvertible(file) || m_pages->currentIndex() == 1; };
+    if (m_tools && (files.size() == 1 || std::ranges::any_of(files, isWanted)))
         event->acceptProposedAction();
 }
 
 void AddOnWindow::dropEvent(QDropEvent* event)
 {
-    const QList<QUrl> files = event->mimeData()->urls();
-    if (!m_tools || files.isEmpty())
+    const auto files = localFiles(event->mimeData());
+    if (!m_tools || files.empty())
         return;
-    const std::filesystem::path file = toPath(files.front().toLocalFile());
     event->acceptProposedAction();
+    std::vector<std::filesystem::path> toConvert; // (a folder means what is in it, on the page for that)
+    std::ranges::copy_if(files, std::back_inserter(toConvert), [this](const std::filesystem::path& file) {
+        std::error_code ec;
+        return isConvertible(file) || (m_pages->currentIndex() == 1 && std::filesystem::is_directory(file, ec));
+    });
+    const std::filesystem::path& file = files.front();
     // (not at once: the other program is waiting)
-    if (std::ranges::contains(m_tools->convertible(), extensionOf(file))) {
-        convert(file);
+    if (!toConvert.empty()) {
+        convert(toConvert);
     } else if (m_pages->currentIndex() == 2) {
         QMetaObject::invokeMethod(this, [this, file] { addStart(file); }, Qt::QueuedConnection);
     } else if (m_pages->currentIndex() == 3) {

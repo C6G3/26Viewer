@@ -1,5 +1,6 @@
 #pragma once
 
+#include "viewer/core/Environment.hpp"
 #include "viewer/core/Error.hpp"
 #include "viewer/core/Image.hpp"
 
@@ -54,6 +55,12 @@ struct AddOnStart {
 /// The colour of a car in a picture (0xRRGGBB). Nothing: the one it has.
 using AddOnPaint = std::optional<std::uint32_t>;
 
+/// How the picture of a car for the game's menus is taken.
+struct PortraitStyle {
+    AddOnPaint paint = {};
+    std::shared_ptr<const Environment> around = {}; ///< What paint, glass and chrome mirror. Nothing: Environment::street().
+};
+
 /// An add-on that has its picture for the game's menus taken again.
 class AddOnPortrait {
 public:
@@ -63,7 +70,7 @@ public:
     /// The colour it has in the game at first. Nothing: it can't be painted there, its colours are a part of it.
     [[nodiscard]] virtual AddOnPaint ownPaint() const noexcept = 0;
     /// A new picture. This takes a moment, and the add-on stays as it is.
-    [[nodiscard]] virtual Image take(AddOnPaint paint) const = 0;
+    [[nodiscard]] virtual Image take(const PortraitStyle& style) const = 0;
     /// Puts a picture into the add-on, in the place of the one it has. The file with that one is kept in the folder "backup"
     /// of the game, or next to the add-on. Returns where.
     [[nodiscard]] virtual Result<std::filesystem::path> save(const Image& picture) = 0;
@@ -99,12 +106,12 @@ public:
     [[nodiscard]] virtual std::vector<std::string> convertible() const { return {}; }
     /// What that is, in a sentence for the user.
     [[nodiscard]] virtual std::string aboutConverting() const { return {}; }
-    /// Makes an add-on of such a file, under its name. The game has to be there: parts of it can be the game's. `paint` is for
+    /// Makes an add-on of such a file, under its name. The game has to be there: parts of it can be the game's. `style` is for
     /// its picture in the menus.
     [[nodiscard]] virtual Result<AddOnResult> convert(const std::filesystem::path& install, const std::filesystem::path& from,
-                                                      const AddOnTarget& to, AddOnPaint paint = {}, const Progress& progress = {}) const
+                                                      const AddOnTarget& to, const PortraitStyle& style = {}, const Progress& progress = {}) const
     {
-        (void)install, (void)from, (void)to, (void)paint, (void)progress;
+        (void)install, (void)from, (void)to, (void)style, (void)progress;
         return fail(ErrorCode::Unsupported, "this game's add-ons can't be made of other files");
     }
 

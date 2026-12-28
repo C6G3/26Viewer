@@ -64,6 +64,13 @@ Some files in an archive can't hold just anything: a `.blurcar` with a mistake i
 `Archive::refusal(index, data)` says so beforehand, and `replace()` and `change()` refuse the same. The text editor
 shows the reason and goes to the line it names.
 
+### What shiny things mirror
+
+`Environment` (core) is a panorama as the six sides of a cube, for the 3D view and for the pictures of cars alike; `Environment::named()` gives the
+ones that are built in, or reads a picture. It keeps two sets of smaller sides. `side()` is blurred more with every level, for surfaces that are
+rough. `clearSide()` is only smaller, for mirrors that are far away. They mustn't be mixed up: the least blur of the first set is already wider than
+a pixel, and with it all reflections fade away as soon as one zooms out. In the app the choice is a `Reflections` (`Reflections.hpp`).
+
 ### Add-ons: something new beside the game's own
 
 `Game::addOnTools()` is null for most games. For the others, `core/AddOns.hpp` says what a front end can offer: `list()` and `look()` (is this
@@ -76,7 +83,8 @@ Recycle Bin (`Trash`). A new one is written under another name first and takes i
 the user expects of packing: afterwards there is one of it.
 
 Blur's (`src/games/blur`): `AddOns` is packing, `AddOnCar` converting and creating, `AddOnCopy` an add-on made of another one, `AddOnTexts` the
-files that explain themselves, `AddOnPicture` the picture taken again. `CarPicture` draws it, without a graphics card. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
+files that explain themselves, `AddOnPicture` the picture taken again. `CarPicture` draws it, without a graphics card: its colour and what it mirrors come
+as a `PortraitStyle`. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
 `filesOf()` makes the files of it. `GameFiles` reads an installed game without the whole of it being open. `FlaskValues` reads and writes
 records of the data tables as JSON, or gives a whole table other names without touching the rest (`renamedFlask`: for records in which
 several fields point at one thing, which values can't say). `CarModel` changes 3D models, over `SceneStream`, which writes every scene of

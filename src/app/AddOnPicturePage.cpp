@@ -65,7 +65,6 @@ PaintField::PaintField(QWidget* parent) : QWidget(parent), m_choose(new QPushBut
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_choose);
     layout->addWidget(m_reset);
-    layout->addStretch(1);
     setFocusProxy(m_choose);
     refresh();
 }
@@ -114,10 +113,36 @@ void PaintField::refresh()
     m_reset->setVisible(m_paint.has_value());
 }
 
+// ---- and what it mirrors -------------------------------------------------------------------------------------
+
+StyleField::StyleField(QWidget* parent) : QWidget(parent), m_paint(new PaintField(this)), m_reflections(new ReflectionsField(this))
+{
+    auto* label = new QLabel(tr("Re&flections:"), this);
+    label->setBuddy(m_reflections);
+    auto* layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(m_paint);
+    layout->addSpacing(16);
+    layout->addWidget(label);
+    layout->addWidget(m_reflections);
+    layout->addStretch(1);
+    setFocusProxy(m_paint);
+    connect(m_paint, &PaintField::changed, this, &StyleField::changed);
+    connect(m_reflections, &ReflectionsField::changed, this, &StyleField::changed);
+}
+
+std::function<PortraitStyle()> StyleField::style() const
+{
+    return [paint = m_paint->paint(), which = m_reflections->reflections()] {
+        const auto around = loadReflections(which);
+        return PortraitStyle{paint, around ? *around : nullptr}; // (a picture that is gone since the last time: outdoors then)
+    };
+}
+
 // ---- the page ------------------------------------------------------------------------------------------------
 
 AddOnPicturePage::AddOnPicturePage(QWidget* parent)
-    : QWidget(parent), m_list(new QComboBox(this)), m_paint(new PaintField(this)), m_nowFrame(new QLabel(this)), m_newFrame(new QLabel(this)),
+    : QWidget(parent), m_list(new QComboBox(this)), m_style(new StyleField(this)), m_nowFrame(new QLabel(this)), m_newFrame(new QLabel(this)),
       m_state(new QLabel(this)), m_recapture(new QPushButton(tr("&Recapture"), this))
 {
     auto* about = new QLabel(tr("Take a new preview picture of an add-on for the game's menu"), this);
@@ -136,8 +161,8 @@ AddOnPicturePage::AddOnPicturePage(QWidget* parent)
     choice->addWidget(browse);
     auto* form = new QFormLayout;
     form->addRow(tr("Addon:"), choice);
-    form->addRow(tr("Paint:"), m_paint);
-    connect(m_paint, &PaintField::changed, this, &AddOnPicturePage::take);
+    form->addRow(tr("Paint:"), m_style);
+    connect(m_style, &StyleField::changed, this, &AddOnPicturePage::take);
 
     auto* pictures = new QGridLayout;
     pictures->setColumnStretch(0, 1);
@@ -183,7 +208,7 @@ void AddOnPicturePage::setGame(const AddOnTools* tools, const std::filesystem::p
         m_portrait.reset();
         m_place.clear();
         m_new = {};
-        m_paint->setOwn({});
+        m_style->paint().setOwn({});
         show(m_nowFrame, {});
         show(m_newFrame, {});
         say({});
@@ -218,8 +243,6 @@ void AddOnPicturePage::showEvent(QShowEvent* event)
     if (m_place.empty() && m_list->count() == 1) // there is nothing to choose
         choose(toPath(m_list->itemData(0).toString()));
 }
-
-void AddOnPicturePage::setPaint(AddOnPaint paint) { m_paint->setPaint(paint); }
 
 void AddOnPicturePage::chooseFolder()
 {
@@ -273,12 +296,12 @@ void AddOnPicturePage::open()
                          return;
                      m_isBusy = false;
                      if (!opened) {
-                         m_paint->setOwn({});
+                         m_style->paint().setOwn({});
                          say(tr("Its picture can't be taken: %1").arg(toQString(opened.error().message)));
                          return;
                      }
                      m_portrait = std::move(*opened);
-                     m_paint->setOwn(m_portrait->ownPaint());
+                     m_style->paint().setOwn(m_portrait->ownPaint());
                      show(m_nowFrame, m_portrait->now());
                      take();
                  });
@@ -290,7 +313,7 @@ void AddOnPicturePage::take()
         return;
     m_isBusy = true;
     say(tr("Taking the picture…"));
-    inBackground(this, [portrait = m_portrait, paint = m_paint->paint()] { return portrait->take(paint); },
+    inBackground(this, [portrait = m_portrait, style = m_style->style()] { return portrait->take(style()); },
                  [this, round = ++m_round](Image picture) {
                      if (round != m_round)
                          return;

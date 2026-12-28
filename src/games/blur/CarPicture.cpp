@@ -3,7 +3,6 @@
 #include "CarModel.hpp"
 #include "MeshBuilder.hpp"
 
-#include "viewer/core/Environment.hpp"
 #include "viewer/core/FileTypes.hpp"
 
 #include <algorithm>
@@ -32,9 +31,12 @@ constexpr float kThroughWindow = 0.28f, kThroughCover = 0.85f; ///< How much one
 /// Thin things have a back of their own in the same place, which the game doesn't draw: here it is this much further away.
 constexpr float kBehind = 1.0005f;
 constexpr Vec kPlainPaint{0.05f, 0.23f, 0.62f}; ///< As light.
-/// The street around the car, turned so that its trees are in the windscreen, and a little darker than in the open: a bright
-/// sky in all of the glass and paint would leave no colour in them.
-constexpr float kTurnedCos = 0.5f, kTurnedSin = -0.8660254f, kDaylight = 0.8f, kMirrored = 0.7f;
+/// What is around the car is a little darker than in the 3D view: a bright sky in all of the glass and paint would leave no
+/// colour in them.
+constexpr float kDaylight = 0.8f, kMirrored = 0.7f;
+/// How far it is turned, as cosine and sine: the trees of the street are in the windscreen then, and the lamps of the studio at its
+/// edge. A picture that somebody brings along stands as in the 3D view.
+constexpr std::array<float, 2> kStreetTurned{0.5f, -0.8660254f}, kStudioTurned{0, 1}, kNotTurned{1, 0};
 
 Vec operator*(const Vec& a, float s) noexcept { return {a[0] * s, a[1] * s, a[2] * s}; }
 Vec operator+(const Vec& a, const Vec& b) noexcept { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
@@ -83,8 +85,10 @@ struct Look {
 
 class Painter {
 public:
-    Painter(const Mesh& car, std::optional<std::uint32_t> paint, std::uint32_t size)
-        : m_car(car), m_paint(lightOf(paint)), m_size(size * kFiner), m_depth(std::size_t{m_size} * m_size, 1e30f), m_light(m_depth.size()), m_solid(m_depth.size())
+    Painter(const Mesh& car, std::optional<std::uint32_t> paint, const Environment& around, std::uint32_t size)
+        : m_car(car), m_paint(lightOf(paint)), m_around(around),
+          m_turned(&around == &Environment::street() ? kStreetTurned : &around == &Environment::studio() ? kStudioTurned : kNotTurned),
+          m_size(size * kFiner), m_depth(std::size_t{m_size} * m_size, 1e30f), m_light(m_depth.size()), m_solid(m_depth.size())
     {
         for (std::size_t i = 0; i < m_fromScreen.size(); ++i)
             m_fromScreen[i] = toLight(static_cast<float>(i) / 255);
@@ -333,7 +337,7 @@ private:
         }
     }
 
-    /// What one sees of a surface with the street around it: nearly as in the 3D view (ModelView.cpp, "litBySurroundings").
+    /// What one sees of a surface: nearly as in the 3D view (ModelView.cpp, "litBySurroundings").
     Vec shaded(const Vec& point, Vec facing, const Vec& colour, const mesh::Shine& shine, float open) const noexcept
     {
         const Vec back = unit(m_eye - point);
@@ -341,8 +345,8 @@ private:
             facing = facing * -1;
         const float straight = std::clamp(dot(facing, back), 0.0f, 1.0f);
         const Vec there = facing * (2 * straight) - back;
-        const auto around = [](const Vec& d) { // (Blur has its x the other way)
-            return Environment::Direction{-d[0] * kTurnedCos + d[2] * kTurnedSin, d[1], d[0] * kTurnedSin + d[2] * kTurnedCos};
+        const auto around = [turned = m_turned](const Vec& d) { // (Blur has its x the other way)
+            return Environment::Direction{-d[0] * turned[0] + d[2] * turned[1], d[1], d[0] * turned[1] + d[2] * turned[0]};
         };
         const float reach = (0.1f + 0.9f * std::min(straight * 10, 1.0f)) * open;
         const float share = shine.straight + (shine.flat - shine.straight) * std::pow(1 - straight, shine.falloff);
@@ -364,9 +368,10 @@ private:
 
     const Mesh& m_car;
     std::optional<Vec> m_paint;
+    const Environment& m_around;
+    std::array<float, 2> m_turned;
     std::set<const Mesh::Part*> m_painted;
     std::vector<const Mesh::Part*> m_owners; ///< What one sees at each place, while that is asked.
-    const Environment& m_around = Environment::street();
     std::uint32_t m_size;
     std::vector<float> m_depth;
     std::vector<Vec> m_light;
@@ -380,7 +385,10 @@ private:
 
 } // namespace
 
-Image pictureOfCar(const Mesh& car, std::optional<std::uint32_t> paint, std::uint32_t size) { return Painter(car, paint, size).draw(size); }
+Image pictureOfCar(const Mesh& car, std::optional<std::uint32_t> paint, const Environment* around, std::uint32_t size)
+{
+    return Painter(car, paint, around ? *around : Environment::street(), size).draw(size);
+}
 
 bool isPaintable(const Mesh& car)
 {

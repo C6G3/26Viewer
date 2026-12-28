@@ -1,10 +1,13 @@
 #pragma once
 
+#include "Reflections.hpp"
+
 #include "viewer/core/AddOns.hpp"
 
 #include <QWidget>
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -40,6 +43,25 @@ private:
     QToolButton* m_reset;
 };
 
+/// Everything that one can choose about the picture of a car, in a row.
+class StyleField : public QWidget {
+    Q_OBJECT
+public:
+    explicit StyleField(QWidget* parent = nullptr);
+
+    [[nodiscard]] PaintField& paint() const noexcept { return *m_paint; }
+    [[nodiscard]] ReflectionsField& reflections() const noexcept { return *m_reflections; }
+    /// What is chosen now. The function is for a worker thread: it may have to read a picture.
+    [[nodiscard]] std::function<PortraitStyle()> style() const;
+
+signals:
+    void changed();
+
+private:
+    PaintField* m_paint;
+    ReflectionsField* m_reflections;
+};
+
 /// Addon Tools > Preview Picture: takes the picture that the game's menus show of an add-on again, in any paint.
 class AddOnPicturePage : public QWidget {
     Q_OBJECT
@@ -53,7 +75,7 @@ public:
     void refreshList();
     /// Takes the picture of this one, wherever it is.
     void choose(const std::filesystem::path& place);
-    void setPaint(AddOnPaint paint);
+    [[nodiscard]] StyleField& style() const noexcept { return *m_style; }
 
 signals:
     /// There is a new picture in the add-on at `path`. The file with the first one is at `kept`.
@@ -81,7 +103,7 @@ private:
     bool m_isBusy = false;
 
     QComboBox* m_list;
-    PaintField* m_paint;
+    StyleField* m_style;
     QLabel* m_nowFrame;
     QLabel* m_newFrame;
     QLabel* m_state;

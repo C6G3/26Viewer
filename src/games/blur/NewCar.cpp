@@ -184,13 +184,17 @@ Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const st
         return std::unexpected(rims.error());
     car.rims = std::move(*rims);
     car.badge = menuPicture(game, car.builder["UiTexture"].asString());
-    if (const auto seen = gameCarOnWheels(car.donor, kPaintInPictures, game.context()))
-        car.picture = pictureOfCar(*seen);
     if (auto rev = showroomRev(game, car.car)) {
         car.showroom = std::move(*rev);
         car.facts.rev = "the game's sounds for the engine " + car.facts.engine;
     }
     return car;
+}
+
+Image pictureOfStart(const GameFiles& game, const NewCar& car)
+{
+    const auto seen = gameCarOnWheels(car.donor, kPaintInPictures, game.context());
+    return seen ? pictureOfCar(*seen) : Image();
 }
 
 Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game)

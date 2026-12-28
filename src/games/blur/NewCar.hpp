@@ -50,8 +50,10 @@ struct NewCar {
     AddOnCarFacts facts; ///< For the texts in it. Its name and its key are filled in by filesOf().
 };
 
-/// A car like this one of the game ("Dodge_ViperACR_Stock"), with another name.
+/// A car like this one of the game ("Dodge_ViperACR_Stock"), with another name. Only its picture isn't taken yet.
 [[nodiscard]] Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const std::string& name);
+/// The picture of one that still looks like that. (This takes as long as everything else together.)
+[[nodiscard]] Image pictureOfStart(const GameFiles& game, const NewCar& car);
 
 /// The files of its add-on, with those that explain themselves (AddOnTexts.hpp).
 [[nodiscard]] Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game);

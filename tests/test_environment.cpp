@@ -5,13 +5,16 @@
 #include "viewer/core/Environment.hpp"
 #include "viewer/core/Image.hpp"
 #include "viewer/core/Mesh.hpp"
+#include "viewer/core/RandomAccessFile.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <span>
 
 using namespace viewer;
 using Catch::Approx;
@@ -70,6 +73,25 @@ TEST_CASE("A lamp lights what faces it, and rough surfaces mirror it as a wide g
     CHECK(lamp.mirrored(kRight, 0)[0] > 10 * lamp.mirrored(beside, 0)[0]);
     CHECK(lamp.mirrored(kRight, 0.6f)[0] < lamp.mirrored(kRight, 0)[0]);
     CHECK(lamp.mirrored(beside, 0.6f)[0] > 1.2f * lamp.mirrored(beside, 0)[0]);
+}
+
+TEST_CASE("A mirror far away shows as much and as sharply")
+{
+    // Stripes of light and dark. For rough surfaces they run into each other, in the smaller sides they only get smaller.
+    const Environment stripes([](const Direction& d) { return std::sin(24 * d[1]) > 0 ? Light{2, 2, 2} : Light{0, 0, 0}; });
+    const auto contrast = [](std::span<const Light> side) {
+        const auto [least, most] = std::ranges::minmax(side, {}, [](const Light& light) { return light[1]; });
+        return most[1] - least[1];
+    };
+    CHECK(stripes.clearSide(0, 4).data() == stripes.side(0, 4).data());
+    CHECK(contrast(stripes.clearSide(3, 4)) > 0.9f * contrast(stripes.side(0, 4)));
+    CHECK(contrast(stripes.side(3, 4)) < 0.6f * contrast(stripes.side(0, 4)));
+    for (std::size_t level = 1; level < Environment::kLevels; ++level) {
+        const auto from = stripes.clearSide(level - 1, 2), to = stripes.clearSide(level, 2);
+        const std::size_t width = Environment::widthOf(level);
+        REQUIRE(to.size() == width * width);
+        CHECK(to[width + 1][0] == Approx((from[4 * width + 2][0] + from[4 * width + 3][0] + from[6 * width + 2][0] + from[6 * width + 3][0]) / 4).margin(1e-4));
+    }
 }
 
 TEST_CASE("Pictures become surroundings")
@@ -147,6 +169,15 @@ TEST_CASE("The street and the studio are built in")
         CHECK(most > 5 * least); // there is something to be seen in it
     }
     CHECK(Environment::street().lightOn(kUp)[1] > Environment::street().lightOn(kDown)[1]);
+
+    CHECK(Environment::named({}).value().get() == &Environment::street());
+    CHECK(Environment::named("outdoors").value().get() == &Environment::street());
+    CHECK(Environment::named("studio").value().get() == &Environment::studio());
+    CHECK_FALSE(Environment::named("no such picture.hdr"));
+    const test::TempDir folder("viewer surroundings");
+    const auto file = folder.path / "red.png";
+    REQUIRE(writeFile(file, pictureOf(64, 32, [](std::uint32_t, std::uint32_t) { return std::array<std::uint8_t, 3>{250, 10, 10}; })));
+    CHECK(mainColour(Environment::named(file).value()->mirrored(kFront, 0)) == 0);
 }
 
 TEST_CASE("How a part shines is told by its numbers, or else by its effect's name")

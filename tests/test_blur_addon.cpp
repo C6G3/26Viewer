@@ -984,6 +984,12 @@ TEST_CASE("The paint in the picture of a car")
     CHECK(side(pictureOfCar(nameless, kRed)) == side(pictureOfCar(nameless)));
 
     CHECK(pictureOfCar({}, kRed).width == kCarPictureSize); // (an empty picture, and no crash)
+
+    // It mirrors what is around it: the street, if nobody says anything else.
+    CHECK(apart(pictureOfCar(car, kRed, &Environment::street()), painted) == 0);
+    CHECK(apart(pictureOfCar(car, kRed, &Environment::studio()), painted) > 2);
+    const Environment sunset([](const Environment::Direction&) { return Environment::Light{3, 0.2f, 0.1f}; });
+    CHECK(isRed(front(pictureOfCar(car, {}, &sunset))));
 }
 
 TEST_CASE("The picture of an add-on is taken again")
@@ -1003,9 +1009,10 @@ TEST_CASE("The picture of an add-on is taken again")
             FAIL(portrait.error().message);
         CHECK((*portrait)->now().width == kCarPictureSize);
         REQUIRE((*portrait)->ownPaint());
-        const Image own = (*portrait)->take({}), taken = (*portrait)->take(colour);
-        CHECK(apart(own, (*portrait)->take((*portrait)->ownPaint())) == 0);
+        const Image own = (*portrait)->take({}), taken = (*portrait)->take({.paint = colour});
+        CHECK(apart(own, (*portrait)->take({.paint = (*portrait)->ownPaint()})) == 0);
         CHECK(apart(own, taken) > 25);
+        CHECK(apart(own, (*portrait)->take({.around = Environment::named("studio").value()})) > 2);
         const auto kept = (*portrait)->save(taken);
         if (!kept)
             FAIL(kept.error().message);
@@ -1047,7 +1054,7 @@ TEST_CASE("The picture of an add-on is taken again")
     auto borrowed = tools.portrait(installed(), place);
     REQUIRE(borrowed);
     CHECK((*borrowed)->now().width > 0);
-    const Image own = (*borrowed)->take(0x8020C0);
+    const Image own = (*borrowed)->take({.paint = 0x8020C0});
     REQUIRE((*borrowed)->save(own));
     REQUIRE((*borrowed)->save(own)); // once more, now that it has one
     CHECK(valuesIn(place / "my_car.bin", "AmaxVehicle")["UiIconName"].asString() == "my_car");

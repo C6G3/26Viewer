@@ -1,6 +1,7 @@
 #include "viewer/core/Environment.hpp"
 
 #include "viewer/core/Image.hpp"
+#include "viewer/core/RandomAccessFile.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -367,7 +368,6 @@ Environment::Environment(const std::function<Light(const Direction&)>& lightFrom
                 light = light * scale;
 
     // Rough surfaces mirror a piece of it for each point, wider the rougher they are.
-    m_levels[0] = plain[0];
     for (std::size_t level = 1; level < kLevels; ++level) {
         const std::vector<Bounce> bounces = bouncesOf(static_cast<float>(level) / static_cast<float>(kLevels - 1), level == 1 ? 12 : level == 2 ? 24 : 40);
         m_levels[level] = filled(widthOf(level), [&](const Direction& facing) {
@@ -391,6 +391,8 @@ Environment::Environment(const std::function<Light(const Direction&)>& lightFrom
             return sum * (1 / std::max(weight, 1e-6f));
         });
     }
+    m_levels[0] = std::move(plain[0]);
+    m_clear = std::move(plain);
 }
 
 const Environment& Environment::street()
@@ -440,7 +442,28 @@ Result<Environment> Environment::fromPicture(ByteSpan file)
     return aroundIn(plate);
 }
 
+Result<std::shared_ptr<const Environment>> Environment::named(const std::filesystem::path& name)
+{
+    const auto builtIn = [](const Environment& one) { return std::shared_ptr<const Environment>(&one, [](const Environment*) {}); };
+    if (name.empty() || name == "outdoors")
+        return builtIn(street());
+    if (name == "studio")
+        return builtIn(studio());
+    const auto file = readFile(name);
+    if (!file)
+        return std::unexpected(file.error());
+    auto made = fromPicture(*file);
+    if (!made)
+        return std::unexpected(made.error());
+    return std::make_shared<const Environment>(std::move(*made));
+}
+
 std::span<const Light> Environment::side(std::size_t level, std::size_t side) const noexcept { return m_levels[level][side]; }
+
+std::span<const Light> Environment::clearSide(std::size_t level, std::size_t side) const noexcept
+{
+    return (level == 0 ? m_levels : m_clear)[level][side];
+}
 
 Light Environment::mirrored(const Direction& to, float roughness) const noexcept
 {

@@ -159,8 +159,9 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
 12. [x] Addon Tools, while a game with add-ons is open (`core/AddOns.hpp`)
     - [x] An add-on's folder becomes a `.pak` and back, from the list, for the one that is open, or from anywhere
     - [x] A `.blurcar` becomes an add-on: body, wheels, stats, logo, picture, engine; its own recordings are heard in a race. Driven in
-      the game on 27 Dec 2026
-    - [x] The picture for the menus: taken again of what is in an add-on now, in any paint (`CarPicture`, `AddOnPicture`)
+      the game on 27 Dec 2026. Many at once since 0.8.0
+    - [x] The picture for the menus: taken again of what is in an add-on now, in any paint and with any reflections (`CarPicture`,
+      `AddOnPicture`)
     - [x] A new add-on from one of the game's cars or from another add-on, with a file or a description for everything one can
       add. Raced on 27 Dec 2026, the copy beside its original in a network of two
     - [ ] Tracks: not planned, Blur Map Builder does that well
