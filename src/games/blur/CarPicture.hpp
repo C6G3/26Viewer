@@ -1,5 +1,6 @@
 #pragma once
 
+#include "viewer/core/AddOns.hpp"
 #include "viewer/core/Environment.hpp"
 #include "viewer/core/Image.hpp"
 #include "viewer/core/Mesh.hpp"
@@ -17,6 +18,8 @@ inline constexpr std::uint32_t kCarPictureSize = 512;
 /// this is the street, turned so that its trees are in the windscreen.
 [[nodiscard]] Image pictureOfCar(const Mesh& car, std::optional<std::uint32_t> paint = {}, const Environment* around = nullptr,
                                  std::uint32_t size = kCarPictureSize);
+/// The same in a style that somebody has chosen, or the outline (CarSilhouette.hpp).
+[[nodiscard]] Image pictureOfCar(const Mesh& car, const PortraitStyle& style);
 
 /// Whether the player can paint it in the game.
 [[nodiscard]] bool isPaintable(const Mesh& car);

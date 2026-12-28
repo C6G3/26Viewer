@@ -56,8 +56,8 @@ public:
     void open(const AddOnTools* tools, const std::filesystem::path& install, const std::filesystem::path& place);
 
 signals:
-    /// The add-on has the new one. The file with the first one is at `kept`.
-    void saved(const std::filesystem::path& kept);
+    /// The add-on has the new one.
+    void saved();
 
 private:
     /// Fills the list: what the add-on has itself, then the game's cars and the other add-ons, once these are read.

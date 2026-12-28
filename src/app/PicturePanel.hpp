@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 
+class QComboBox;
 class QLabel;
 class QPushButton;
 class QToolButton;
@@ -43,12 +44,14 @@ private:
     QToolButton* m_reset;
 };
 
-/// Everything that one can choose about the picture of a car, in a row.
+/// Everything that one can choose about the picture of a car: which kind it is, in a row of its own (`kind`), and what paint and
+/// reflections it has, in this one.
 class StyleField : public QWidget {
     Q_OBJECT
 public:
-    explicit StyleField(QWidget* parent = nullptr);
+    StyleField(const QString& aboutReflections, QWidget* parent);
 
+    [[nodiscard]] QComboBox& kind() const noexcept { return *m_kind; }
     [[nodiscard]] PaintField& paint() const noexcept { return *m_paint; }
     [[nodiscard]] ReflectionsField& reflections() const noexcept { return *m_reflections; }
     /// What is chosen now. The function is for a worker thread: it may have to read a picture.
@@ -58,6 +61,7 @@ signals:
     void changed();
 
 private:
+    QComboBox* m_kind;
     PaintField* m_paint;
     ReflectionsField* m_reflections;
 };

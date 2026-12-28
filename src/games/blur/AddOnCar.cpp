@@ -153,7 +153,7 @@ public:
         setPaint(car, hasOwnBody);
         say("drawing its picture");
         const auto seen = customCar(m_file, m_game.context());
-        car.picture = seen ? pictureOfCar(*seen, m_inPicture.paint, m_inPicture.around.get()) : pictureOfStart(m_game, car);
+        car.picture = seen ? pictureOfCar(*seen, m_inPicture) : pictureOfStart(m_game, car);
         return car;
     }
 

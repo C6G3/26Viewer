@@ -38,7 +38,7 @@ ShowroomPage::ShowroomPage(QWidget* parent) : QWidget(parent), m_list(new QCombo
     form->addRow(tr("Addon:"), choice);
 
     connect(m_picture, &PicturePanel::saved, this, [this](const std::filesystem::path& kept) { emit saved(m_place, tr("picture"), kept); });
-    connect(m_sound, &SoundPanel::saved, this, [this](const std::filesystem::path& kept) { emit saved(m_place, tr("sound"), kept); });
+    connect(m_sound, &SoundPanel::saved, this, [this] { emit saved(m_place, tr("sound"), {}); });
     auto* between = new QFrame(this);
     between->setFrameShape(QFrame::VLine);
     between->setForegroundRole(QPalette::Midlight);

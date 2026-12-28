@@ -1,6 +1,7 @@
 #include "CarPicture.hpp"
 
 #include "CarModel.hpp"
+#include "CarSilhouette.hpp"
 #include "MeshBuilder.hpp"
 
 #include "viewer/core/FileTypes.hpp"
@@ -388,6 +389,11 @@ private:
 Image pictureOfCar(const Mesh& car, std::optional<std::uint32_t> paint, const Environment* around, std::uint32_t size)
 {
     return Painter(car, paint, around ? *around : Environment::street(), size).draw(size);
+}
+
+Image pictureOfCar(const Mesh& car, const PortraitStyle& style)
+{
+    return style.kind == PortraitKind::Silhouette ? silhouetteOfCar(car, kCarPictureSize) : pictureOfCar(car, style.paint, style.around.get());
 }
 
 bool isPaintable(const Mesh& car)

@@ -24,6 +24,8 @@ add_library(viewer_game_blur STATIC
     CarModel.hpp
     CarPicture.cpp
     CarPicture.hpp
+    CarSilhouette.cpp
+    CarSilhouette.hpp
     CarSound.cpp
     CarSound.hpp
     ChunkFile.cpp

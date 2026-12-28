@@ -314,7 +314,7 @@ private:
         const auto bytes = m_file.readNamed("body", name);
         if (!bytes)
             return fail(ErrorCode::NotFound, "its body, {}, isn't in the file", name);
-        auto body = mesh::fromGlb(*bytes);
+        auto body = mesh::fromGlb(*bytes, /*ignoresBones=*/true); // (as Blur Map Builder does)
         if (!body)
             return fail(body.error().code, "{}: {}", name, body.error().message);
         const Matrix43 place = fitBody(*body, m_car["glb_fit"]);

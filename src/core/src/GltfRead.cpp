@@ -102,6 +102,8 @@ std::uint32_t screenColor(const std::array<float, 4>& light) noexcept
 
 class Reader {
 public:
+    explicit Reader(bool ignoresBones = false) noexcept : m_ignoresBones(ignoresBones) {}
+
     Result<Mesh> read(ByteSpan file)
     {
         if (auto ok = openFile(file); !ok)
@@ -338,7 +340,7 @@ private:
         m_mesh.nodes.push_back({name, parent, place, std::nullopt});
         if (mesh) {
             // What bones move is stored where it is at rest: the node's own place doesn't count.
-            const Matrix43& used = node["skin"].isNull() ? place : kIdentity;
+            const Matrix43& used = m_ignoresBones || node["skin"].isNull() ? place : kIdentity;
             for (const Value& primitive : (*mesh)["primitives"].asArray())
                 if (auto ok = addPrimitive(primitive, name, self, used); !ok)
                     return ok;
@@ -573,13 +575,14 @@ private:
     std::map<std::size_t, std::optional<int>> m_pictures; ///< The file's image → the mesh's texture.
     std::map<std::size_t, Material> m_materials;
     std::map<std::string, int> m_leftOut;              ///< What isn't shown, and how often.
+    bool m_ignoresBones;
 };
 
 } // namespace
 
-Result<Mesh> fromGlb(ByteSpan file)
+Result<Mesh> fromGlb(ByteSpan file, bool ignoresBones)
 {
-    return Reader().read(file);
+    return Reader(ignoresBones).read(file);
 }
 
 Result<std::vector<GlbPicture>> glbPictures(ByteSpan file)

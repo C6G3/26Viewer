@@ -76,7 +76,12 @@ public:
 
     const Image& now() const noexcept override { return m_now; }
     AddOnPaint ownPaint() const noexcept override { return m_paint; }
-    Image take(const PortraitStyle& style) const override { return pictureOfCar(m_car, style.paint ? style.paint : m_paint, style.around.get()); }
+    Image take(const PortraitStyle& style) const override
+    {
+        PortraitStyle own = style;
+        own.paint = style.paint ? style.paint : m_paint;
+        return pictureOfCar(m_car, own);
+    }
 
     Result<fs::path> save(const Image& picture) override
     {

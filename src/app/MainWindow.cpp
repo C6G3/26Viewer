@@ -1140,7 +1140,7 @@ void MainWindow::showForScreenshot(const QString& name)
         m_mcpWindow->test();
     } else if (name == "updates") {
         showUpdates();
-    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2, addons3: its pages; addons1=<folder>; addons3=<path>,#1db6ff,:studio
+    } else if (name.startsWith(QLatin1String("addons"))) { // addons, addons1, addons2, addons3: its pages; addons1=<folder>; addons3=<path>,#1db6ff,:studio,silhouette
         showAddOnTools();
         if (!m_addOnWindow)
             return;
@@ -1149,7 +1149,8 @@ void MainWindow::showForScreenshot(const QString& name)
         if (const QString which = name.section(QLatin1Char('='), 1); page == 1 && !which.isEmpty())
             m_addOnWindow->convert({toPath(which)});
         else if (!which.isEmpty())
-            m_addOnWindow->showInShowroom(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1, 1), which.section(QLatin1Char(','), 2));
+            m_addOnWindow->showInShowroom(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1, 1), which.section(QLatin1Char(','), 2, 2),
+                                          which.section(QLatin1Char(','), 3) == "silhouette" ? PortraitKind::Silhouette : PortraitKind::Photo);
     }
 }
 

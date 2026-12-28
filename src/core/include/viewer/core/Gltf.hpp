@@ -26,7 +26,10 @@ struct GlbOptions {
 /// Reads a binary glTF 2.0 file: every triangle of its scene in the pose the nodes give it, the tree of nodes, and
 /// materials with their colour pictures (.png and .jpg). y is up, right-handed. What can't be shown is said in
 /// Mesh::notes: pictures of other kinds, lines and points. Compressed geometry (Draco, meshopt) isn't read.
-[[nodiscard]] Result<Mesh> fromGlb(ByteSpan file);
+///
+/// What bones move is stored where it is at rest, and the place of its own node doesn't count. A program that knows nothing of
+/// bones puts it there all the same: `ignoresBones` does that, too.
+[[nodiscard]] Result<Mesh> fromGlb(ByteSpan file, bool ignoresBones = false);
 
 /// A picture file (.png, .jpg…) that is stored in a .glb.
 struct GlbPicture {

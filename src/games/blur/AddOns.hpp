@@ -51,10 +51,10 @@ struct AddOnFiles {
 /// Everything in an add-on, wherever it is, with the paths the way add-ons write them.
 [[nodiscard]] Result<AddOnFiles> readAddOn(const std::filesystem::path& place);
 
-/// Writes files of an add-on anew, a folder or a .pak, and keeps the old ones (AddOnPortrait::save). Files that a .pak doesn't
-/// have can't be put into it.
+/// Writes files of an add-on anew, a folder or a .pak. With `keepsOld` the old ones are kept (AddOnPortrait::save), and it says
+/// where. Files that a .pak doesn't have can't be put into it.
 [[nodiscard]] Result<std::filesystem::path> changeAddOnFiles(const std::filesystem::path& install, const std::filesystem::path& place,
-                                                             const AddOnFiles& changed);
+                                                             const AddOnFiles& changed, bool keepsOld = true);
 
 /// Whether the file with this path is one of the add-on's data tables.
 [[nodiscard]] bool isAddOnTable(const std::string& path);

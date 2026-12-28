@@ -539,6 +539,7 @@ int addOnUsage()
   addon sound   <game dir> <name or path>     Make another sound for the showroom and put it into the add-on: of its own
         [<car, add-on or .wav>]               engine, or of a car of the game, another add-on or a recording
 
+  --silhouette          convert, picture: its blue outline, as the game has one of each of its cars
   --paint <rrggbb>      convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
   --reflections <what>  convert, picture: what the car mirrors there. outdoors (the usual), studio, or a picture:
                         a panorama or a photo of a mirror ball (.hdr, .png, .jpg, .dds)
@@ -557,7 +558,8 @@ else stays where it is.)");
 
 int cmdAddOn(std::vector<std::string> args)
 {
-    const bool wantsFile = std::erase(args, "--pak") > 0, wantsFolder = std::erase(args, "--folder") > 0, replace = std::erase(args, "--replace") > 0;
+    const bool wantsFile = std::erase(args, "--pak") > 0, wantsFolder = std::erase(args, "--folder") > 0, replace = std::erase(args, "--replace") > 0,
+               wantsOutline = std::erase(args, "--silhouette") > 0;
     // What follows an option. Nothing: the option isn't there.
     const auto valueOf = [&](std::string_view option) -> std::optional<std::string> {
         const auto at = std::ranges::find(args, option);
@@ -570,6 +572,7 @@ int cmdAddOn(std::vector<std::string> args)
     const auto destination = valueOf("--to"), colour = valueOf("--paint"), reflections = valueOf("--reflections"), revving = valueOf("--rev"),
                soundFile = valueOf("--save");
     PortraitStyle style;
+    style.kind = wantsOutline ? PortraitKind::Silhouette : PortraitKind::Photo;
     if (colour) {
         const std::string_view digits = std::string_view(*colour).substr(colour->starts_with('#') ? 1 : 0);
         std::uint32_t value = 0;
@@ -647,7 +650,7 @@ int cmdAddOn(std::vector<std::string> args)
             std::println(stderr, "error: {}", sound.error().message);
             return 1;
         }
-        const auto done = soundFile ? writeFile(toPath(*soundFile), audio::encodeWav(*sound)).transform([&] { return toPath(*soundFile); }) : (*rev)->save(*sound);
+        const auto done = soundFile ? writeFile(toPath(*soundFile), audio::encodeWav(*sound)) : (*rev)->save(*sound);
         if (!done) {
             std::println(stderr, "error: {}", done.error().message);
             return 1;
@@ -655,7 +658,7 @@ int cmdAddOn(std::vector<std::string> args)
         if (soundFile)
             std::println("made {} ({:.1f} s)", *soundFile, sound->seconds());
         else
-            std::println("{} has a new sound ({:.1f} s){}", toUtf8(place), sound->seconds(), done->empty() ? "" : "; the file with the old one is kept: " + toUtf8(*done));
+            std::println("{} has a new sound ({:.1f} s)", toUtf8(place), sound->seconds());
         return 0;
     }
     if (what == "picture" && (args.size() == 3 || args.size() == 4)) {

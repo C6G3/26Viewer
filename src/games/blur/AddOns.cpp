@@ -353,7 +353,7 @@ Result<AddOnFiles> readAddOn(const fs::path& place)
 
 bool isAddOnTable(const std::string& path) { return !path.contains('/') && toLower(path).ends_with(".bin"); }
 
-Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place, const AddOnFiles& changed)
+Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place, const AddOnFiles& changed, bool keepsOld)
 {
     std::error_code error;
     const auto lastOf = [](const fs::path& path) { return path.has_filename() ? path : path.parent_path(); };
@@ -361,6 +361,8 @@ Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place
     const fs::path root = inGame.empty() || *inGame.begin() == ".." || inGame.is_absolute() ? lastOf(place).parent_path() : install;
     fs::path kept;
     const auto keep = [&](const fs::path& file) -> Result<void> {
+        if (!keepsOld)
+            return {};
         auto backup = ensureBackup(file, root);
         if (backup && kept.empty())
             kept = *backup;

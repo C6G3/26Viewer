@@ -464,6 +464,13 @@ TEST_CASE("Reading .glb: nodes in nodes, mirrored ones, and other ways to store 
     REQUIRE(kinds->notes.size() == 1);
     CHECK(kinds->notes[0].contains("lines"));
 
+    // What bones move: the place of its node doesn't count, but for programs that know nothing of bones.
+    const ByteBuffer moved = squareGlb(kOneTriangle + R"("nodes": [{"mesh": 0, "skin": 0, "translation": [0, 5, 0]}], "scenes": [{"nodes": [0]}])");
+    checkNear(cornersOf(mesh::fromGlb(moved).value(), mesh::fromGlb(moved).value().parts[0]), {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}});
+    const auto stiff = mesh::fromGlb(moved, /*ignoresBones=*/true);
+    REQUIRE(stiff);
+    checkNear(cornersOf(*stiff, stiff->parts[0]), {{0, 5, 0}, {1, 5, 0}, {0, 6, 0}});
+
     // Around in a circle, or in two places: each node once.
     const auto circle = mesh::fromGlb(squareGlb(
         kOneTriangle + R"("nodes": [{"mesh": 0, "children": [1]}, {"children": [0]}], "scenes": [{"nodes": [0, 0, 1]}])"));

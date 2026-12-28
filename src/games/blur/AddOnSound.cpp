@@ -128,7 +128,7 @@ public:
     const AudioClip& now() const noexcept override { return m_now; }
     const std::vector<AddOnStart>& own() const noexcept override { return m_own; }
 
-    Result<fs::path> save(const AudioClip& sound) override
+    Result<void> save(const AudioClip& sound) override
     {
         if (sound.samples.empty())
             return fail(ErrorCode::InvalidFormat, "there is no sound");
@@ -143,10 +143,10 @@ public:
             m_readme.second.assign(bytes.begin(), bytes.end());
             changed.files.push_back(m_readme);
         }
-        auto kept = changeAddOnFiles(m_install, m_place, changed);
-        if (kept)
-            m_now = sound;
-        return kept;
+        if (auto done = changeAddOnFiles(m_install, m_place, changed, /*keepsOld=*/false); !done)
+            return std::unexpected(done.error());
+        m_now = sound;
+        return {};
     }
 
 private:

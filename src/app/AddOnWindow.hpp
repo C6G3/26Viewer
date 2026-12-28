@@ -48,7 +48,7 @@ public:
     /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one, 3 the showroom.
     void showPage(int page);
     /// Shows this add-on in the showroom, in this colour (empty: its own).
-    void showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections);
+    void showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections, PortraitKind kind);
 
 signals:
     /// There is a new add-on at `path`. What it was made from may be gone.

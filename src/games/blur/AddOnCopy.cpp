@@ -340,15 +340,33 @@ private:
         return {};
     }
 
-    /// The pictures on its 3D models that BlurCef makes live. It knows them by their names alone, whichever car they are on.
+    /// The pictures on its 3D models that BlurCef and BlurAddOns make live: displays and mirrors. They know them by their names alone,
+    /// whichever car they are on.
     Result<void> copyDisplays()
     {
-        ByteBuffer* settings = file("blurcef.ini");
-        if (!settings)
-            return {};
         std::map<std::string, std::string> names;
+        for (const char* path : {"blurcef.ini", "bluraddons.ini"})
+            if (ByteBuffer* settings = file(path))
+                *settings = bytesOf(withTexturesNamed(textOf(*settings), names));
+        if (names.empty())
+            return {};
+        for (const auto& [path, now] : m_files) {
+            ByteBuffer* data = path.ends_with(".model") ? file(path) : nullptr;
+            if (!data)
+                continue;
+            auto model = withPicturesNamed(*data, names);
+            if (!model)
+                return fail(model.error().code, "{}: {}", path, model.error().message);
+            *data = std::move(*model);
+        }
+        return {};
+    }
+
+    /// Such a file with another name behind every "Texture=". They are put into `names`: what it was, in small letters -> what it is now.
+    [[nodiscard]] std::string withTexturesNamed(std::string_view settings, std::map<std::string, std::string>& names) const
+    {
         std::string out;
-        for (std::string_view rest = textOf(*settings); !rest.empty();) {
+        for (std::string_view rest = settings; !rest.empty();) {
             const std::size_t end = std::min(rest.find('\n'), rest.size() - 1) + 1;
             std::string line(rest.substr(0, end));
             rest.remove_prefix(end);
@@ -364,19 +382,7 @@ private:
             }
             out += line;
         }
-        if (names.empty())
-            return {};
-        *settings = bytesOf(out);
-        for (const auto& [path, now] : m_files) {
-            ByteBuffer* data = path.ends_with(".model") ? file(path) : nullptr;
-            if (!data)
-                continue;
-            auto model = withPicturesNamed(*data, names);
-            if (!model)
-                return fail(model.error().code, "{}: {}", path, model.error().message);
-            *data = std::move(*model);
-        }
-        return {};
+        return out;
     }
 
     /// Each file under its new name, and the texts that explain them.

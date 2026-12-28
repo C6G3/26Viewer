@@ -352,17 +352,17 @@ void SoundPanel::save()
         return;
     m_isBusy = true;
     say(tr("Putting it into the add-on…"));
-    inBackground(this, [rev = m_rev, sound = m_new->clip()] { return rev->save(sound); }, [this, rev = m_rev, round = ++m_round](Result<std::filesystem::path> kept) {
+    inBackground(this, [rev = m_rev, sound = m_new->clip()] { return rev->save(sound); }, [this, rev = m_rev, round = ++m_round](Result<void> done) {
         if (rev == m_rev)
             m_now->setClip(rev->now());
         if (round == m_round) {
             m_isBusy = false;
             say({});
         }
-        if (kept)
-            emit saved(*kept);
+        if (done)
+            emit saved();
         else
-            QMessageBox::warning(this, window()->windowTitle(), toQString(kept.error().message));
+            QMessageBox::warning(this, window()->windowTitle(), toQString(done.error().message));
     });
 }
 

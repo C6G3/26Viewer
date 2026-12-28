@@ -56,10 +56,17 @@ struct AddOnStart {
 /// The colour of a car in a picture (0xRRGGBB). Nothing: the one it has.
 using AddOnPaint = std::optional<std::uint32_t>;
 
+/// How a game's menus can show a car.
+enum class PortraitKind {
+    Photo,      ///< The car itself, as in a photo.
+    Silhouette, ///< Its outline in one colour, seen from the side. It has no paint, and mirrors nothing.
+};
+
 /// How the picture of a car for the game's menus is taken.
 struct PortraitStyle {
     AddOnPaint paint = {};
     std::shared_ptr<const Environment> around = {}; ///< What paint, glass and chrome mirror. Nothing: Environment::street().
+    PortraitKind kind = PortraitKind::Photo;
 };
 
 /// An add-on that has its picture for the game's menus taken again.
@@ -93,9 +100,8 @@ public:
     [[nodiscard]] virtual const AudioClip& now() const noexcept = 0;
     /// What the add-on itself has that a sound can be made of: its engine, and recordings. For AddOnTools::revOf().
     [[nodiscard]] virtual const std::vector<AddOnStart>& own() const noexcept = 0;
-    /// Puts a sound into the add-on, in the place of the one it has. The file with that one is kept, as with
-    /// AddOnPortrait::save(). Returns where.
-    [[nodiscard]] virtual Result<std::filesystem::path> save(const AudioClip& sound) = 0;
+    /// Puts a sound into the add-on, in the place of the one it has. That one isn't kept: it can be made again.
+    [[nodiscard]] virtual Result<void> save(const AudioClip& sound) = 0;
 };
 
 /// What can be done with the add-ons of one game (Game::addOnTools). Every function leaves what it reads as it is.

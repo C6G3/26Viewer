@@ -1218,14 +1218,21 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 return fail(around.error().code, "reflections: {}", around.error().message);
             style.around = std::move(*around);
         }
+        if (const std::string& kind = a["picture"].asString(); kind == "silhouette")
+            style.kind = PortraitKind::Silhouette;
+        else if (!kind.empty() && kind != "3d")
+            return fail(ErrorCode::InvalidFormat, "picture: 3d or silhouette");
         return style;
     };
+    constexpr const char* kKind = "3d (the usual): the car itself. silhouette: its blue outline from the side, as the game has one of each of its cars; "
+                                  "paint and reflections don't count then";
     constexpr const char* kReflections = "What the car mirrors in its picture: outdoors (the usual), studio, or the full path of a panorama or a photo of a mirror ball";
     if (addOns.hasPortraits())
         add("take_addon_picture", "Take the picture of an add-on again",
             "Draws a new picture of the add-on's car for the game's menus and puts it into the add-on, a folder or a single file. The file with the old one is "
             "kept in the folder backup.",
             schema({{"addon", "string", "Its name (see list_addons), or a full path"},
+                    {"picture", "string", kKind},
                     {"paint", "string", "The colour of the car in it, like #1db6ff. Without this: its own"},
                     {"reflections", "string", kReflections}},
                    {"addon"}),
@@ -1246,8 +1253,8 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
 
     if (addOns.hasRevs())
         add("make_addon_sound", "Give an add-on another sound for the showroom",
-            "Makes a new sound of how the add-on's car revs when it is chosen in the game, and puts it into the add-on, a folder or a single file. The file with "
-            "the old one is kept in the folder backup.",
+            "Makes a new sound of how the add-on's car revs when it is chosen in the game, and puts it into the add-on, a folder or a single file, in the place "
+            "of the one it has.",
             schema({{"addon", "string", "Its name (see list_addons), or a full path"},
                     {"from", "string", "Whose engine one hears: the id of a car (list_addons with bases), or the full path of another add-on or of a .wav file. Without "
                                        "this: its own"},
@@ -1269,11 +1276,10 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 const auto sound = addOns.revOf(opened.target(), fs::exists(other, ec) ? utf8(other) : from, style->second);
                 if (!sound)
                     return std::unexpected(sound.error());
-                const auto kept = (*addOn)->save(*sound);
-                if (!kept)
-                    return std::unexpected(kept.error());
+                if (const auto saved = (*addOn)->save(*sound); !saved)
+                    return std::unexpected(saved.error());
                 opened.reload();
-                return std::format("{} has a new sound, {:.1f} s{}", utf8(place), sound->seconds(), kept->empty() ? "" : "\nnote: the file with the old one is " + utf8(*kept));
+                return std::format("{} has a new sound, {:.1f} s", utf8(place), sound->seconds());
             });
 
     std::string endings;
@@ -1287,6 +1293,7 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 {"name", "string", "What it is called. (A converted file keeps its own name.)"},
                 {"out_dir", "string", "Where it goes, full path. Without this: the game's folder for add-ons"},
                 {"packed", "boolean", "As a single file, or as a folder. Without this: a file if it is converted, else a folder"},
+                {"picture", "string", std::string("Of a converted file, for the menus. ") + kKind},
                 {"paint", "string", "Of a converted file: the colour of the car in its picture for the menus, like #1db6ff. Without this: its own"},
                 {"reflections", "string", std::string("Of a converted file. ") + kReflections},
                 {"replace", "boolean", "Another one of its name may go into the Recycle Bin"}},

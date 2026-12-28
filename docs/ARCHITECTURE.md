@@ -84,7 +84,7 @@ the user expects of packing: afterwards there is one of it.
 
 Blur's (`src/games/blur`): `AddOns` is packing, `AddOnCar` converting and creating, `AddOnCopy` an add-on made of another one, `AddOnTexts` the
 files that explain themselves, `AddOnPicture` the picture taken again. `CarPicture` draws it, without a graphics card: its colour and what it mirrors come
-as a `PortraitStyle`. `AddOnSound` is the sound for the showroom: a finished one of the game (`CarSound`), or one that `EngineSound` makes. That plays the
+as a `PortraitStyle`, or that the outline is wanted, as the game has one of each of its cars (`CarSilhouette`). `AddOnSound` is the sound for the showroom: a finished one of the game (`CarSound`), or one that `EngineSound` makes. That plays the
 graphs of an engine (`AudioEntity`) with its loops for any revs, as the game does in a race. `AddOnRecords` finds what a car is made of, in the
 tables of the add-on or behind them in the game's. A car in between is a `NewCar`, values of the game's tables with its models, pictures and sounds;
 `filesOf()` makes the files of it. `GameFiles` reads an installed game without the whole of it being open. `FlaskValues` reads and writes

@@ -4,6 +4,7 @@
 #include "QtConvert.hpp"
 
 #include <QColorDialog>
+#include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -98,11 +99,21 @@ void PaintField::refresh()
     m_reset->setVisible(m_paint.has_value());
 }
 
-// ---- and what it mirrors -------------------------------------------------------------------------------------
+// ---- the kind of picture, and what is in it --------------------------------------------------------------------
 
-StyleField::StyleField(QWidget* parent) : QWidget(parent), m_paint(new PaintField(this)), m_reflections(new ReflectionsField(this))
+StyleField::StyleField(const QString& aboutReflections, QWidget* parent)
+    : QWidget(parent), m_kind(new QComboBox(parent)), m_paint(new PaintField(this)), m_reflections(new ReflectionsField(this))
 {
-    auto* label = new QLabel(tr("Re&flections:"), this);
+    m_kind->setAccessibleName(tr("Type"));
+    m_kind->addItem(tr("3D"), static_cast<int>(PortraitKind::Photo));
+    m_kind->addItem(tr("Silhouette"), static_cast<int>(PortraitKind::Silhouette));
+    m_kind->setItemData(1, tr("Its blue outline from the side, as the game shows its own cars"), Qt::ToolTipRole);
+    m_kind->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    connect(m_kind, &QComboBox::currentIndexChanged, this, [this](int row) {
+        setEnabled(row == 0); // (an outline has no paint, and mirrors nothing)
+        emit changed();
+    });
+    auto* label = new QLabel(aboutReflections, this);
     label->setBuddy(m_reflections);
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -118,19 +129,20 @@ StyleField::StyleField(QWidget* parent) : QWidget(parent), m_paint(new PaintFiel
 
 std::function<PortraitStyle()> StyleField::style() const
 {
-    return [paint = m_paint->paint(), which = m_reflections->reflections()] {
+    return [paint = m_paint->paint(), which = m_reflections->reflections(), kind = static_cast<PortraitKind>(m_kind->currentData().toInt())] {
         const auto around = loadReflections(which);
-        return PortraitStyle{paint, around ? *around : nullptr}; // (a picture that is gone since the last time: outdoors then)
+        return PortraitStyle{paint, around ? *around : nullptr, kind}; // (a picture that is gone since the last time: outdoors then)
     };
 }
 
 // ---- the panel -----------------------------------------------------------------------------------------------
 
 PicturePanel::PicturePanel(QWidget* parent)
-    : QWidget(parent), m_style(new StyleField(this)), m_nowFrame(new QLabel(this)), m_newFrame(new QLabel(this)), m_state(new QLabel(this)),
+    : QWidget(parent), m_style(new StyleField(tr("Re&flections:"), this)), m_nowFrame(new QLabel(this)), m_newFrame(new QLabel(this)), m_state(new QLabel(this)),
       m_recapture(new QPushButton(tr("&Recapture"), this))
 {
     auto* form = new QFormLayout;
+    form->addRow(tr("&Type:"), &m_style->kind());
     form->addRow(tr("Paint:"), m_style);
     connect(m_style, &StyleField::changed, this, &PicturePanel::take);
     auto* pictures = new QGridLayout;

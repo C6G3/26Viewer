@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -427,7 +428,8 @@ QWidget* AddOnWindow::buildConverter()
     files->addLayout(besides);
     auto* form = new QFormLayout;
     form->addRow(tr("Files:"), files);
-    m_style = new StyleField(page);
+    m_style = new StyleField(tr("Preview re&flections:"), page);
+    form->addRow(tr("Preview &type:"), &m_style->kind());
     form->addRow(tr("Preview paint:"), m_style);
     m_convertedForm = addForm(page, form, /*asFile=*/true);
     m_convert = new QPushButton(tr("&Convert"), page);
@@ -556,12 +558,13 @@ void AddOnWindow::showPage(int page)
     m_pages->setCurrentIndex(page);
 }
 
-void AddOnWindow::showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections)
+void AddOnWindow::showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections, PortraitKind kind)
 {
     showPage(3);
     if (const QColor colour(paint); colour.isValid())
         m_showroom->style().paint().setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
     m_showroom->style().reflections().setReflections(reflections);
+    m_showroom->style().kind().setCurrentIndex(kind == PortraitKind::Silhouette ? 1 : 0);
     m_showroom->choose(place);
 }
 

@@ -39,6 +39,7 @@ Add-ons for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns): list th
 26viewer-cli addon unpack "[game folder]" "My Car"
 26viewer-cli addon convert "[game folder]" "My Car.blurcar" "Other Car.blurcar" --paint 1db6ff
 26viewer-cli addon picture "[game folder]" "My Car" --paint 1db6ff --reflections studio
+26viewer-cli addon picture "[game folder]" "My Car" --silhouette
 26viewer-cli addon sound "[game folder]" "My Car" --rev twice
 26viewer-cli addon sound "[game folder]" "My Car" Dodge_ViperACR_Stock
 ```

@@ -824,11 +824,14 @@ TEST_CASE("A new add-on car starts as another add-on")
     const BlurAddOnTools tools;
     const auto first = tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path, false, {}}, {});
     REQUIRE(first);
-    // What its maker does with it: a display, a script, a file of his own, and one more table.
+    // What its maker does with it: a display, a mirror, a script, a file of his own, and one more table.
     const auto model = RandomAccessFile::open(first->path / "models/vehicles/my_car.model");
     REQUIRE(model);
-    const std::string glow = ModelDecoder().decode((*model)->read(0, (*model)->size()).value())->textures.front().name;
-    REQUIRE_FALSE(glow.empty());
+    const auto pictures = ModelDecoder().decode((*model)->read(0, (*model)->size()).value())->textures;
+    const std::string glow = pictures.at(0).name, mirror = pictures.at(1).name;
+    REQUIRE_FALSE((glow.empty() || mirror.empty() || mirror == glow));
+    const std::string standIn = readText(first->path / "BlurAddOns.ini");
+    writeText(first->path / "BlurAddOns.ini", standIn + "\r\n[Mirror Left]\r\nTexture=" + mirror + "\r\nLook=-15 0\r\n");
     writeText(first->path / "BlurCef.ini", "[Screen Dash]\r\n; Texture=nothing\r\n Texture = " + glow + " \r\nPage=dash.html\r\n");
     writeText(first->path / "lua/horn.lua", "-- my_car\r\n");
     std::filesystem::rename(first->path / "my_car look.bin", first->path / "colours.bin");
@@ -875,7 +878,10 @@ TEST_CASE("A new add-on car starts as another add-on")
     // Its display is live by the name of the picture, so that has another one, too.
     const std::string settings = readText(made->path / "BlurCef.ini");
     CHECK(settings == "[Screen Dash]\r\n; Texture=nothing\r\n Texture = second_car_" + glow + " \r\nPage=dash.html\r\n");
-    CHECK(ModelDecoder().decode(now.files.at("models/vehicles/second_car.model"))->textures.front().name == "second_car_" + glow);
+    CHECK(readText(made->path / "BlurAddOns.ini").ends_with("\r\n[Mirror Left]\r\nTexture=second_car_" + mirror + "\r\nLook=-15 0\r\n"));
+    const auto named = ModelDecoder().decode(now.files.at("models/vehicles/second_car.model"))->textures;
+    CHECK(named.at(0).name == "second_car_" + glow);
+    CHECK(named.at(1).name == "second_car_" + mirror);
     // The list of files explains the new names, in the same columns.
     const std::string readme = readText(made->path / "README.txt");
     CHECK(readme.starts_with("Second Car\r\n"));
@@ -992,6 +998,57 @@ TEST_CASE("The paint in the picture of a car")
     CHECK(isRed(front(pictureOfCar(car, {}, &sunset))));
 }
 
+TEST_CASE("The outline of a car")
+{
+    // Low in front, with a cabin behind, a window, a wheel, and an opening in its left side.
+    Mesh car;
+    car.leftHanded = true;
+    const auto box = [&car](const char* element, std::array<float, 3> low, std::array<float, 3> high) {
+        const auto first = static_cast<std::uint32_t>(car.vertexCount());
+        for (int i = 0; i < 8; ++i)
+            for (const float value : {i & 1 ? high[0] : low[0], i & 2 ? high[1] : low[1], i & 4 ? high[2] : low[2]})
+                car.positions.push_back(value);
+        Mesh::Part part = drawnWith("veh_Default_a_b_c_f.fx", 0x808080);
+        part.node = static_cast<int>(car.nodes.size());
+        car.nodes.push_back({element});
+        const auto start = static_cast<std::uint32_t>(car.indices.size());
+        for (const std::uint32_t corner : {0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 3, 7, 1, 7, 5})
+            car.indices.push_back(first + corner);
+        part.lods = {{start, static_cast<std::uint32_t>(car.indices.size()) - start}};
+        car.parts.push_back(part);
+    };
+    box("e_exterior", {-0.7f, 0.2f, -2.2f}, {1, 0.8f, 2.2f});
+    box("e_exterior", {-1, 0.2f, -2.2f}, {-0.7f, 0.8f, -0.9f});
+    box("e_exterior", {-1, 0.2f, -0.6f}, {-0.7f, 0.8f, 2.2f});
+    box("e_exterior", {-1, 0.2f, -0.9f}, {-0.7f, 0.4f, -0.6f});
+    box("e_exterior", {-1, 0.65f, -0.9f}, {-0.7f, 0.8f, -0.6f});
+    box("e_exterior", {-0.9f, 0.8f, -1.6f}, {0.9f, 1.4f, 0.5f});
+    box("e_window_left", {-0.92f, 0.9f, -1.3f}, {-0.91f, 1.25f, 0.2f});
+    box("e_tyre_frontleft", {-1.02f, 0, 1.2f}, {-0.8f, 0.6f, 1.8f});
+    const Image image = pictureOfCar(car, {.kind = PortraitKind::Silhouette});
+    REQUIRE(image.width == kCarPictureSize);
+
+    // How solid it is at a place that is so many metres in front of the middle, and so high.
+    const auto solid = [&](float ahead, float high) {
+        const float scale = 0.97f * 512 / 4.4f;
+        const auto x = static_cast<std::size_t>(256 - ahead * scale), y = static_cast<std::size_t>(256 - (high - 0.7f) * scale);
+        return static_cast<int>(image.rgba[(y * image.width + x) * 4 + 3]);
+    };
+    CHECK(solid(2, 0.5f) == 255);     // it looks to the left
+    CHECK(solid(1.6f, 1.2f) == 0);    // and has nothing above the front,
+    CHECK(solid(-1.5f, 1.3f) == 255); // but a cabin behind
+    CHECK(solid(-0.5f, 1.08f) == 0);  // one sees through its window,
+    CHECK(solid(-0.75f, 0.52f) == 0); // into the opening,
+    CHECK(solid(-1.5f, 0.5f) == 255);
+    CHECK(solid(1.5f, 0.3f) == 255);  // and around the wheel
+    CHECK(solid(1.5f, 0.625f) == 0);
+    CHECK(solid(1.5f, 0.72f) == 255);
+    for (std::size_t i = 0; i + 3 < image.rgba.size(); i += 4) // all in one colour, so that no edge gets dark
+        if (image.rgba[i] != image.rgba[0] || image.rgba[i + 2] != image.rgba[2])
+            FAIL("another colour at " << i / 4);
+    CHECK(pictureOfCar(Mesh(), {.kind = PortraitKind::Silhouette}).width == kCarPictureSize);
+}
+
 TEST_CASE("The picture of an add-on is taken again")
 {
     if (installed().empty())
@@ -1013,6 +1070,9 @@ TEST_CASE("The picture of an add-on is taken again")
         CHECK(apart(own, (*portrait)->take({.paint = (*portrait)->ownPaint()})) == 0);
         CHECK(apart(own, taken) > 25);
         CHECK(apart(own, (*portrait)->take({.around = Environment::named("studio").value()})) > 2);
+        const Image outline = (*portrait)->take({.paint = colour, .kind = PortraitKind::Silhouette});
+        CHECK(std::ranges::equal(std::span(outline.rgba).first(3), std::span(outline.rgba).last(4).first(3)));
+        CHECK(outline.rgba[(std::size_t{256} * outline.width + 256) * 4 + 3] == 255);
         const auto kept = (*portrait)->save(taken);
         if (!kept)
             FAIL(kept.error().message);
@@ -1107,11 +1167,9 @@ TEST_CASE("An add-on gets another sound for the showroom")
     CHECK_FALSE(tools.revOf(installed(), "Trabant", RevStyle::Once));
     CHECK_FALSE(tools.revOf(installed(), (folder.path / "nothing.wav").string(), RevStyle::AsIs));
 
-    const auto kept = (*rev)->save(once);
-    if (!kept)
-        FAIL(kept.error().message);
-    CHECK(*kept == folder.path / "addons/backup/My Car/audio/showroom.wav");
-    CHECK(readFile(*kept).value() == before.files.at("audio/showroom.wav"));
+    if (const auto saved = (*rev)->save(once); !saved)
+        FAIL(saved.error().message);
+    CHECK_FALSE(std::filesystem::exists(folder.path / "addons/backup")); // (it can be made again)
     CHECK((*rev)->now().samples == once.samples);
     CHECK((*tools.rev(installed(), place))->now().samples == once.samples);
     const Seen now(place);

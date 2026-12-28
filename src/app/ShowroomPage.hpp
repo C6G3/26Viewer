@@ -31,7 +31,7 @@ public:
     [[nodiscard]] StyleField& style() const noexcept { return m_picture->style(); }
 
 signals:
-    /// The add-on at `path` has changed, as `what` says. The file with what it had first is at `kept`.
+    /// The add-on at `path` has changed, as `what` says. The file with what it had first is at `kept`, if that was kept.
     void saved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept);
 
 protected:
