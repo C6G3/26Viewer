@@ -4,6 +4,9 @@ add_library(viewer_game_blur STATIC
     AddOnCar.cpp
     AddOnCopy.cpp
     AddOnPicture.cpp
+    AddOnRecords.cpp
+    AddOnRecords.hpp
+    AddOnSound.cpp
     AddOnTexts.cpp
     AddOnTexts.hpp
     AddOns.cpp
@@ -27,6 +30,8 @@ add_library(viewer_game_blur STATIC
     ChunkFile.hpp
     CustomCar.cpp
     CustomCar.hpp
+    EngineSound.cpp
+    EngineSound.hpp
     FlaskTable.cpp
     HashTool.cpp
     HashTool.hpp

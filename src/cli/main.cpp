@@ -536,10 +536,15 @@ int addOnUsage()
                                               path of an add-on: its folder or its .pak
   addon picture <game dir> <name or path>     Take its picture for the menus again, and put it into the add-on
         [picture.png]                         or into this file
+  addon sound   <game dir> <name or path>     Make another sound for the showroom and put it into the add-on: of its own
+        [<car, add-on or .wav>]               engine, or of a car of the game, another add-on or a recording
 
   --paint <rrggbb>      convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
   --reflections <what>  convert, picture: what the car mirrors there. outdoors (the usual), studio, or a picture:
                         a panorama or a photo of a mirror ball (.hdr, .png, .jpg, .dds)
+  --rev <how>           sound: once, twice or full, made of what the engine plays in a race, or as-is: the finished sound
+                        that is there already. The usual one: once for its own engine, as-is for all others
+  --save <file.wav>     sound: into this file instead
   --folder              convert: as a folder instead of a single file (.pak)
   --pak                 new: as a single file instead of a folder
   --to <folder>         convert, new: where it goes. Without this, into the game's folder for add-ons
@@ -562,7 +567,8 @@ int cmdAddOn(std::vector<std::string> args)
         args.erase(at, at + (at + 1 != args.end() ? 2 : 1));
         return value;
     };
-    const auto destination = valueOf("--to"), colour = valueOf("--paint"), reflections = valueOf("--reflections");
+    const auto destination = valueOf("--to"), colour = valueOf("--paint"), reflections = valueOf("--reflections"), revving = valueOf("--rev"),
+               soundFile = valueOf("--save");
     PortraitStyle style;
     if (colour) {
         const std::string_view digits = std::string_view(*colour).substr(colour->starts_with('#') ? 1 : 0);
@@ -617,13 +623,43 @@ int cmdAddOn(std::vector<std::string> args)
             std::println("{:<38} {:<8} {}", start.id, start.group, start.name);
         return 0;
     }
-    if (what == "picture" && (args.size() == 3 || args.size() == 4)) {
-        fs::path place = toPath(args[2]);
+    // One of the game's by its name, or any by its path.
+    const auto placeOf = [&](const std::string& name) {
         std::error_code ec;
+        fs::path place = toPath(name);
         if (!fs::exists(place, ec))
-            place = tools->folder(install) / toPath(args[2]);
+            place = tools->folder(install) / toPath(name);
         if (!fs::exists(place, ec))
             place += "." + tools->packedExtension();
+        return fs::absolute(place, ec);
+    };
+    if (what == "sound" && (args.size() == 3 || args.size() == 4)) {
+        const std::vector<std::pair<std::string_view, RevStyle>> styles{
+            {"as-is", RevStyle::AsIs}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
+        const auto way = std::ranges::find(styles, revving.value_or(args.size() == 3 ? "once" : "as-is"), &std::pair<std::string_view, RevStyle>::first);
+        if (way == styles.end())
+            return addOnUsage();
+        std::error_code ec;
+        const fs::path place = placeOf(args[2]), other = args.size() == 4 ? placeOf(args[3]) : place;
+        const auto rev = tools->rev(install, place);
+        const auto sound = rev ? tools->revOf(install, fs::exists(other, ec) ? toUtf8(other) : args[3], way->second) : std::unexpected(rev.error());
+        if (!sound) {
+            std::println(stderr, "error: {}", sound.error().message);
+            return 1;
+        }
+        const auto done = soundFile ? writeFile(toPath(*soundFile), audio::encodeWav(*sound)).transform([&] { return toPath(*soundFile); }) : (*rev)->save(*sound);
+        if (!done) {
+            std::println(stderr, "error: {}", done.error().message);
+            return 1;
+        }
+        if (soundFile)
+            std::println("made {} ({:.1f} s)", *soundFile, sound->seconds());
+        else
+            std::println("{} has a new sound ({:.1f} s){}", toUtf8(place), sound->seconds(), done->empty() ? "" : "; the file with the old one is kept: " + toUtf8(*done));
+        return 0;
+    }
+    if (what == "picture" && (args.size() == 3 || args.size() == 4)) {
+        const fs::path place = placeOf(args[2]);
         const auto portrait = tools->portrait(install, place);
         if (!portrait) {
             std::println(stderr, "error: {}", portrait.error().message);

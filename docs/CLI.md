@@ -31,7 +31,7 @@ Custom cars, tracks, skins, power-up icons and music packs (`.blurcar`, `.blurma
 26viewer-cli media "My Track.blurmap" "" out/
 ```
 
-Add-ons for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns): list them, make a single `.pak` file of one or a folder again, turn `.blurcar` files into add-ons, as many as you name, or take the picture of one again. `26viewer-cli addon` alone lists every command:
+Add-ons for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns): list them, make a single `.pak` file of one or a folder again, turn `.blurcar` files into add-ons, as many as you name, or take the picture of one again and give it another sound for the showroom. `26viewer-cli addon` alone lists every command:
 
 ```bash
 26viewer-cli addon list "[game folder]"
@@ -39,6 +39,8 @@ Add-ons for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns): list th
 26viewer-cli addon unpack "[game folder]" "My Car"
 26viewer-cli addon convert "[game folder]" "My Car.blurcar" "Other Car.blurcar" --paint 1db6ff
 26viewer-cli addon picture "[game folder]" "My Car" --paint 1db6ff --reflections studio
+26viewer-cli addon sound "[game folder]" "My Car" --rev twice
+26viewer-cli addon sound "[game folder]" "My Car" Dodge_ViperACR_Stock
 ```
 
 ### GTA V (Legacy)

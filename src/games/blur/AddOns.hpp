@@ -32,6 +32,9 @@ public:
                                const AddOnTarget& to, const Progress& progress) const override;
     bool hasPortraits() const noexcept override { return true; }
     Result<std::unique_ptr<AddOnPortrait>> portrait(const std::filesystem::path& install, const std::filesystem::path& place) const override;
+    bool hasRevs() const noexcept override { return true; }
+    Result<std::unique_ptr<AddOnRev>> rev(const std::filesystem::path& install, const std::filesystem::path& place) const override;
+    Result<AudioClip> revOf(const std::filesystem::path& install, const std::string& from, RevStyle style) const override;
 };
 
 /// The files of a new add-on, before they are written.

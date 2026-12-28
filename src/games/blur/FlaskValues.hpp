@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace viewer::games::blur {
 
@@ -35,6 +36,9 @@ struct FlaskRecord {
 [[nodiscard]] std::string flaskLink(std::uint32_t id);
 /// The record a value refers to, or nothing.
 [[nodiscard]] std::optional<std::uint32_t> flaskLinked(const json::Value& value);
+
+/// All records that a value refers to, in it and below it, each once.
+[[nodiscard]] std::vector<std::uint32_t> flaskLinks(const json::Value& value);
 
 /// The value at "baseVehicle.paintJobs", or null.
 [[nodiscard]] const json::Value& valueAt(const json::Value& values, std::string_view path) noexcept;

@@ -1244,6 +1244,38 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 return std::format("{} has a new picture{}", utf8(place), kept->empty() ? "" : "\nnote: the file with the old one is " + utf8(*kept));
             });
 
+    if (addOns.hasRevs())
+        add("make_addon_sound", "Give an add-on another sound for the showroom",
+            "Makes a new sound of how the add-on's car revs when it is chosen in the game, and puts it into the add-on, a folder or a single file. The file with "
+            "the old one is kept in the folder backup.",
+            schema({{"addon", "string", "Its name (see list_addons), or a full path"},
+                    {"from", "string", "Whose engine one hears: the id of a car (list_addons with bases), or the full path of another add-on or of a .wav file. Without "
+                                       "this: its own"},
+                    {"rev", "string", "once, twice or full: made of what the engine plays in a race. as-is: the finished sound that is there already. The usual one: once "
+                                      "for its own engine, as-is for all others"}},
+                   {"addon"}),
+            true, [this, &addOns, placeOf](const Value& a) -> Result<std::string> {
+                const fs::path place = placeOf(a["addon"].asString());
+                const std::string from = a["from"].asString(), rev = a["rev"].asString(from.empty() ? "once" : "as-is");
+                const std::map<std::string, RevStyle, std::less<>> styles{{"as-is", RevStyle::AsIs}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
+                const auto style = styles.find(rev);
+                if (style == styles.end())
+                    return fail(ErrorCode::InvalidFormat, "rev: once, twice, full or as-is");
+                const auto addOn = addOns.rev(opened.target(), place);
+                if (!addOn)
+                    return std::unexpected(addOn.error());
+                std::error_code ec;
+                const fs::path other = from.empty() ? place : placeOf(from);
+                const auto sound = addOns.revOf(opened.target(), fs::exists(other, ec) ? utf8(other) : from, style->second);
+                if (!sound)
+                    return std::unexpected(sound.error());
+                const auto kept = (*addOn)->save(*sound);
+                if (!kept)
+                    return std::unexpected(kept.error());
+                opened.reload();
+                return std::format("{} has a new sound, {:.1f} s{}", utf8(place), sound->seconds(), kept->empty() ? "" : "\nnote: the file with the old one is " + utf8(*kept));
+            });
+
     std::string endings;
     for (const std::string& ending : addOns.convertible())
         endings += (endings.empty() ? "." : ", .") + ending;

@@ -581,6 +581,21 @@ std::optional<std::uint32_t> flaskLinked(const json::Value& value)
     return id;
 }
 
+std::vector<std::uint32_t> flaskLinks(const json::Value& value)
+{
+    std::vector<std::uint32_t> out;
+    const auto collect = [&](const auto& self, const json::Value& from) -> void {
+        if (const auto id = flaskLinked(from); id && !std::ranges::contains(out, *id))
+            out.push_back(*id);
+        for (const json::Value& item : from.asArray())
+            self(self, item);
+        for (const auto& [name, member] : from.asObject())
+            self(self, member);
+    };
+    collect(collect, value);
+    return out;
+}
+
 const json::Value& valueAt(const json::Value& values, std::string_view path) noexcept
 {
     const json::Value* at = &values;

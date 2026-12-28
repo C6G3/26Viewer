@@ -1149,7 +1149,7 @@ void MainWindow::showForScreenshot(const QString& name)
         if (const QString which = name.section(QLatin1Char('='), 1); page == 1 && !which.isEmpty())
             m_addOnWindow->convert({toPath(which)});
         else if (!which.isEmpty())
-            m_addOnWindow->takePicture(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1, 1), which.section(QLatin1Char(','), 2));
+            m_addOnWindow->showInShowroom(toPath(which.section(QLatin1Char(','), 0, 0)), which.section(QLatin1Char(','), 1, 1), which.section(QLatin1Char(','), 2));
     }
 }
 

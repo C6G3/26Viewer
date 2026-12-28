@@ -1090,7 +1090,7 @@ What was found on the way:
 - Wheels: passes 1 and 2 draw from the buffer that has only positions; the rows `g_LocalSpaceSHNode` in the extra table are named after
   each wheel; pictures that are streamed lie in the package's levels from the largest to level 0. One model has a slip in a name
   (`e_Tyre_RearRight` twice, the Lotus).
-- The showroom plays a rev from `audio/garageui.baf`, the engine at −8 dB and the exhaust at −3.4 dB. Their names there have no `_Race`,
+- The showroom plays a rev from `audio/garageui.baf`, the engine (one channel) at −8 dB and the exhaust (two) at −3.4 dB. Their names there have no `_Race`,
   and two engines have those of another one: `Race_V8_BB` → `Ford_V8_BB`, `Race_V10` → `Dodge_V10`.
 
 A copy of an add-on (`AddOnCopy.cpp`) gets names and numbers of its own everywhere, because the game and its plugins go by them: the

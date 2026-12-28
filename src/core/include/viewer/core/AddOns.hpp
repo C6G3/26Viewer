@@ -1,5 +1,6 @@
 #pragma once
 
+#include "viewer/core/Audio.hpp"
 #include "viewer/core/Environment.hpp"
 #include "viewer/core/Error.hpp"
 #include "viewer/core/Image.hpp"
@@ -76,6 +77,27 @@ public:
     [[nodiscard]] virtual Result<std::filesystem::path> save(const Image& picture) = 0;
 };
 
+/// How a car revs in the showroom of the game, when somebody chooses it there.
+enum class RevStyle {
+    AsIs,  ///< What is there already: the game's recording of this engine, the sound of an add-on, or a .wav file.
+    Once,  ///< Made of what the engine plays in a race: one touch of the pedal,
+    Twice, ///< two of them,
+    Full,  ///< or all the way up.
+};
+
+/// An add-on whose car gets another sound for the showroom.
+class AddOnRev {
+public:
+    virtual ~AddOnRev() = default;
+    /// What one hears now. Without samples: it isn't known.
+    [[nodiscard]] virtual const AudioClip& now() const noexcept = 0;
+    /// What the add-on itself has that a sound can be made of: its engine, and recordings. For AddOnTools::revOf().
+    [[nodiscard]] virtual const std::vector<AddOnStart>& own() const noexcept = 0;
+    /// Puts a sound into the add-on, in the place of the one it has. The file with that one is kept, as with
+    /// AddOnPortrait::save(). Returns where.
+    [[nodiscard]] virtual Result<std::filesystem::path> save(const AudioClip& sound) = 0;
+};
+
 /// What can be done with the add-ons of one game (Game::addOnTools). Every function leaves what it reads as it is.
 class AddOnTools {
 public:
@@ -144,6 +166,21 @@ public:
     {
         (void)install, (void)place;
         return fail(ErrorCode::Unsupported, "this game's add-ons have no pictures");
+    }
+
+    /// Whether one hears the cars in the game's showroom.
+    [[nodiscard]] virtual bool hasRevs() const noexcept { return false; }
+    /// Opens the add-on at this place, wherever that is, to give it another sound for that.
+    [[nodiscard]] virtual Result<std::unique_ptr<AddOnRev>> rev(const std::filesystem::path& install, const std::filesystem::path& place) const
+    {
+        (void)install, (void)place;
+        return fail(ErrorCode::Unsupported, "one doesn't hear this game's add-ons in a showroom");
+    }
+    /// Such a sound, made of something in starts() or AddOnRev::own(), or of an add-on or a .wav file anywhere (its path).
+    [[nodiscard]] virtual Result<AudioClip> revOf(const std::filesystem::path& install, const std::string& from, RevStyle style) const
+    {
+        (void)install, (void)from, (void)style;
+        return fail(ErrorCode::Unsupported, "one doesn't hear this game's add-ons in a showroom");
     }
 };
 

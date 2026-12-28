@@ -6,12 +6,11 @@ qt_standard_project_setup()
 
 qt_add_executable(viewer_app WIN32
     main.cpp
-    AddOnPicturePage.cpp
-    AddOnPicturePage.hpp
     AddOnWindow.cpp
     AddOnWindow.hpp
     AssetEditor.cpp
     AssetEditor.hpp
+    Background.hpp
     BackupBanner.cpp
     BackupBanner.hpp
     BusyOverlay.cpp
@@ -41,6 +40,8 @@ qt_add_executable(viewer_app WIN32
     MainWindowUpdates.cpp
     MenuBar.cpp
     MenuBar.hpp
+    PicturePanel.cpp
+    PicturePanel.hpp
     PreviewWindow.cpp
     PreviewWindow.hpp
     SettingsDialog.cpp
@@ -50,6 +51,10 @@ qt_add_executable(viewer_app WIN32
     Reflections.hpp
     Session.cpp
     Session.hpp
+    ShowroomPage.cpp
+    ShowroomPage.hpp
+    SoundPanel.cpp
+    SoundPanel.hpp
     TextEditorWindow.cpp
     TextEditorWindow.hpp
     TextureBrowser.cpp

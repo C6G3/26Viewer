@@ -219,16 +219,6 @@ private:
         return id;
     }
 
-    static void collect(const json::Value& value, std::vector<std::uint32_t>& ids)
-    {
-        if (const auto id = flaskLinked(value); id && !std::ranges::contains(ids, *id))
-            ids.push_back(*id);
-        for (const json::Value& item : value.asArray())
-            collect(item, ids);
-        for (const auto& [name, member] : value.asObject())
-            collect(member, ids);
-    }
-
     /// A copy of what a field of the car refers to, if something in it changes. Returns the link to it.
     Result<std::string> copyOf(const char* field)
     {
@@ -240,8 +230,7 @@ private:
         const auto parts = m_game.values(*wiring);
         if (!parts)
             return std::unexpected(parts.error());
-        std::vector<std::uint32_t> ids;
-        collect(*parts, ids);
+        const std::vector<std::uint32_t> ids = flaskLinks(*parts);
         bool isChanged = false;
         for (const std::uint32_t id : ids) {
             const GameFiles::Record* object = m_game.find(id);

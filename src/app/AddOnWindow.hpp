@@ -1,7 +1,7 @@
 #pragma once
 
-#include "AddOnPicturePage.hpp"
 #include "Session.hpp"
+#include "ShowroomPage.hpp"
 
 #include <QDialog>
 #include <QVariant>
@@ -45,10 +45,10 @@ public:
     void setSession(std::shared_ptr<Session> session);
     /// Goes to the page that converts files, with these too: files, and folders with such files.
     void convert(const std::vector<std::filesystem::path>& places);
-    /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one, 3 pictures.
+    /// Goes to a page: 0 the add-ons, 1 converting, 2 a new one, 3 the showroom.
     void showPage(int page);
-    /// Has a new picture of this add-on shown on the page for them, in this colour (empty: its own).
-    void takePicture(const std::filesystem::path& place, const QString& paint, const Reflections& reflections);
+    /// Shows this add-on in the showroom, in this colour (empty: its own).
+    void showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections);
 
 signals:
     /// There is a new add-on at `path`. What it was made from may be gone.
@@ -103,8 +103,8 @@ private:
     void create();
     void showResult(const AddOnResult& result, const std::filesystem::path& from);
     void showResults(const std::vector<AddOnResult>& made, int failed);
-    /// The add-on at `path` has another picture. The file with the first one is at `kept`.
-    void showSaved(const std::filesystem::path& path, const std::filesystem::path& kept);
+    /// The add-on at `path` has another picture or sound (`what`). The file with the first one is at `kept`.
+    void showSaved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept);
 
     const GameRegistry& m_games;
     std::shared_ptr<Session> m_session;
@@ -134,7 +134,7 @@ private:
     QVariant m_chosenStart;              ///< Which one was chosen before that.
     Form m_newForm;
     QPushButton* m_create = nullptr;
-    AddOnPicturePage* m_pictures;
+    ShowroomPage* m_showroom;
     QLabel* m_result;
     QPushButton* m_show;
     QPushButton* m_reveal;

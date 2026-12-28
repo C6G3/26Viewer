@@ -1,11 +1,9 @@
 // The picture of an add-on's car in the menus, taken again. It is drawn like the one that a new add-on gets, but of the car as the
 // add-on has it: its own 3D models on its own wheels, where they are parts of the game's too.
 
-#include "AddOns.hpp"
-
+#include "AddOnRecords.hpp"
 #include "CarPicture.hpp"
 #include "CustomCar.hpp"
-#include "GameFiles.hpp"
 #include "NewCar.hpp"
 #include "UiPack.hpp"
 
@@ -105,41 +103,18 @@ public:
 private:
     Result<void> read(const GameFiles& game, const AddOnFiles& files)
     {
-        // The car, and where its records are: in the add-on, or in the game.
-        std::vector<FlaskRecord> records;
-        std::vector<const FlaskRecord*> cars;
-        for (const auto& [path, data] : files.files) {
-            const auto pack = isAddOnTable(path) ? readFlask(data) : Result<FlaskPack>(fail(ErrorCode::NotFound, ""));
-            if (!pack)
-                continue;
-            for (const FlaskPack::Record& record : pack->records)
-                if (record.block != 0xFFFF)
-                    if (auto values = flaskValues(*pack, record))
-                        records.push_back({record.id, pack->types[record.type].name, std::move(*values)});
-        }
-        for (const FlaskRecord& record : records)
-            if (record.type == "AmaxVehicle")
-                cars.push_back(&record);
-        if (cars.size() != 1)
-            return cars.empty() ? fail(ErrorCode::NotFound, "there is no car in it")
-                                : fail(ErrorCode::Unsupported, "there are {} cars in it, and only the picture of a single one can be taken", cars.size());
-        const json::Value& car = cars.front()->values;
-        const std::string name = car["Name"].asString();
-        const auto behind = [&](const json::Value& link) -> json::Value {
-            const auto id = flaskLinked(link);
-            if (const auto own = std::ranges::find(records, id.value_or(0), &FlaskRecord::id); id && own != records.end())
-                return own->values;
-            const GameFiles::Record* record = game.linked(link);
-            auto values = record ? game.values(*record) : Result<json::Value>(json::Value());
-            return values ? std::move(*values) : json::Value();
-        };
+        const AddOnRecords records(game, files);
+        const auto car = records.car();
+        if (!car)
+            return std::unexpected(car.error());
+        const std::string name = (*car)["Name"].asString();
 
         auto mesh = gameCarOnWheels(name, kUnknownPaint, contextOf(game, files));
         if (!mesh)
             return fail(mesh.error().code, "its 3D model can't be shown: {}", mesh.error().message);
         m_car = std::move(*mesh);
-        if (const auto& paints = valueAt(car, "baseVehicle.paintJobs").asArray(); !paints.empty() && isPaintable(m_car)) {
-            const json::Value paint = behind(paints.front());
+        if (const auto& paints = valueAt(*car, "baseVehicle.paintJobs").asArray(); !paints.empty() && isPaintable(m_car)) {
+            const json::Value paint = records.behind(paints.front());
             if (const auto& colours = paint["colours"].asArray(); !colours.empty()) {
                 const auto part = [&](const char* channel) {
                     return static_cast<std::uint32_t>(std::lround(255 * image::toScreen(std::clamp(static_cast<float>(colours.front()[channel].asNumber()), 0.0f, 1.0f))));
@@ -149,7 +124,7 @@ private:
         }
 
         // Its picture: the game goes by the name, in all packs of pictures together.
-        m_picture = car["UiIconName"].asString();
+        m_picture = (*car)["UiIconName"].asString();
         for (const auto& [path, data] : files.files) {
             if (!toLower(path).starts_with("ui/data/") || !toLower(path).ends_with(".bpr"))
                 continue;

@@ -6,6 +6,7 @@
 #include "AudioEntity.hpp"
 #include "BafBank.hpp"
 #include "ChunkFile.hpp"
+#include "EngineSound.hpp"
 #include "ModelDecoder.hpp"
 #include "PakArchive.hpp"
 #include "SceneStream.hpp"
@@ -23,6 +24,7 @@
 #include <cstring>
 #include <format>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 
@@ -1068,6 +1070,126 @@ ByteBuffer buildAudioEntity()
 }
 
 } // namespace
+
+namespace {
+
+/// The graph of an engine with one loop, which is played twice as fast at 10,000 revs.
+ByteBuffer buildEngine(std::string_view mixer)
+{
+    test::Writer w;
+    std::string pool;
+    const auto text = [&](std::string_view words) {
+        w.put(static_cast<std::uint32_t>(pool.size()));
+        pool.append(words).push_back('\0');
+    };
+    const auto number = [&](float value) { w.put(std::bit_cast<std::uint32_t>(value)); };
+    const auto counts = [&](std::uint16_t first, std::uint16_t second) {
+        w.put(first);
+        w.put(second);
+    };
+    const auto linked = [&](std::uint16_t part) { // (with what counts if there is no such part)
+        counts(part, 0);
+        number(0);
+    };
+    const auto fixed = [&](float value) {
+        counts(0xFFFF, 0);
+        number(value);
+    };
+    w.put("JBOA");
+    counts(11, 2);
+    w.put<std::uint32_t>(0);
+    text("Engine");
+    w.put<std::uint32_t>(4);
+    w.put<std::uint32_t>(6);
+    // #0 the revs
+    w.put<std::uint32_t>(0x00);
+    text("RPMInput");
+    number(0);
+    // #1 a curve from (0, 0) to (1, 2)
+    w.put<std::uint32_t>(0x15);
+    text("Speed");
+    counts(0, 0);
+    fixed(0);
+    counts(2, 0);
+    for (const float x : {0.0f, 1.0f}) {
+        number(x);
+        fixed(2 * x);
+    }
+    // #2 the loop: its bank and its name, speed, decibels, volume
+    w.put<std::uint32_t>(0x3F);
+    text("Loop");
+    text("TestBank");
+    text("engine_loop");
+    fixed(0);
+    linked(1);
+    fixed(-6);
+    fixed(1);
+    fixed(0);
+    counts(0xFFFF, 0);
+    counts(0, 0);
+    // #3 the mixer with one channel
+    w.put<std::uint32_t>(0x44);
+    text(mixer);
+    fixed(0);
+    fixed(1);
+    counts(0, 1);
+    fixed(0);
+    fixed(1);
+    counts(2, 0);
+    w.patch<std::uint32_t>(8, static_cast<std::uint32_t>(w.bytes.size()));
+    w.put(pool);
+    return w.bytes;
+}
+
+} // namespace
+
+TEST_CASE("An engine is revved as its graphs say")
+{
+    std::vector<std::int16_t> tone;
+    for (int i = 0; i < 48'000; ++i)
+        tone.push_back(static_cast<std::int16_t>(12'000 * std::sin(2 * std::numbers::pi * 200 * i / 48'000)));
+    std::map<std::string, ByteBuffer> files{{"audio/dat/a_engine.dat", buildEngine("EngineMixer")}, {"audio/dat/a_exhaust.dat", buildEngine("ExhaustMixer")},
+                                            {"audio/testbank.baf", buildBank(baf::encodeAdpcm(tone, 1), 1, 48'000, ByteBuffer(32))}};
+    const auto read = [&](const std::string& path) -> Result<ByteBuffer> {
+        const auto file = files.find(path);
+        return file != files.end() ? Result<ByteBuffer>(file->second) : fail(ErrorCode::NotFound, "no {}", path);
+    };
+    const auto engine = EngineSound::open("a_engine.dat", "a_exhaust.dat", read);
+    REQUIRE(engine);
+    CHECK(engine->highestRevs() == 5'000);
+
+    const auto steady = [&](float revs, bool isToLimit) {
+        auto sound = engine->inShowroom({.revs = {{0, revs}, {1, revs}}, .throttle = {{0, 1}}, .volume = {}, .isToLimit = isToLimit});
+        REQUIRE(sound);
+        CHECK(sound->frames() == 48'000);
+        CHECK(sound->channels == 2);
+        return std::move(*sound);
+    };
+    const auto pitch = [](const AudioClip& sound) { // how often it goes up through nothing
+        int count = 0;
+        for (std::size_t i = 2; i < sound.samples.size(); i += 2)
+            count += sound.samples[i - 2] < 0 && sound.samples[i] >= 0;
+        return count;
+    };
+    CHECK(std::abs(pitch(steady(0.5f, false)) - 200) <= 3);
+    CHECK(std::abs(pitch(steady(0.25f, false)) - 100) <= 3);
+    CHECK(std::abs(pitch(steady(1, true)) - 200) <= 3); // the highest revs of this engine
+    // However loud its loops are, it is as loud as the game's cars there: 15 decibels below the loudest there is.
+    double sum = 0;
+    const AudioClip sound = steady(0.5f, false);
+    for (std::size_t i = sound.samples.size() / 2; i < sound.samples.size(); ++i)
+        sum += double{sound.samples[i] / 32768.0} * (sound.samples[i] / 32768.0);
+    CHECK(std::abs(10 * std::log10(sum / static_cast<double>(sound.samples.size() / 2)) + 15) < 0.5);
+
+    CHECK_FALSE(engine->inShowroom({}));
+    CHECK_FALSE(EngineSound::open("b_engine.dat", "a_exhaust.dat", read));
+    for (std::size_t size = 0; size < files.at("audio/dat/a_engine.dat").size(); size += 5) { // damaged: an error or silence, nothing worse
+        const ByteBuffer whole = files.at("audio/dat/a_engine.dat");
+        files["audio/dat/c_engine.dat"].assign(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(size));
+        if (const auto damaged = EngineSound::open("c_engine.dat", "a_exhaust.dat", read))
+            CHECK(damaged->inShowroom({.revs = {{0, 0.5f}, {0.2f, 0.5f}}, .throttle = {}, .volume = {}}));
+    }
+}
 
 TEST_CASE("Blur audio entities parse and decompile to readable text")
 {

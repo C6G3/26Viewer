@@ -1064,6 +1064,74 @@ TEST_CASE("The picture of an add-on is taken again")
     CHECK_FALSE(tools.portrait(folder.path, place));
 }
 
+TEST_CASE("An add-on gets another sound for the showroom")
+{
+    if (installed().empty())
+        SKIP("BLUR_DIR isn't set");
+    const Folder folder;
+    const BlurAddOnTools tools;
+    REQUIRE(tools.hasRevs());
+    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}));
+    const std::filesystem::path place = folder.path / "addons/My Car";
+    AudioClip recording{44'100, 1, {}};
+    for (int i = 0; i < 200'000; ++i)
+        recording.samples.push_back(static_cast<std::int16_t>(3'000 * std::sin(2 * std::numbers::pi * 100 * i / 44'100)));
+    REQUIRE(writeFile(place / "audio/My Engine.wav", audio::encodeWav(recording)));
+    const Seen before(place);
+
+    // What a sound can be made of: a car of the game, the add-on's own engine, a recording in it, and one from anywhere.
+    const auto made = [&](const std::string& from, RevStyle style) {
+        auto clip = tools.revOf(installed(), from, style);
+        if (!clip)
+            FAIL(from << ": " << clip.error().message);
+        CHECK(clip->sampleRate == 48'000);
+        CHECK(clip->channels == 2);
+        return std::move(*clip);
+    };
+    const AudioClip game = made("Dodge_ViperACR_Stock", RevStyle::AsIs), once = made("Dodge_ViperACR_Stock", RevStyle::Once);
+    CHECK(once.seconds() < made("Dodge_ViperACR_Stock", RevStyle::Twice).seconds());
+    CHECK(made("Dodge_ViperACR_Stock", RevStyle::Twice).seconds() < made("Dodge_ViperACR_Stock", RevStyle::Full).seconds());
+    CHECK(once.samples != made("Koenigsegg_CCXR_Stock", RevStyle::Once).samples);
+
+    auto rev = tools.rev(installed(), place);
+    if (!rev)
+        FAIL(rev.error().message);
+    CHECK((*rev)->now().samples == game.samples); // it starts as this car
+    REQUIRE((*rev)->own().size() == 2);
+    CHECK(made((*rev)->own()[0].id, RevStyle::Once).samples == once.samples);
+    CHECK((*rev)->own()[1].name == "My Engine.wav");
+    const AudioClip own = made((*rev)->own()[1].id, RevStyle::AsIs);
+    CHECK(own.seconds() < 3.5);
+    CHECK(std::ranges::max(own.samples) > 1.5 * 3'000); // as loud as the others
+    CHECK(made((folder.path / "addons/My Car/audio/My Engine.wav").string(), RevStyle::AsIs).samples == own.samples);
+    CHECK_FALSE(tools.revOf(installed(), "Trabant", RevStyle::Once));
+    CHECK_FALSE(tools.revOf(installed(), (folder.path / "nothing.wav").string(), RevStyle::AsIs));
+
+    const auto kept = (*rev)->save(once);
+    if (!kept)
+        FAIL(kept.error().message);
+    CHECK(*kept == folder.path / "addons/backup/My Car/audio/showroom.wav");
+    CHECK(readFile(*kept).value() == before.files.at("audio/showroom.wav"));
+    CHECK((*rev)->now().samples == once.samples);
+    CHECK((*tools.rev(installed(), place))->now().samples == once.samples);
+    const Seen now(place);
+    REQUIRE(now.files.size() == before.files.size());
+    for (const auto& [path, data] : before.files) {
+        INFO(path);
+        CHECK((data == now.files.at(path)) == (path != "audio/showroom.wav" && path != "audio/README.txt"));
+    }
+    CHECK(readText(place / "audio/README.txt").contains("in the showroom. Put a recording")); // (not what the old one was made of)
+
+    // The same in a single file, which can't get new files.
+    REQUIRE(tools.pack(place, {folder.path / "packed", true, {}}, {}));
+    auto packed = tools.rev(installed(), folder.path / "packed/My Car.pak");
+    REQUIRE(packed);
+    CHECK((*packed)->now().samples == once.samples);
+    REQUIRE((*packed)->save(game));
+    CHECK((*tools.rev(installed(), folder.path / "packed/My Car.pak"))->now().samples == game.samples);
+    CHECK_FALSE(tools.rev(installed(), folder.path));
+}
+
 TEST_CASE("A recording becomes the sound of an engine")
 {
     // A tone at 100 Hz for 3000 revs, in a loop that ends where it begins.

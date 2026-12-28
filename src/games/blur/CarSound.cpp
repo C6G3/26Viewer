@@ -64,19 +64,23 @@ Result<AudioClip> showroomRev(const GameFiles& game, const json::Value& car)
             return fail(ErrorCode::NotFound, "the showroom has no sound for the engine {}", engine);
         return (*bank)->decode(static_cast<std::size_t>(found - sounds.begin()));
     };
-    auto rev = part("engine");
-    if (!rev)
-        return rev;
-    const auto exhaust = part("exhaust");
-    const bool hasExhaust = exhaust && exhaust->sampleRate == rev->sampleRate && exhaust->channels == rev->channels;
-    if (hasExhaust)
-        rev->samples.resize(std::max(rev->samples.size(), exhaust->samples.size()));
-    for (std::size_t i = 0; i < rev->samples.size(); ++i) {
-        float sum = kEngineVolume * rev->samples[i];
-        if (hasExhaust && i < exhaust->samples.size())
-            sum += kExhaustVolume * exhaust->samples[i];
-        rev->samples[i] = static_cast<std::int16_t>(std::clamp(std::lround(sum), -32'768L, 32'767L));
+    const auto motor = part("engine"), exhaust = part("exhaust");
+    if (!motor)
+        return motor;
+    // The engine comes from the middle, with one channel, and the exhaust with two.
+    std::vector<float> sum;
+    for (const auto& [sound, volume] : {std::pair(&motor, kEngineVolume), std::pair(&exhaust, kExhaustVolume)}) {
+        if (!*sound || (*sound)->sampleRate != motor->sampleRate || (*sound)->channels == 0)
+            continue;
+        const AudioClip& clip = **sound;
+        sum.resize(std::max<std::size_t>(sum.size(), 2 * clip.frames()));
+        for (std::size_t i = 0; i < 2 * clip.frames(); ++i)
+            sum[i] += volume * clip.samples[i / 2 * clip.channels + std::min<std::size_t>(i % 2, clip.channels - 1u)];
     }
+    AudioClip rev{motor->sampleRate, 2, {}};
+    rev.samples.reserve(sum.size());
+    for (const float value : sum)
+        rev.samples.push_back(static_cast<std::int16_t>(std::clamp(std::lround(value), -32'768L, 32'767L)));
     return rev;
 }
 

@@ -68,13 +68,13 @@ If you’ve opened Blur in 26Viewer before, the button opens the game along with
 - **Pack and Unpack:** every add-on you have, with a button that makes a single `.pak` file of its folder, or a folder of its file.
 - **Convert .blurcar:** cars made with Blur Map Builder become add-ons, with their body, wheels, stats, logo and sounds. Drop one, many or a whole folder: 26Viewer converts them one after the other into `.pak` files, or folders if you like. You can choose the paint and the reflections for their picture in the game’s menu.
 - **New Add-on:** one of the game’s cars, or another add-on, under a name of its own.
-- **Preview Picture:** takes the menu picture of an add-on again, in any paint and with any reflections you like.
+- **Showroom:** what one sees and hears of an add-on in the game’s showroom. Take its picture again, in any paint and with any reflections, and give it another engine sound: one rev, two revs or full throttle of its own engine, of any car in the game or of another add-on, or a recording of yours. Compare *Now* and *New* before you change anything.
 
 | Pack and unpack | Convert many cars at once |
 | --- | --- |
 | ![Addon Tools with a list of add-ons, each with a button to pack or unpack it](docs/images/blur-addon-tools.png) | ![Five .blurcar files on the list, with their paint, their reflections and where they go](docs/images/blur-addon-convert.png) |
-| **A new add-on** | **Its picture in the game’s menu** |
-| ![The page for a new add-on with its name, the car it starts as and where it goes](docs/images/blur-addon-new.png) | ![A Viper's picture as it is now, in silver, and the new one in blue](docs/images/blur-preview-picture.png) |
+| **A new add-on** | **Its picture and sound in the showroom** |
+| ![The page for a new add-on with its name, the car it starts as and where it goes](docs/images/blur-addon-new.png) | ![A Viper's picture and engine sound as they are now, and the new ones beside them](docs/images/blur-addon-showroom.png) |
 
 What gets replaced goes into the Recycle Bin.
 

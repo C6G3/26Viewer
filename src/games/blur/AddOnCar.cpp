@@ -9,6 +9,7 @@
 #include "CarPicture.hpp"
 #include "CarSound.hpp"
 #include "CustomCar.hpp"
+#include "EngineSound.hpp"
 #include "MapBuilder.hpp"
 #include "NewCar.hpp"
 
@@ -359,7 +360,7 @@ private:
             return;
         say("making its sounds");
         if (const auto engine = recordings.clips.find("engine"); engine != recordings.clips.end()) {
-            car.showroom = shortRev(engine->second);
+            car.showroom = asLoudAsInShowroom(shortRev(engine->second));
             car.facts.rev = "the start of " + files.at("engine");
         }
         auto own = ownSounds(m_game, car.car, recordings, car.key);

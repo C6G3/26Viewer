@@ -222,7 +222,7 @@ std::optional<AddOnResult> changeAddOn(QWidget* parent, const AddOnTools& tools,
 }
 
 AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
-    : QDialog(parent), m_games(games), m_pages(new QTabWidget(this)), m_pictures(new AddOnPicturePage(m_pages)), m_result(wrappingLabel(this)),
+    : QDialog(parent), m_games(games), m_pages(new QTabWidget(this)), m_showroom(new ShowroomPage(m_pages)), m_result(wrappingLabel(this)),
       m_show(new QPushButton(tr("&Show in 26Viewer"), this)), m_reveal(new QPushButton(tr("Show in &Explorer"), this))
 {
     setWindowTitle(windowName());
@@ -231,12 +231,12 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     m_pages->addTab(buildList(), tr("Pack and Unpack"));
     m_pages->addTab(buildConverter(), tr("Convert"));
     m_pages->addTab(buildNew(), tr("New Add-on"));
-    m_pages->addTab(m_pictures, tr("Preview Picture"));
-    connect(m_pictures, &AddOnPicturePage::saved, this, &AddOnWindow::showSaved);
+    m_pages->addTab(m_showroom, tr("Showroom"));
+    connect(m_showroom, &ShowroomPage::saved, this, &AddOnWindow::showSaved);
     // Both pages have one place for what cars mirror.
-    connect(&m_style->reflections(), &ReflectionsField::changed, this, [this] { m_pictures->style().reflections().setReflections(m_style->reflections().reflections()); });
-    connect(&m_pictures->style().reflections(), &ReflectionsField::changed, this,
-            [this] { m_style->reflections().setReflections(m_pictures->style().reflections().reflections()); });
+    connect(&m_style->reflections(), &ReflectionsField::changed, this, [this] { m_showroom->style().reflections().setReflections(m_style->reflections().reflections()); });
+    connect(&m_showroom->style().reflections(), &ReflectionsField::changed, this,
+            [this] { m_style->reflections().setReflections(m_showroom->style().reflections().reflections()); });
     connect(m_pages, &QTabWidget::currentChanged, this, [this](int page) {
         if (page == 2)
             loadStarts();
@@ -260,7 +260,7 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     layout->addWidget(m_pages, 1);
     layout->addLayout(results);
     layout->addWidget(buttons);
-    resize(820, 560);
+    resize(900, 550);
 }
 
 const Game* AddOnWindow::gameOf(const GameRegistry& games, const Session* session)
@@ -325,7 +325,7 @@ void AddOnWindow::readInstall()
     if (m_pages->currentIndex() == 2)
         loadStarts();
     updateButtons();
-    m_pictures->setGame(m_tools, m_install, m_session ? m_session->source : std::filesystem::path());
+    m_showroom->setGame(m_tools, m_install, m_session ? m_session->source : std::filesystem::path());
 }
 
 QWidget* AddOnWindow::buildList()
@@ -532,8 +532,8 @@ void AddOnWindow::setSession(std::shared_ptr<Session> session)
         endings << QLatin1Char('.') + toQString(ending);
     m_pages->setTabText(1, endings.isEmpty() ? tr("Convert") : tr("Convert %1").arg(endings.join(QStringLiteral(", "))));
     m_pages->setTabVisible(1, !endings.isEmpty());
-    m_pages->setTabVisible(3, m_tools->hasPortraits());
-    m_pictures->setGame(m_tools, m_install, m_session->source);
+    m_pages->setTabVisible(3, m_tools->hasPortraits() || m_tools->hasRevs());
+    m_showroom->setGame(m_tools, m_install, m_session->source);
     m_aboutConverting->setText(toQString(m_tools->aboutConverting()));
     m_files->setHint(tr("Drop %1 files here, or a folder with them").arg(endings.join(QStringLiteral(", "))));
     refreshList();
@@ -547,7 +547,7 @@ void AddOnWindow::changeEvent(QEvent* event)
     QDialog::changeEvent(event);
     if (event->type() == QEvent::ActivationChange && isActiveWindow()) { // something else may have changed the folder
         refreshList();
-        m_pictures->refreshList();
+        m_showroom->refreshList();
     }
 }
 
@@ -556,13 +556,13 @@ void AddOnWindow::showPage(int page)
     m_pages->setCurrentIndex(page);
 }
 
-void AddOnWindow::takePicture(const std::filesystem::path& place, const QString& paint, const Reflections& reflections)
+void AddOnWindow::showInShowroom(const std::filesystem::path& place, const QString& paint, const Reflections& reflections)
 {
     showPage(3);
     if (const QColor colour(paint); colour.isValid())
-        m_pictures->style().paint().setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
-    m_pictures->style().reflections().setReflections(reflections);
-    m_pictures->choose(place);
+        m_showroom->style().paint().setPaint(static_cast<std::uint32_t>(colour.rgb()) & 0xFFFFFF);
+    m_showroom->style().reflections().setReflections(reflections);
+    m_showroom->choose(place);
 }
 
 // ---- packing and unpacking -----------------------------------------------------------------------------------
@@ -943,10 +943,10 @@ void AddOnWindow::showResult(const AddOnResult& result, const std::filesystem::p
     emit changed(result.path, from);
 }
 
-void AddOnWindow::showSaved(const std::filesystem::path& path, const std::filesystem::path& kept)
+void AddOnWindow::showSaved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept)
 {
     m_made = path;
-    QString text = tr("<b>%1</b> has its new picture.").arg(toQString(path.filename()).toHtmlEscaped());
+    QString text = tr("<b>%1</b> has its new %2.").arg(toQString(path.filename()).toHtmlEscaped(), what);
     if (!kept.empty())
         text += QStringLiteral("<br>") + tr("The first one is kept: %1").arg(nativePath(kept).toHtmlEscaped());
     m_result->setText(text);
@@ -984,7 +984,7 @@ void AddOnWindow::dropEvent(QDropEvent* event)
     } else if (m_pages->currentIndex() == 2) {
         QMetaObject::invokeMethod(this, [this, file] { addStart(file); }, Qt::QueuedConnection);
     } else if (m_pages->currentIndex() == 3) {
-        m_pictures->choose(file);
+        m_showroom->choose(file);
     } else {
         showPage(0);
         QMetaObject::invokeMethod(this, [this, file] { change(file); }, Qt::QueuedConnection);
