@@ -2,6 +2,7 @@
 
 #include "viewer/core/Archive.hpp"
 #include "viewer/core/ContentRegistry.hpp"
+#include "viewer/core/SoundPlayers.hpp"
 
 #include <filesystem>
 #include <span>
@@ -19,6 +20,12 @@ namespace viewer::pack {
 /// Writes the archive `target` anew, of the kind its extension says, with everything that is in `folder`.
 [[nodiscard]] Result<void> archive(const std::filesystem::path& folder, const std::filesystem::path& target,
                                    const ContentRegistry& content);
+/// Makes changes in an archive on the disk or in a folder there, and has the games' lists follow (ListKeeper). An archive that
+/// is open somewhere has to be opened anew after it. No backup is made.
+[[nodiscard]] Result<ReplaceReport> change(const PlaceChange& change, const ContentRegistry& content);
+/// The same in several places that belong together, one after the other. If one of them doesn't work, the ones before get back
+/// what they had.
+[[nodiscard]] Result<ReplaceReport> change(std::span<const PlaceChange> changes, const ContentRegistry& content);
 /// The kind of archive that can be made under a name like this one, or null.
 [[nodiscard]] const ArchiveFormat* newArchiveFormat(const std::filesystem::path& name, const ContentRegistry& content);
 

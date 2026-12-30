@@ -32,21 +32,6 @@ std::uint64_t microseconds(std::chrono::system_clock::time_point time) noexcept
     return since > 0 ? static_cast<std::uint64_t>(since) : 0;
 }
 
-/// "Models/A.model" -> "\\models\\a.model".
-std::string inArchive(std::string_view path)
-{
-    std::string out = "\\" + normalizeArchivePath(path);
-    for (char& c : out)
-        c = c == '/' ? '\\' : c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    return out;
-}
-
-std::string folderOf(const std::string& path)
-{
-    const std::size_t end = path.rfind('\\');
-    return end == 0 ? "\\" : path.substr(0, end);
-}
-
 template <typename T>
 void put(ByteBuffer& out, T value)
 {
@@ -94,6 +79,26 @@ struct Entry {
 
 } // namespace
 
+std::string pakPath(std::string_view path)
+{
+    std::string out = "\\" + normalizeArchivePath(path);
+    for (char& c : out)
+        c = c == '/' ? '\\' : c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    return out;
+}
+
+std::string pakFolderOf(const std::string& path)
+{
+    const std::size_t end = path.rfind('\\');
+    return end == 0 || end == std::string::npos ? "\\" : path.substr(0, end);
+}
+
+void scrambleNames(std::span<std::byte> names) noexcept
+{
+    for (std::size_t i = 0; i < names.size(); ++i)
+        names[i] ^= std::byte{kNameKey[i % kNameKey.size()]};
+}
+
 std::string pakPathProblem(const std::string& path)
 {
     const bool plain = std::ranges::all_of(path, [](char c) { return c >= ' ' && c < 0x7F; });
@@ -107,14 +112,14 @@ Result<void> writePak(const std::filesystem::path& target, std::span<const PakSo
     for (const PakSource& file : files) {
         if (const std::string problem = pakPathProblem(file.path); !problem.empty())
             return fail(ErrorCode::Unsupported, "{}: {}", file.path, problem);
-        const std::string path = inArchive(file.path);
+        const std::string path = pakPath(file.path);
         if (path.size() < 2)
             return fail(ErrorCode::InvalidFormat, "a file has no name");
         if (Entry& entry = entries[path]; entry.source)
             return fail(ErrorCode::InvalidFormat, "{} is there twice", file.path);
         else
             entry.source = &file;
-        for (std::string folder = folderOf(path); folder.size() > 1; folder = folderOf(folder))
+        for (std::string folder = pakFolderOf(path); folder.size() > 1; folder = pakFolderOf(folder))
             entries.try_emplace(folder);
     }
 
@@ -138,8 +143,8 @@ Result<void> writePak(const std::filesystem::path& target, std::span<const PakSo
 
     ByteBuffer namePart;
     put(namePart, static_cast<std::uint32_t>(names.size()));
-    for (std::size_t i = 0; i < names.size(); ++i)
-        namePart.push_back(names[i] ^ std::byte{kNameKey[i % kNameKey.size()]});
+    namePart.append_range(names);
+    scrambleNames(std::span(namePart).subspan(4));
     align(namePart);
     const std::size_t tableSize = (8 + table.size() * kRecordSize + kAlignment - 1) / kAlignment * kAlignment;
 
@@ -203,7 +208,7 @@ Result<void> writePak(const std::filesystem::path& target, std::span<const PakSo
             const std::string path(cstringAt(names, entry->nameAt));
             put(records, entry->hash);
             put(records, entry->nameAt);
-            put(records, path == "\\" ? kNoFolder : entries.at(folderOf(path)).record);
+            put(records, path == "\\" ? kNoFolder : entries.at(pakFolderOf(path)).record);
             put(records, entry->size);
             put(records, entry->source ? microseconds(entry->source->modified) : std::uint64_t{0});
             put(records, entry->place);

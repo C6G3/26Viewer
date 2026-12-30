@@ -4,8 +4,10 @@
 #include "viewer/core/ByteSource.hpp"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,6 +55,32 @@ public:
     [[nodiscard]] virtual PropertyList describe() const { return {}; }
 };
 
+/// A sound the way a bank stores it (see SoundBankFormat::pack).
+struct PackedSound {
+    std::uint32_t sampleRate = 0;
+    std::uint16_t channels = 0;
+    std::uint64_t frames = 0; ///< Samples per channel.
+    ByteBuffer data;
+    /// Whether it begins again at its end. Nothing: like the sound it replaces; a new one plays once.
+    std::optional<bool> isLooped{};
+};
+
+/// A sound for a bank that doesn't have it yet.
+struct NewSound {
+    std::string name; ///< See SoundBankFormat::nameFor().
+    PackedSound sound;
+};
+
+/// What becomes of the sounds of a bank. They are counted from 0, in the bank's order.
+struct BankChange {
+    std::map<std::size_t, PackedSound> replacements;
+    std::map<std::size_t, std::string> names; ///< Other names for some.
+    std::set<std::size_t> removed;
+    std::vector<NewSound> additions; ///< Behind the others.
+
+    [[nodiscard]] bool empty() const noexcept { return replacements.empty() && names.empty() && removed.empty() && additions.empty(); }
+};
+
 /// Opens sound banks of one format from a byte source (only the parts that
 /// are needed are read, so huge streaming banks stay cheap).
 class SoundBankFormat {
@@ -65,19 +93,38 @@ public:
 
     /// Whether rebuild() is supported (banks can be imported / sounds replaced).
     [[nodiscard]] virtual bool canRebuild() const noexcept { return false; }
-    /// A copy of the bank `original` in which sound i is re-encoded from
-    /// `replacements[i]` when that holds a clip; every other sound, name and
-    /// setting stays exactly as it was.
-    [[nodiscard]] virtual Result<ByteBuffer> rebuild(ByteSpan original,
-                                                     std::span<const std::optional<AudioClip>> replacements) const
+    /// Whether rebuild() does more than that: sounds can come and go, and get other names.
+    [[nodiscard]] virtual bool canAdd() const noexcept { return false; }
+    /// What a new sound called `wanted` (the name of a file, say) is called in a bank of this format.
+    [[nodiscard]] virtual std::string nameFor(std::string_view wanted) const { return std::string(wanted); }
+    /// The bank `original` for a file with another name, when banks hold their own name as well.
+    [[nodiscard]] virtual std::optional<ByteBuffer> renamed(ByteSpan original, std::string_view fileName) const
     {
         (void)original;
-        (void)replacements;
+        (void)fileName;
+        return std::nullopt;
+    }
+
+    /// `clip` as rebuild() takes it: compressed already, if the format does that, so that a whole album fits into memory. The
+    /// sound it replaces can decide how. Several threads can do this at once.
+    [[nodiscard]] virtual PackedSound pack(const AudioClip& clip, const SoundInfo* inPlaceOf) const;
+    /// A copy of the bank `original` with `change` in it; every other sound, name and setting stays exactly as it was.
+    [[nodiscard]] virtual Result<ByteBuffer> rebuild(ByteSpan original, const BankChange& change) const
+    {
+        (void)original;
+        (void)change;
         return std::unexpected(Error{ErrorCode::Unsupported, "this audio format can't be rebuilt yet"});
     }
+    /// The bank with other sounds in the place of some, which aren't packed yet: sound i becomes `replacements[i]` when that
+    /// holds one.
+    [[nodiscard]] Result<ByteBuffer> replaceSounds(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const;
 };
 
 namespace audio {
+
+/// `clip` as plain 16-bit samples, and back.
+[[nodiscard]] PackedSound asPcm(const AudioClip& clip);
+[[nodiscard]] AudioClip fromPcm(const PackedSound& sound);
 
 /// A RIFF/WAVE file (16-bit PCM) holding `clip`.
 [[nodiscard]] ByteBuffer encodeWav(const AudioClip& clip);

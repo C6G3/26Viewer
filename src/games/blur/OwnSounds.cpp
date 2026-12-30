@@ -303,7 +303,7 @@ private:
         }
         if (!isChanged)
             return false;
-        auto made = format.rebuild(*data, replaced);
+        auto made = format.replaceSounds(*data, replaced);
         if (!made)
             return std::unexpected(made.error());
         const std::string stem = stemOf(file);

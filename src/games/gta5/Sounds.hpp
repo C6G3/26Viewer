@@ -16,8 +16,8 @@ public:
     bool canOpen(std::string_view extension, ByteSpan header) const override;
     Result<std::unique_ptr<SoundBank>> open(std::shared_ptr<const ByteSource> source) const override;
     bool canRebuild() const noexcept override { return true; }
-    /// Files with separate sounds only, not those with one long sound.
-    Result<ByteBuffer> rebuild(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const override;
+    /// Files with separate sounds only, not those with one long sound. It can only replace them.
+    Result<ByteBuffer> rebuild(ByteSpan original, const BankChange& change) const override;
 };
 
 namespace awc {

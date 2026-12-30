@@ -2,6 +2,7 @@
 
 #include "Exporter.hpp"
 #include "Icons.hpp"
+#include "MediaFiles.hpp"
 #include "QtConvert.hpp"
 #include "TextureBrowser.hpp"
 #include "preview/PreviewPane.hpp"
@@ -10,13 +11,12 @@
 #include <QCloseEvent>
 #include <QDragEnterEvent>
 #include <QFileInfo>
-#include <QMessageBox>
-#include <QMimeData>
+#include <QMenu>
 #include <QPointer>
 #include <QSettings>
 #include <QStatusBar>
-#include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 
 namespace viewer::app {
 
@@ -28,7 +28,7 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     setCentralWidget(m_pane);
     connect(m_pane, &PreviewPane::backupRequested, this, &PreviewWindow::backupRequested);
     connect(m_pane, &PreviewPane::editRequested, this, &PreviewWindow::editRequested);
-    connect(m_pane, &PreviewPane::replaceSoundRequested, this, &PreviewWindow::replaceSoundRequested);
+    connect(m_pane, &PreviewPane::soundsRequested, this, &PreviewWindow::soundsRequested);
     connect(m_pane, &PreviewPane::textureActivated, this, &PreviewWindow::showTextures);
     connect(m_pane, &PreviewPane::fileRequested, this, &PreviewWindow::fileRequested);
 
@@ -46,7 +46,7 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     m_replaceAction->setStatusTip(tr("Replace this file with one of your own (or drop a file on this window). "
                                      "Needs Edit Mode."));
     m_replaceAction->setEnabled(false);
-    connect(m_replaceAction, &QAction::triggered, this, [this] { emit replaceRequested(QString()); });
+    connect(m_replaceAction, &QAction::triggered, this, &PreviewWindow::replaceRequested);
 
     m_exportAction = new QAction(icons::theme(TI::DocumentSend, QStyle::SP_DialogSaveButton), tr("E&xport…"), this);
     m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_E));
@@ -56,10 +56,15 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
 
     m_importAction = new QAction(icons::theme(TI::DocumentOpen, QStyle::SP_DialogOpenButton), tr("&Import…"), this);
     m_importAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
-    m_importAction->setStatusTip(tr("Convert your own files back into this one (a folder of .wav files into a "
-                                    "sound bank, a picture into a texture). Needs Edit Mode."));
+    m_importAction->setStatusTip(tr("Put your own songs, sounds or pictures into this file: they are converted into what the game "
+                                    "needs (you can also drop them on this window)"));
     m_importAction->setEnabled(false);
-    connect(m_importAction, &QAction::triggered, this, &PreviewWindow::importRequested);
+    connect(m_importAction, &QAction::triggered, this, [this] { emit importRequested(/*folder=*/false); });
+    auto* sources = new QMenu(this);
+    connect(sources->addAction(m_importAction->icon(), tr("&Files…")), &QAction::triggered, m_importAction, &QAction::trigger);
+    connect(sources->addAction(icons::theme(TI::FolderOpen, QStyle::SP_DirIcon), tr("F&older…")), &QAction::triggered, this,
+            [this] { emit importRequested(/*folder=*/true); });
+    m_importAction->setMenu(sources);
 
     m_texturesAction = new QAction(icons::forCategory(FileCategory::Texture), tr("&Textures…"), this);
     m_texturesAction->setStatusTip(tr("The textures inside this file: browse, export, extract or replace them"));
@@ -93,6 +98,8 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     toolbar->addAction(m_exportAction);
     toolbar->addAction(m_replaceAction);
     toolbar->addAction(m_importAction);
+    if (auto* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(m_importAction)))
+        button->setPopupMode(QToolButton::MenuButtonPopup);
     toolbar->addSeparator();
     toolbar->addAction(m_texturesAction);
     toolbar->addAction(m_hashesAction);
@@ -165,7 +172,6 @@ void PreviewWindow::showTextures(int index)
         connect(b, &TextureBrowser::importRequested, this, &PreviewWindow::importTexturesRequested);
         connect(b, &TextureBrowser::renameRequested, this, &PreviewWindow::renameTextureRequested);
         connect(b, &TextureBrowser::removeRequested, this, &PreviewWindow::removeTexturesRequested);
-        b->setEditMode(m_editMode);
         b->setSource(m_pane->session(), node());
     }
     if (index >= 0)
@@ -185,9 +191,7 @@ void PreviewWindow::setEditMode(bool on)
     m_editMode = on;
     const VfsNode* n = node();
     m_replaceAction->setEnabled(on && n && Vfs::canReplace(*n));
-    m_importAction->setEnabled(on && n && m_importCheck && m_importCheck(n));
-    if (TextureBrowser* b = textureBrowser())
-        b->setEditMode(on);
+    m_importAction->setEnabled(n && m_importCheck && m_importCheck(n)); // (asks for Edit Mode itself)
 }
 
 void PreviewWindow::setEditNotice(const EditNotice& notice)
@@ -215,15 +219,7 @@ void PreviewWindow::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 }
 
-// ---- Drag & drop: a file dropped on the window replaces the file it shows -----------------
-
-QString PreviewWindow::droppedFile(const QMimeData* mime) const
-{
-    if (!mime || !mime->hasUrls() || mime->urls().size() != 1 || !mime->urls().front().isLocalFile())
-        return {};
-    const QString file = mime->urls().front().toLocalFile();
-    return QFileInfo(file).isFile() ? file : QString();
-}
+// ---- Drag & drop: files dropped on the window replace the file it shows, or go into it --------
 
 void PreviewWindow::dragEnterEvent(QDragEnterEvent* event)
 {
@@ -232,33 +228,27 @@ void PreviewWindow::dragEnterEvent(QDragEnterEvent* event)
 
 void PreviewWindow::dragMoveEvent(QDragMoveEvent* event)
 {
-    const QString file = droppedFile(event->mimeData());
-    if (file.isEmpty())
+    const QStringList files = droppedFiles(event->mimeData());
+    if (files.isEmpty() || !m_dropCheck)
         return;
-    const QString reason = m_dropCheck ? m_dropCheck(file) : tr("Replacing isn't available here");
-    if (reason.isEmpty()) {
+    const DropAnswer answer = m_dropCheck(files);
+    if (answer.isWelcome) {
         event->acceptProposedAction();
-        statusBar()->showMessage(tr("Drop to replace %1").arg(node() ? toQString(node()->name()) : QString()));
     } else {
         event->setDropAction(Qt::IgnoreAction); // "not allowed" cursor
         event->accept();
-        statusBar()->showMessage(reason);
     }
+    statusBar()->showMessage(answer.text);
 }
 
 void PreviewWindow::dropEvent(QDropEvent* event)
 {
-    const QString file = droppedFile(event->mimeData());
-    if (file.isEmpty())
-        return;
+    const QStringList files = droppedFiles(event->mimeData());
     statusBar()->clearMessage();
-    const QString reason = m_dropCheck ? m_dropCheck(file) : tr("Replacing isn't available here");
+    if (files.isEmpty() || !m_dropCheck || !m_dropCheck(files).isWelcome)
+        return;
     event->acceptProposedAction();
-    // Act after the drop completes so Explorer isn't blocked by our dialogs.
-    if (reason.isEmpty())
-        QTimer::singleShot(0, this, [this, file] { emit replaceRequested(file); });
-    else
-        QTimer::singleShot(0, this, [this, reason] { QMessageBox::information(this, tr("Replace"), reason); });
+    emit filesDropped(files);
 }
 
 } // namespace viewer::app

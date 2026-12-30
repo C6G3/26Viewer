@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <map>
 
 using namespace viewer;
 using viewer::games::blur::PakArchive;
@@ -360,6 +361,149 @@ TEST_CASE("MCP server: an archive is backed up by its own path or by a file in i
     }
 }
 
+namespace {
+
+using Change = ArchiveChange;
+using Kind = ArchiveChange::Kind;
+
+/// What is in an archive now, checked the way the game goes through it: the table sorted by hash, every folder with its own entry.
+std::map<std::string, ByteBuffer> contentsOf(const std::filesystem::path& file)
+{
+    const auto pak = PakArchive::open(file).value();
+    std::map<std::string, ByteBuffer> files;
+    for (std::size_t i = 0; i < pak->entries().size(); ++i)
+        CHECK(files.emplace(pak->entries()[i].path, pak->read(i).value()).second);
+
+    const ByteBuffer raw = readFile(file).value();
+    const auto namesSize = loadScalar<std::uint32_t>(raw, 0x38) != 0 ? loadScalar<std::uint32_t>(raw, 0x38) : loadScalar<std::uint32_t>(raw, kAlign);
+    const std::size_t names = loadScalar<std::uint32_t>(raw, 0x38) != 0 ? 0x3C : kAlign + 4;
+    const std::size_t table = (names + namesSize + kAlign - 1) / kAlign * kAlign;
+    const auto count = loadScalar<std::uint32_t>(raw, table);
+    const std::uint32_t stride = loadScalar<std::uint32_t>(raw, table + 4) / count;
+    const auto nameOf = [&](std::size_t record) {
+        std::string name;
+        for (std::size_t at = loadScalar<std::uint32_t>(raw, table + 8 + record + 4);; ++at) {
+            const char c = static_cast<char>(std::to_integer<std::uint8_t>(raw[names + at]) ^ kKey[at % kKey.size()]);
+            if (c == 0)
+                return name;
+            name += c;
+        }
+    };
+    std::uint32_t before = 0;
+    std::size_t found = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::size_t record = std::size_t{i} * stride;
+        const std::string name = nameOf(record);
+        INFO(name);
+        const auto hash = loadScalar<std::uint32_t>(raw, table + 8 + record);
+        CHECK(hash == PakArchive::nameHash(name));
+        CHECK((i == 0 || hash > before));
+        before = hash;
+        const auto around = loadScalar<std::uint32_t>(raw, table + 8 + record + 8);
+        if (name == "\\")
+            CHECK(around == 0xFFFFFFFF);
+        else
+            CHECK(nameOf(around) == (name.rfind('\\') == 0 ? "\\" : name.substr(0, name.rfind('\\'))));
+        found += loadScalar<std::int64_t>(raw, table + 8 + record + 24) != -1;
+    }
+    CHECK(found == files.size());
+    return files;
+}
+
+} // namespace
+
+TEST_CASE("Files come and go in a Blur PAK")
+{
+    for (const Storage storage : {Storage::Stored, Storage::Zlib, Storage::Chunked}) {
+        for (const std::uint32_t stride : {40u, 64u}) {
+            DYNAMIC_SECTION("flags " << static_cast<int>(storage) << ", stride " << stride)
+            {
+                const auto files = sampleFiles();
+                test::TempFile file("change.pak", buildPak(files, storage, stride));
+                REQUIRE(PakArchive::open(file.path).value()->canChange());
+                std::vector<Change> changes;
+                changes.push_back({Kind::Write, "Dir/New.txt", {}, test::sampleData(700, 21)});
+                changes.push_back({Kind::Write, "songs/deep/Cover One.jpg", {}, noise(9000, 22)});
+                changes.push_back({Kind::Write, "dir/engine.baf", {}, test::sampleData(40, 23)});
+                changes.push_back({Kind::Write, "dir/nothing.txt", {}, {}});
+                changes.push_back({Kind::Remove, "dir/notes.txt", {}, {}});
+                changes.push_back({Kind::Rename, "dir/car.model", "Truck.model", {}});
+                changes.push_back({Kind::AddFolder, "dir/empty", {}, {}});
+                REQUIRE(PakArchive::open(file.path).value()->change(changes));
+
+                const std::map<std::string, ByteBuffer> expected{
+                    {"dir/new.txt", test::sampleData(700, 21)}, {"songs/deep/cover one.jpg", noise(9000, 22)},
+                    {"dir/engine.baf", test::sampleData(40, 23)}, {"dir/nothing.txt", {}},
+                    {"dir/truck.model", files[2].data},          {"dir/noise.texture", files[3].data}};
+                CHECK((contentsOf(file.path) == expected));
+                {
+                    const auto pak = PakArchive::open(file.path).value();
+                    REQUIRE(pak->emptyFolders().size() == 1);
+                    CHECK(pak->emptyFolders()[0] == "dir/empty");
+                    CHECK(pak->wastedBytes() > 0); // notes.txt and the old engine.baf
+                    const auto before = std::filesystem::file_size(file.path);
+                    const auto wasted = pak->wastedBytes();
+                    REQUIRE(pak->compact());
+                    CHECK(std::filesystem::file_size(file.path) == before - wasted);
+                }
+                CHECK((contentsOf(file.path) == expected));
+                CHECK(PakArchive::open(file.path).value()->wastedBytes() == 0);
+
+                // Whole folders.
+                REQUIRE(PakArchive::open(file.path).value()->change(std::vector<Change>{{Kind::Rename, "songs", "music", {}}, {Kind::Remove, "dir", {}, {}}}));
+                CHECK((contentsOf(file.path) == std::map<std::string, ByteBuffer>{{"music/deep/cover one.jpg", noise(9000, 22)}}));
+                CHECK(PakArchive::open(file.path).value()->emptyFolders().empty());
+            }
+        }
+    }
+}
+
+TEST_CASE("A Blur PAK takes more files than its table has room for")
+{
+    const auto files = sampleFiles();
+    test::TempFile file("grow.pak", buildPak(files, Storage::Chunked, 40));
+    std::map<std::string, ByteBuffer> expected;
+    for (const FileSpec& f : files)
+        expected.emplace("dir/" + f.name, f.data);
+    std::vector<Change> changes;
+    for (unsigned i = 0; i < 300; ++i) {
+        const std::string path = std::format("more/a folder with a long name {}/file number {}.bin", i % 7, i);
+        changes.push_back({Kind::Write, path, {}, test::sampleData(100 + i, i)});
+        expected.emplace(path, test::sampleData(100 + i, i));
+    }
+    REQUIRE(PakArchive::open(file.path).value()->change(changes)); // the four files lay where the table is now
+    CHECK((contentsOf(file.path) == expected));
+}
+
+TEST_CASE("A Blur PAK is changed as a whole or not at all, and without growing each time")
+{
+    const auto files = sampleFiles();
+    const ByteBuffer original = buildPak(files, Storage::Stored, 40);
+    test::TempFile file("whole.pak", original);
+    const auto refused = [&](std::vector<Change> changes) {
+        changes.insert(changes.begin(), Change{Kind::Write, "dir/new.txt", {}, noise(5000, 1)});
+        const auto done = PakArchive::open(file.path).value()->change(changes);
+        CHECK((readFile(file.path).value() == original));
+        return done ? std::string("it was done") : done.error().message;
+    };
+    CHECK(refused({{Kind::Remove, "dir/none.txt", {}, {}}}) == "'dir/none.txt' isn't in this archive");
+    CHECK(refused({{Kind::Rename, "dir/notes.txt", "ENGINE.baf", {}}}) == "'ENGINE.baf' is there already");
+    CHECK(refused({{Kind::Rename, "dir/notes.txt", "a/b", {}}}) == "'a/b' can't be a file name");
+    CHECK(refused({{Kind::Write, "dir/notes.txt/a.txt", {}, {}}}) == "dir/notes.txt is a file, not a folder");
+    CHECK(refused({{Kind::Write, "dir", {}, {}}}) == "'dir' is there already");
+    CHECK(refused({{Kind::Write, "dir/caf\xC3\xA9.txt", {}, {}}}).contains("plain letters"));
+
+    // New contents of the same size take turns between two places.
+    std::uintmax_t size = 0;
+    for (unsigned i = 0; i < 6; ++i) {
+        REQUIRE(PakArchive::open(file.path).value()->replace(1, noise(5000, i)));
+        CHECK((PakArchive::open(file.path).value()->read(1).value() == noise(5000, i)));
+        if (i == 1)
+            size = std::filesystem::file_size(file.path);
+    }
+    CHECK(std::filesystem::file_size(file.path) == size);
+}
+
 TEST_CASE("Blur name and content hashes")
 {
     // Values taken from the shipped lut_rampak.pak.
@@ -436,6 +580,37 @@ TEST_CASE("Corrupt PAK files are rejected with an error")
         test::TempFile file("truncated.pak", bytes);
         CHECK_FALSE(PakArchive::open(file.path));
     }
+}
+
+TEST_CASE("Files are added to a real Blur archive (set BLUR_DIR to enable)")
+{
+    const char* dir = std::getenv("BLUR_DIR");
+    if (!dir) {
+        SUCCEED("BLUR_DIR not set; skipping");
+        return;
+    }
+    test::TempFile file("real.pak", readFile(std::filesystem::path(dir) / "cache" / "boot.pak").value());
+    std::map<std::string, std::uint32_t> before;
+    const auto hashes = [&] {
+        std::map<std::string, std::uint32_t> all;
+        const auto pak = PakArchive::open(file.path).value();
+        for (std::size_t i = 0; i < pak->entries().size(); ++i)
+            all.emplace(pak->entries()[i].path, PakArchive::contentHash(pak->read(i).value()));
+        return all;
+    };
+    before = hashes();
+    std::vector<Change> changes;
+    for (unsigned i = 0; i < 40; ++i) { // more than its table has room for
+        const std::string path = std::format("songs/number {}.txt", i);
+        changes.push_back({Kind::Write, path, {}, test::sampleData(3000, i)});
+        before.emplace(path, PakArchive::contentHash(test::sampleData(3000, i)));
+    }
+    REQUIRE(PakArchive::open(file.path).value()->change(changes));
+    CHECK(hashes() == before);
+    CHECK(PakArchive::open(file.path).value()->emptyFolders().empty()); // the game has folders with nothing in them there
+    REQUIRE(PakArchive::open(file.path).value()->compact());
+    CHECK(hashes() == before);
+    CHECK(PakArchive::open(file.path).value()->wastedBytes() == 0);
 }
 
 TEST_CASE("Real Blur archives (set BLUR_DIR to enable)")

@@ -53,6 +53,29 @@ void ContentRegistry::addHashTool(std::shared_ptr<const HashTool> tool)
     m_hashTool = std::move(tool); // one per game: the active game's
 }
 
+void ContentRegistry::addListKeeper(std::shared_ptr<const ListKeeper> keeper)
+{
+    m_listKeepers.push_back(std::move(keeper));
+}
+
+void ContentRegistry::addSoundPlayers(std::shared_ptr<const SoundPlayers> players)
+{
+    m_soundPlayers.push_back(std::move(players));
+}
+
+std::vector<std::filesystem::path> ContentRegistry::keepLists(std::span<const std::filesystem::path> files, std::vector<std::string>& warnings) const
+{
+    std::vector<std::filesystem::path> changed;
+    for (const auto& keeper : m_listKeepers) {
+        auto lists = keeper->keepUp(files);
+        if (lists)
+            changed.append_range(std::move(*lists));
+        else
+            warnings.push_back(lists.error().message);
+    }
+    return changed;
+}
+
 void ContentRegistry::addSoundBankFormat(std::shared_ptr<const SoundBankFormat> format)
 {
     m_soundBankFormats.push_back(std::move(format));

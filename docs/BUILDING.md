@@ -6,7 +6,7 @@
 2. In an **MSYS2 UCRT64** shell, install the toolchain and libraries:
 
    ```bash
-   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
+   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-imageformats mingw-w64-ucrt-x86_64-qt6-multimedia mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
    ```
 
 Tested with GCC 15.2, CMake 4.2, Qt 6.10.1. Minimums: C++23 compiler
@@ -96,7 +96,8 @@ GitHub builds releases (`.github/workflows/build.yml`):
    Releases page with `26Viewer-0.3.0-windows-x64-setup.exe` and `26Viewer-0.3.0-windows-x64.zip`. What the
    release says is in `docs/releases/v0.3.0.md`. If anything fails, nothing is published:
    fix it, delete the tag (`git push --delete origin v0.3.0`, `git tag -d v0.3.0`)
-   and tag again.
+   and tag again. With `[skip tests]` in the commit's message GitHub builds and publishes without the tests, for a commit that was
+   tested on your PC.
 
 ## UI screenshots from the command line
 

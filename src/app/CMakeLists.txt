@@ -36,8 +36,11 @@ qt_add_executable(viewer_app WIN32
     MainWindow.cpp
     MainWindow.hpp
     MainWindowArchives.cpp
+    MainWindowImport.cpp
     MainWindowRefresh.cpp
     MainWindowUpdates.cpp
+    MediaFiles.cpp
+    MediaFiles.hpp
     MenuBar.cpp
     MenuBar.hpp
     PicturePanel.cpp
@@ -53,6 +56,12 @@ qt_add_executable(viewer_app WIN32
     Session.hpp
     ShowroomPage.cpp
     ShowroomPage.hpp
+    SongReader.cpp
+    SongReader.hpp
+    SoundBanks.cpp
+    SoundBanks.hpp
+    SoundDialogs.cpp
+    SoundDialogs.hpp
     SoundPanel.cpp
     SoundPanel.hpp
     TextEditorWindow.cpp

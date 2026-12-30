@@ -3,6 +3,7 @@
 #include "AddOns.hpp"
 #include "AudioEntity.hpp"
 #include "BafBank.hpp"
+#include "BankPlayers.hpp"
 #include "ChunkFile.hpp"
 #include "Animation.hpp"
 #include "CustomCar.hpp"
@@ -80,6 +81,8 @@ public:
         registry.addDecompiler(std::make_shared<UiFontTableDecompiler>());
         registry.addDrawingDecoder(std::make_shared<IpfDecoder>());
         registry.addSoundBankFormat(std::make_shared<BafFormat>());
+        registry.addSoundPlayers(std::make_shared<BankPlayers>());
+        registry.addListKeeper(std::make_shared<BankListKeeper>());
         registry.addDecompiler(std::make_shared<AudioEntityDecompiler>());
         registry.addStructureParser(std::make_shared<AudioEntityStructureParser>());
         registry.addDecompiler(std::make_shared<FlaskDecompiler>());

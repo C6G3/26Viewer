@@ -10,6 +10,7 @@
 //                                +72 u16 loop  +74 u8 bits (4)  +75 u8 channels
 //     type 3 (80 bytes, PCM16):  +44 offset +48 size +52 volume +56 25
 //                                +60 rate +64 bits (16) +68 channels
+//                                +76 u32 0xFF for a loop
 //   then each sound's data in record order, as "DATA" u32 (size + 8) + data;
 //   streaming banks pad with zeros so every data block starts on a 0x800
 //   boundary, and pad the file to 0x800.
@@ -19,11 +20,14 @@
 
 #include "BafBank.hpp"
 
+#include "viewer/core/FileTypes.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <numeric>
 
 namespace viewer::games::blur {
 
@@ -31,6 +35,12 @@ namespace {
 
 constexpr std::size_t kFrameBytes = 33;
 constexpr std::size_t kFrameSamples = 64;
+constexpr std::size_t kBankName = 0x12;
+constexpr std::size_t kNameSize = 32; ///< Of a sound and of the bank, with the zero at its end.
+constexpr std::uint32_t kPcm = 3;     ///< The two types of sounds there are.
+constexpr std::uint32_t kAdpcm = 7;
+constexpr std::uint32_t kPcmLoops = 0xFF;
+constexpr std::string_view kPcmCodec = "PCM 16-bit";
 
 struct Sound {
     SoundInfo info;
@@ -61,7 +71,7 @@ public:
         AudioClip clip;
         clip.sampleRate = s.info.sampleRate;
         clip.channels = s.info.channels;
-        if (s.type == 3) { // 16-bit PCM
+        if (s.type == kPcm) {
             const std::size_t count = data->size() / 2;
             clip.samples.resize(count);
             for (std::size_t i = 0; i < count; ++i)
@@ -140,13 +150,14 @@ Result<std::unique_ptr<SoundBank>> BafFormat::open(std::shared_ptr<const ByteSou
             return fail(ErrorCode::InvalidFormat, "bad WAVE record {}", i);
         Sound s;
         s.type = type;
-        s.info.name = fixedString(r, p + 12, 32);
+        s.info.name = fixedString(r, p + 12, kNameSize);
         s.offset = loadScalar<std::uint32_t>(r, p + 44);
         s.info.dataSize = loadScalar<std::uint32_t>(r, p + 48);
-        if (type == 3) {
+        if (type == kPcm) {
+            s.info.looped = size >= 80 && p + 80 <= r.size() && loadScalar<std::uint32_t>(r, p + 76) != 0;
             s.info.sampleRate = loadScalar<std::uint32_t>(r, p + 60);
             s.info.channels = static_cast<std::uint16_t>(loadScalar<std::uint32_t>(r, p + 68));
-            s.info.codec = "PCM 16-bit";
+            s.info.codec = kPcmCodec;
             s.info.frames = s.info.channels ? s.info.dataSize / (2u * s.info.channels) : 0;
         } else {
             s.info.sampleRate = loadScalar<std::uint32_t>(r, p + 64);
@@ -161,7 +172,7 @@ Result<std::unique_ptr<SoundBank>> BafFormat::open(std::shared_ptr<const ByteSou
         p += size;
     }
     return std::unique_ptr<SoundBank>(
-        std::make_unique<BafBank>(std::move(source), fixedString(*header, 0x12, 32), std::move(sounds)));
+        std::make_unique<BafBank>(std::move(source), fixedString(*header, kBankName, kNameSize), std::move(sounds)));
 }
 
 std::vector<std::int16_t> baf::decodeAdpcm(ByteSpan data, unsigned channels, std::uint64_t frames)
@@ -280,93 +291,218 @@ ByteBuffer baf::encodeAdpcm(std::span<const std::int16_t> samples, unsigned chan
     return out;
 }
 
-Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const
+std::string BafFormat::nameFor(std::string_view wanted) const
+{
+    // Letters and digits only, cut at 28 of the 31 characters there is room for: as Blur Map Builder names the songs it
+    // puts in, so that both know a song of the other again.
+    constexpr std::size_t kLongest = 28;
+    std::string name;
+    for (const char c : wanted)
+        if (((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) && name.size() < kLongest)
+            name += c;
+    return name.empty() ? "sound" : name;
+}
+
+namespace {
+
+constexpr std::size_t kRecordSize = 76;     ///< Of a new sound, ADPCM.
+constexpr std::size_t kStreamUnit = 0x800;  ///< Data in streaming banks starts at multiples of this.
+constexpr std::string_view kDataTag = "DATA";
+
+/// Where the sounds' data is in a bank.
+struct Layout {
+    std::vector<std::size_t> places;
+    std::size_t end = 0;
+};
+
+/// The data comes behind the records in their order, each piece behind "DATA" and its size.
+Layout layOut(std::size_t recordsEnd, std::span<const std::size_t> sizes, bool isStream)
+{
+    const auto whole = [isStream](std::size_t at) { return isStream ? (at + kStreamUnit - 1) / kStreamUnit * kStreamUnit : at; };
+    Layout layout;
+    std::size_t at = recordsEnd;
+    for (const std::size_t size : sizes) {
+        layout.places.push_back(whole(at + 8));
+        at = layout.places.back() + size;
+    }
+    layout.end = whole(at);
+    return layout;
+}
+
+} // namespace
+
+PackedSound BafFormat::pack(const AudioClip& clip, const SoundInfo* inPlaceOf) const
+{
+    if (inPlaceOf && inPlaceOf->codec == kPcmCodec)
+        return audio::asPcm(clip);
+    return {clip.sampleRate, clip.channels, clip.frames(), baf::encodeAdpcm(clip.samples, clip.channels)};
+}
+
+std::optional<ByteBuffer> BafFormat::renamed(ByteSpan original, std::string_view fileName) const
+{
+    const std::string_view name = fileName.substr(0, fileName.rfind('.'));
+    if (!canOpen("baf", original) || name.empty() || name.size() >= kNameSize)
+        return std::nullopt;
+    ByteBuffer out(original.begin(), original.end());
+    std::memset(out.data() + kBankName, 0, kNameSize);
+    std::memcpy(out.data() + kBankName, name.data(), name.size());
+    return out;
+}
+
+Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& change) const
 {
     if (original.size() < 0x34 || std::memcmp(original.data(), "BANK", 4) != 0)
         return fail(ErrorCode::InvalidFormat, "not a Blur audio bank (no BANK header)");
     const auto headerSize = loadScalar<std::uint32_t>(original, 4);
     const auto count = loadScalar<std::uint32_t>(original, 12);
-    if (replacements.size() > count)
-        return fail(ErrorCode::InvalidFormat, "{} replacements for a bank of {} sounds", replacements.size(), count);
 
-    struct Record {
-        std::size_t at = 0;
-        std::uint32_t type = 0, offset = 0, size = 0;
+    /// A sound as it is in the bank, and what becomes of it.
+    struct Sound {
+        ByteSpan record; ///< Empty for a new one.
+        std::uint32_t type = kAdpcm;
+        std::string name;
+        ByteSpan data;
+        const PackedSound* fresh = nullptr;
+        bool isNamed = false; ///< Its name is new, too.
     };
-    std::vector<Record> records;
+    std::vector<Sound> sounds;
+    std::vector<std::size_t> places, sizes;
     std::size_t p = headerSize;
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (p + 76 > original.size() || std::memcmp(original.data() + p, "WAVE", 4) != 0)
+        if (p + kRecordSize > original.size() || std::memcmp(original.data() + p, "WAVE", 4) != 0)
             return fail(ErrorCode::InvalidFormat, "WAVE record {} missing", i);
-        const Record r{p, loadScalar<std::uint32_t>(original, p + 8), loadScalar<std::uint32_t>(original, p + 44),
-                       loadScalar<std::uint32_t>(original, p + 48)};
-        if (std::size_t{r.offset} + r.size > original.size())
+        const auto size = loadScalar<std::uint32_t>(original, p + 4);
+        const std::size_t place = loadScalar<std::uint32_t>(original, p + 44);
+        const std::size_t length = loadScalar<std::uint32_t>(original, p + 48);
+        if (size < kRecordSize || p + size > original.size() || place + length > original.size())
             return fail(ErrorCode::InvalidFormat, "sound {} has bad data bounds", i);
-        records.push_back(r);
-        p += loadScalar<std::uint32_t>(original, p + 4);
+        sounds.push_back({original.subspan(p, size), loadScalar<std::uint32_t>(original, p + 8), fixedString(original, p + 12, kNameSize),
+                          original.subspan(place, length), nullptr, false});
+        places.push_back(place);
+        sizes.push_back(length);
+        p += size;
     }
     const std::size_t recordsEnd = p;
-    // Streaming banks start every sound's data on a 2 KiB boundary.
-    const std::uint32_t firstData = records.empty() ? 0 : std::ranges::min(records, {}, &Record::offset).offset;
-    const bool aligned = !records.empty() && firstData % 0x800 == 0 && firstData > recordsEnd + 8;
+    const std::size_t firstData = places.empty() ? 0 : std::ranges::min(places);
+    const bool isStream = !places.empty() && firstData % kStreamUnit == 0 && firstData > recordsEnd + 8;
+    if (change.empty())
+        return ByteBuffer(original.begin(), original.end());
 
-    const auto write = [&](const std::vector<std::optional<ByteBuffer>>& newData) {
-        ByteBuffer out(original.begin(), original.begin() + static_cast<std::ptrdiff_t>(recordsEnd));
-        const auto pad = [&](std::size_t to) { out.resize(out.size() + (to - out.size() % to) % to); };
-        for (std::size_t i = 0; i < records.size(); ++i) {
-            if (aligned)
-                out.resize(out.size() + (0x800 - (out.size() + 8) % 0x800) % 0x800);
-            const ByteSpan data = i < newData.size() && newData[i]
-                                      ? ByteSpan(*newData[i])
-                                      : original.subspan(records[i].offset, records[i].size);
-            const auto putU32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(out.data() + at, &v, 4); };
-            out.insert(out.end(), {std::byte{'D'}, std::byte{'A'}, std::byte{'T'}, std::byte{'A'}, {}, {}, {}, {}});
-            putU32(out.size() - 4, static_cast<std::uint32_t>(data.size() + 8));
-            putU32(records[i].at + 44, static_cast<std::uint32_t>(out.size()));
-            putU32(records[i].at + 48, static_cast<std::uint32_t>(data.size()));
-            out.insert(out.end(), data.begin(), data.end());
-        }
-        if (aligned)
-            pad(0x800);
-        return out;
+    // The sounds get the places that the game's own banks give them, whatever wrote this one. That is fine as long as there is
+    // nothing else in it that would get lost: before each sound "DATA" and its size, and zeros between them.
+    std::vector<std::size_t> order(places.size());
+    std::ranges::iota(order, std::size_t{0});
+    std::ranges::sort(order, {}, [&places](std::size_t i) { return places[i]; });
+    std::size_t at = recordsEnd;
+    const auto isEmptyUpTo = [&](std::size_t end) {
+        return std::ranges::all_of(original.subspan(at, end - at), [](std::byte b) { return b == std::byte{0}; });
     };
-
-    // Only rewrite banks whose layout this writer reproduces exactly.
-    if (const ByteBuffer same = write({}); !std::ranges::equal(same, original))
-        return fail(ErrorCode::Unsupported, "this bank's data layout isn't supported for rebuilding yet");
-
-    std::vector<std::optional<ByteBuffer>> newData(records.size());
-    for (std::size_t i = 0; i < replacements.size(); ++i) {
-        if (!replacements[i])
-            continue;
-        const AudioClip& clip = *replacements[i];
-        if (clip.channels == 0 || clip.channels > 8 || clip.sampleRate == 0)
-            return fail(ErrorCode::InvalidFormat, "replacement for sound {} has no usable audio", i + 1);
-        if (records[i].type == 3) { // 16-bit PCM stays PCM
-            ByteBuffer pcm(clip.samples.size() * 2);
-            std::memcpy(pcm.data(), clip.samples.data(), pcm.size());
-            newData[i] = std::move(pcm);
-        } else {
-            newData[i] = baf::encodeAdpcm(clip.samples, clip.channels);
-        }
+    for (const std::size_t i : order) {
+        const std::size_t tag = places[i] - 8;
+        if (places[i] < at + 8 || !isEmptyUpTo(tag) || std::memcmp(original.data() + tag, kDataTag.data(), kDataTag.size()) != 0
+            || loadScalar<std::uint32_t>(original, tag + 4) != sizes[i] + 8)
+            return fail(ErrorCode::Unsupported, "{} lies in this bank in a way that isn't known: nothing was changed", sounds[i].name);
+        at = places[i] + sizes[i];
     }
-    ByteBuffer out = write(newData);
-    // New format details for the replaced sounds (names, volume and loop flags are kept).
-    for (std::size_t i = 0; i < replacements.size(); ++i) {
-        if (!replacements[i])
+    if (!isEmptyUpTo(original.size()))
+        return fail(ErrorCode::Unsupported, "there is something at the end of this bank that isn't known: nothing was changed");
+
+    // What changes.
+    const auto isUsable = [](const PackedSound& sound) { return sound.channels > 0 && sound.channels <= 8 && sound.sampleRate > 0 && !sound.data.empty(); };
+    for (const auto& [index, sound] : change.replacements) {
+        if (index >= count)
+            return fail(ErrorCode::NotFound, "there is no sound {} in a bank of {}", index + 1, count);
+        if (!isUsable(sound))
+            return fail(ErrorCode::InvalidFormat, "replacement for sound {} has no usable audio", index + 1);
+        sounds[index].fresh = &sound;
+    }
+    for (const auto& [index, name] : change.names) {
+        if (index >= count)
+            return fail(ErrorCode::NotFound, "there is no sound {} in a bank of {}", index + 1, count);
+        sounds[index].name = name;
+        sounds[index].isNamed = true;
+    }
+    // (Of the settings, only the volume of the last one that is there is worth taking over.)
+    const auto like = std::ranges::find_last(sounds, kAdpcm, &Sound::type);
+    const ByteSpan model = like.empty() ? ByteSpan() : like.begin()->record;
+    for (std::size_t i = count; i-- > 0;)
+        if (change.removed.contains(i))
+            sounds.erase(sounds.begin() + static_cast<std::ptrdiff_t>(i));
+    for (const NewSound& addition : change.additions) {
+        if (!isUsable(addition.sound))
+            return fail(ErrorCode::InvalidFormat, "'{}' has no usable audio", addition.name);
+        sounds.push_back({ByteSpan(), kAdpcm, addition.name, ByteSpan(), &addition.sound, true});
+    }
+    if (sounds.empty() && count > 0)
+        return fail(ErrorCode::Unsupported, "a bank needs at least one sound");
+    for (const Sound& sound : sounds) {
+        if (!sound.isNamed)
             continue;
-        const AudioClip& clip = *replacements[i];
-        const std::size_t at = records[i].at;
-        const auto putU32 = [&](std::size_t offset, std::uint32_t v) { std::memcpy(out.data() + at + offset, &v, 4); };
-        if (records[i].type == 3) {
-            putU32(60, clip.sampleRate);
-            putU32(64, 16);
-            putU32(68, clip.channels);
+        if (sound.name.empty() || sound.name.size() >= kNameSize)
+            return fail(ErrorCode::Unsupported, "'{}' is no name for a sound: 1 to 31 characters fit in", sound.name);
+        if (std::ranges::count(sounds, toLower(sound.name), [](const Sound& other) { return toLower(other.name); }) > 1)
+            return fail(ErrorCode::InvalidFormat, "there is a sound called {} already", sound.name);
+    }
+
+    std::size_t end = headerSize;
+    sizes.clear();
+    for (const Sound& sound : sounds) {
+        end += sound.record.empty() ? kRecordSize : sound.record.size();
+        sizes.push_back(sound.fresh ? sound.fresh->data.size() : sound.data.size());
+    }
+    const Layout layout = layOut(end, sizes, isStream || places.empty());
+    if (layout.end > UINT32_MAX)
+        return fail(ErrorCode::Unsupported, "the bank would get larger than the 4 GiB there can be in one");
+    ByteBuffer out(original.begin(), original.begin() + headerSize);
+    out.resize(layout.end);
+    const auto put = [&out](std::size_t place, const auto& value) { std::memcpy(out.data() + place, &value, sizeof value); };
+    put(12, static_cast<std::uint32_t>(sounds.size()));
+
+    std::size_t record = headerSize;
+    for (std::size_t i = 0; i < sounds.size(); ++i) {
+        const Sound& sound = sounds[i];
+        const std::size_t recordSize = sound.record.empty() ? kRecordSize : sound.record.size();
+        const ByteSpan from = sound.record.empty() ? model : sound.record;
+        if (!from.empty()) {
+            std::ranges::copy(from, out.begin() + static_cast<std::ptrdiff_t>(record));
         } else {
-            putU32(64, clip.sampleRate);
-            putU32(68, static_cast<std::uint32_t>(clip.frames()));
-            out[at + 75] = static_cast<std::byte>(clip.channels);
+            std::memcpy(out.data() + record, "WAVE", 4);
+            put(record + 8, kAdpcm);
+            put(record + 52, 1.0f);
+            put(record + 56, std::uint32_t{25});
         }
+        put(record + 4, static_cast<std::uint32_t>(recordSize));
+        if (sound.isNamed) {
+            std::memset(out.data() + record + 12, 0, kNameSize);
+            std::memcpy(out.data() + record + 12, sound.name.data(), sound.name.size());
+        }
+
+        const ByteSpan data = sound.fresh ? ByteSpan(sound.fresh->data) : sound.data;
+        const std::size_t place = layout.places[i];
+        std::memcpy(out.data() + place - 8, kDataTag.data(), kDataTag.size());
+        put(place - 4, static_cast<std::uint32_t>(data.size() + 8));
+        std::ranges::copy(data, out.begin() + static_cast<std::ptrdiff_t>(place));
+        put(record + 44, static_cast<std::uint32_t>(place));
+        put(record + 48, static_cast<std::uint32_t>(data.size()));
+        if (sound.record.empty() && !sound.fresh->isLooped)
+            put(record + 72, std::uint16_t{0}); // plays once, whatever the one it is like does
+        if (const PackedSound* fresh = sound.fresh) {
+            if (sound.type == kPcm) {
+                put(record + 60, fresh->sampleRate);
+                put(record + 64, std::uint32_t{16});
+                put(record + 68, std::uint32_t{fresh->channels});
+                if (fresh->isLooped)
+                    put(record + 76, *fresh->isLooped ? kPcmLoops : 0);
+            } else {
+                put(record + 64, fresh->sampleRate);
+                put(record + 68, static_cast<std::uint32_t>(fresh->frames));
+                out[record + 74] = std::byte{4};
+                out[record + 75] = static_cast<std::byte>(fresh->channels);
+                if (fresh->isLooped)
+                    put(record + 72, static_cast<std::uint16_t>(*fresh->isLooped ? 1 : 0));
+            }
+        }
+        record += recordSize;
     }
     return out;
 }

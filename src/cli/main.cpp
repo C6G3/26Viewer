@@ -364,6 +364,8 @@ int cmdReplace(const fs::path& archive, const std::string& entryPath, const fs::
         std::println(stderr, "note: no backup exists; run `26viewer-cli backup <archive>` before editing to keep the original");
     else
         std::println("backup: {}", toUtf8(report->backup));
+    for (const auto& file : report->along)
+        std::println("{} follows", file);
     for (const auto& w : report->warnings)
         std::println(stderr, "note: {}", w);
     return 0;
@@ -405,6 +407,8 @@ int reportChange(const Result<ReplaceReport>& report, std::string_view done)
         return 1;
     }
     std::println("{}", done);
+    for (const auto& file : report->along)
+        std::println("{} follows", file);
     if (report->backup.empty())
         std::println(stderr, "note: there is no backup of this archive");
     for (const auto& w : report->warnings)

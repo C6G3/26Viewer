@@ -1,12 +1,14 @@
 #pragma once
 
 #include "../Session.hpp"
+#include "../SoundBanks.hpp"
 
 #include "viewer/core/Audio.hpp"
 
-#include <QByteArray>
 #include <QBuffer>
+#include <QByteArray>
 #include <QFutureWatcher>
+#include <QList>
 #include <QWidget>
 
 #include <memory>
@@ -18,6 +20,7 @@ class QSlider;
 class QTimer;
 class QToolButton;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace viewer::app {
 
@@ -64,6 +67,7 @@ private:
 
 /// Lists the sounds in a bank (or one .wav); double-click plays, Export
 /// writes .wav files. Sounds are decoded on a worker thread on demand.
+/// Those that nothing in the game plays are yellow, with a button to change that.
 class SoundBankView : public QWidget {
     Q_OBJECT
 public:
@@ -71,23 +75,42 @@ public:
     ~SoundBankView() override;
 
     /// `session` is the one the bank's file belongs to: sounds are read from it when they play.
-    void setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<Session> session);
+    void setBank(std::shared_ptr<const BankContents> contents, std::shared_ptr<Session> session);
+    /// The same bank once it is known who plays its sounds: that can take a while.
+    void setPlayers(std::shared_ptr<const BankContents> contents);
     void clear();
-    /// Shows "Replace Sound…" (only banks the app can rebuild).
-    void setReplaceable(bool on);
 
 signals:
-    /// The user asked to replace sound `index` (in bank order) with a .wav file.
-    void replaceSoundRequested(int index);
+    /// The user wants something done with these sounds (in bank order). Replace and Rename are for one.
+    void actionRequested(SoundAction action, const QList<int>& sounds);
 
 private:
+    void addSound(std::size_t index);
+    /// Goes to what is new in a bank that was read anew, or else to where the list was.
+    void goBack();
+    /// Marks a sound that nothing plays, or says what does.
+    void showPlayers(QTreeWidgetItem* item, std::size_t index);
     void showContextMenu(const QPoint& pos);
     void playSelected();
     void exportSounds();
     void updateTime();
+    void updateButtons();
+    void request(SoundAction action);
     [[nodiscard]] int currentSound() const;
+    /// Whether this can be done with what is selected.
+    [[nodiscard]] bool canDo(SoundAction action) const;
+    [[nodiscard]] QList<int> selectedSounds() const;
 
-    std::shared_ptr<const SoundBank> m_bank;
+    std::shared_ptr<const BankContents> m_contents;
+    std::shared_ptr<const SoundBank> m_bank; ///< The one in it.
+    QString m_summary;                       ///< How many sounds there are, and how long they last.
+    /// The list before it was emptied: the bank may only be read anew.
+    struct Before {
+        QStringList names;
+        QString current;
+        int place = 0; ///< How far it was scrolled.
+    };
+    Before m_before;
     std::shared_ptr<Session> m_session;
     AudioPlayer* m_player;
     QFutureWatcher<Result<AudioClip>>* m_decode;

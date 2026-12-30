@@ -2,6 +2,8 @@
 
 #include "Session.hpp"
 
+#include "viewer/core/SoundPlayers.hpp"
+
 #include <QFuture>
 #include <QString>
 #include <QStringList>
@@ -118,6 +120,17 @@ struct ArchivePlan {
 [[nodiscard]] bool canRename(const VfsNode& node) noexcept;
 
 QFuture<EditResult> startArchiveChange(std::shared_ptr<Session> session, ArchivePlan plan);
+
+/// Changes in several files that belong together: a bank of sounds and what plays them, say. All of them are made, or none.
+struct LinkedChange {
+    PlaceChange own;                             ///< The one that all is about. It can be empty.
+    std::vector<PlaceChange> along;              ///< What has to follow, also in the same place.
+    std::vector<std::filesystem::path> toBackUp; ///< Before anything is written.
+    QString done;                                ///< What the status bar says afterwards.
+};
+/// What it writes to on the disk: archives, and in folders the files that are there already.
+[[nodiscard]] std::vector<std::filesystem::path> writtenBy(const LinkedChange& change);
+QFuture<EditResult> startLinkedChange(std::shared_ptr<Session> session, LinkedChange change);
 /// Copies a game's own archive to where a changed one belongs (see Game::modCopyOf).
 QFuture<EditResult> startModCopy(std::filesystem::path original, std::filesystem::path copy);
 /// Writes the archive anew without the gaps that changes left in it.

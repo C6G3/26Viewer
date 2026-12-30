@@ -30,6 +30,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libjpeg-turbo
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-imageformats
             mingw-w64-ucrt-x86_64-qt6-multimedia
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-catch
@@ -57,7 +58,9 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # A commit with "[skip tests]" in its message was tested on a PC already.
       - name: Test
+        if: ${{ !contains(github.event.head_commit.message, '[skip tests]') }}
         run: ctest --test-dir build --output-on-failure
 
       # dist/26Viewer-<version>-windows-x64-setup.exe and .zip

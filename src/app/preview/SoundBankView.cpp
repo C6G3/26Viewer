@@ -17,7 +17,9 @@
 #include <QLocale>
 #include <QMediaDevices>
 #include <QMenu>
+#include <QScrollBar>
 #include <QSettings>
+#include <QShortcut>
 #include <QSlider>
 #include <QTimer>
 #include <QToolButton>
@@ -60,6 +62,14 @@ QByteArray convertPcm(const std::vector<std::int16_t>& in, int inRate, int inCha
         }
     }
     return out;
+}
+
+enum Column { NameColumn, LengthColumn, ChannelsColumn, RateColumn, FormatColumn, LoopColumn, PlayersColumn };
+
+/// For a name that stands out: readable on a light and on a dark background.
+QColor yellow(const QPalette& palette)
+{
+    return palette.color(QPalette::Base).lightness() < 128 ? QColor(0xFF, 0xD0, 0x4A) : QColor(0x8F, 0x5F, 0x00);
 }
 
 QString timeText(double seconds)
@@ -228,7 +238,8 @@ SoundBankView::SoundBankView(QWidget* parent)
 {
     m_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-    m_list->setHeaderLabels({tr("Sound"), tr("Length"), tr("Channels"), tr("Rate"), tr("Format"), tr("Loop")});
+    m_list->setHeaderLabels({tr("Sound"), tr("Length"), tr("Channels"), tr("Rate"), tr("Format"), tr("Loop"), tr("Played by")});
+    m_list->setColumnHidden(PlayersColumn, true); // only there when something is known of them
     m_list->setRootIsDecorated(false);
     m_list->setUniformRowHeights(true);
     m_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -253,7 +264,7 @@ SoundBankView::SoundBankView(QWidget* parent)
     m_replaceButton->setIcon(icons::theme(TI::DocumentRevert, QStyle::SP_BrowserReload));
     m_replaceButton->setText(tr("Replace Sound…"));
     m_replaceButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_replaceButton->setToolTip(tr("Replace the selected sound with a .wav file of your own (needs Edit Mode)"));
+    m_replaceButton->setToolTip(tr("Replace the selected sound with a song or sound of your own (.mp3, .wav, .flac…)"));
     m_replaceButton->hide();
     for (QToolButton* b : {m_play, m_stop, m_exportButton, m_replaceButton})
         b->setAutoRaise(true);
@@ -328,17 +339,47 @@ SoundBankView::SoundBankView(QWidget* parent)
             m_info->setText(m_export->result());
     });
     connect(m_exportButton, &QToolButton::clicked, this, &SoundBankView::exportSounds);
-    connect(m_replaceButton, &QToolButton::clicked, this, [this] {
-        if (const int index = currentSound(); index >= 0)
-            emit replaceSoundRequested(index);
-    });
-    connect(m_list, &QTreeWidget::itemSelectionChanged, this,
-            [this] { m_replaceButton->setEnabled(m_list->selectedItems().size() == 1); });
+    connect(m_replaceButton, &QToolButton::clicked, this, [this] { request(SoundAction::Replace); });
+    connect(m_list, &QTreeWidget::itemSelectionChanged, this, &SoundBankView::updateButtons);
+    for (const auto& [key, action] : {std::pair(Qt::Key_F2, SoundAction::Rename), std::pair(Qt::Key_Delete, SoundAction::Remove)})
+        connect(new QShortcut(QKeySequence(key), m_list, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this,
+                [this, action] { request(action); });
 }
 
-void SoundBankView::setReplaceable(bool on)
+QList<int> SoundBankView::selectedSounds() const
 {
-    m_replaceButton->setVisible(on);
+    QList<int> sounds;
+    for (const QTreeWidgetItem* item : m_list->selectedItems())
+        sounds << item->data(NameColumn, Qt::UserRole).toInt();
+    std::ranges::sort(sounds);
+    return sounds;
+}
+
+bool SoundBankView::canDo(SoundAction action) const
+{
+    const QList<int> sounds = selectedSounds();
+    if (!m_contents || sounds.isEmpty())
+        return false;
+    switch (action) {
+    case SoundAction::Replace: return m_contents->canReplace && sounds.size() == 1;
+    case SoundAction::Rename: return m_contents->canChange && sounds.size() == 1;
+    case SoundAction::Remove: return m_contents->canChange && sounds.size() < m_list->topLevelItemCount();
+    case SoundAction::Use:
+        return m_contents->canChange && std::ranges::all_of(sounds, [this](int sound) { return m_contents->isUnused(static_cast<std::size_t>(sound)); });
+    }
+    return false;
+}
+
+void SoundBankView::request(SoundAction action)
+{
+    if (canDo(action))
+        emit actionRequested(action, selectedSounds());
+}
+
+void SoundBankView::updateButtons()
+{
+    m_replaceButton->setVisible(m_contents && m_contents->canReplace);
+    m_replaceButton->setEnabled(canDo(SoundAction::Replace));
 }
 
 void SoundBankView::showContextMenu(const QPoint& pos)
@@ -358,13 +399,20 @@ void SoundBankView::showContextMenu(const QPoint& pos)
     QAction* exportWav = menu.addAction(icons::theme(TI::DocumentSaveAs, QStyle::SP_DialogSaveButton),
                                         tr("&Export %n Sound(s) as WAV…", nullptr, selected));
     connect(exportWav, &QAction::triggered, this, &SoundBankView::exportSounds);
-    if (m_replaceButton->isVisible()) {
-        QAction* replace = menu.addAction(icons::theme(TI::DocumentRevert, QStyle::SP_BrowserReload),
-                                          tr("&Replace with WAV…"));
-        replace->setEnabled(selected == 1);
-        connect(replace, &QAction::triggered, this, [this, index = item->data(0, Qt::UserRole).toInt()] {
-            emit replaceSoundRequested(index);
-        });
+    const auto add = [&](SoundAction action, const QIcon& icon, const QString& text, const QKeySequence& key = {}) {
+        QAction* entry = menu.addAction(icon, text);
+        entry->setShortcut(key);
+        entry->setEnabled(canDo(action));
+        connect(entry, &QAction::triggered, this, [this, action] { request(action); });
+    };
+    if (m_contents->canReplace)
+        add(SoundAction::Replace, icons::theme(TI::DocumentRevert, QStyle::SP_BrowserReload), tr("&Replace…"));
+    if (m_contents->canChange) {
+        if (canDo(SoundAction::Use))
+            add(SoundAction::Use, icons::theme(TI::MediaPlaybackStart, QStyle::SP_MediaPlay), tr("&Use in Game…"));
+        menu.addSeparator();
+        add(SoundAction::Rename, icons::theme(TI::EditSelectAll, QStyle::SP_FileDialogDetailedView), tr("Rena&me…"), QKeySequence(Qt::Key_F2));
+        add(SoundAction::Remove, icons::theme(TI::EditDelete, QStyle::SP_TrashIcon), tr("&Delete…"), QKeySequence(Qt::Key_Delete));
     }
     menu.exec(m_list->viewport()->mapToGlobal(pos));
 }
@@ -376,38 +424,139 @@ SoundBankView::~SoundBankView()
     m_export->waitForFinished();
 }
 
-void SoundBankView::setBank(std::shared_ptr<const SoundBank> bank, std::shared_ptr<Session> session)
+void SoundBankView::addSound(std::size_t index)
+{
+    const SoundInfo& s = m_bank->sounds()[index];
+    auto* item = new QTreeWidgetItem(m_list);
+    item->setText(NameColumn, toQString(s.name));
+    item->setData(NameColumn, Qt::UserRole, static_cast<int>(index));
+    item->setText(LengthColumn, timeText(s.seconds()));
+    item->setData(LengthColumn, Qt::UserRole, s.seconds());
+    item->setText(ChannelsColumn, s.channels == 1 ? tr("Mono") : s.channels == 2 ? tr("Stereo") : QString::number(s.channels));
+    item->setText(RateColumn, QStringLiteral("%1 Hz").arg(s.sampleRate));
+    item->setText(FormatColumn, toQString(s.codec));
+    item->setText(LoopColumn, s.looped ? tr("Yes") : QString());
+    item->setIcon(NameColumn, icons::forCategory(FileCategory::Audio));
+}
+
+void SoundBankView::showPlayers(QTreeWidgetItem* item, std::size_t index)
+{
+    // The same one can be in several versions of the game: it counts once.
+    QMap<QString, QStringList> places;
+    QString first;
+    for (const SoundPlayers::Player* player : m_contents->playersOf(index)) {
+        const QString file = toQString(player->file);
+        const QString who = tr("%1 in %2").arg(toQString(player->name), file.mid(file.lastIndexOf(QLatin1Char('/')) + 1));
+        if (first.isEmpty())
+            first = toQString(player->name);
+        const std::filesystem::path around = player->place.parent_path().filename();
+        places[who] << QDir::toNativeSeparators(toQString(around / player->place.filename()));
+    }
+    if (!places.isEmpty()) {
+        item->setText(PlayersColumn, places.size() > 1 ? tr("%1 and %n more", nullptr, static_cast<int>(places.size()) - 1).arg(first) : first);
+        QStringList lines;
+        for (const auto& [who, where] : places.asKeyValueRange())
+            lines << QStringLiteral("%1  (%2)").arg(who, where.join(QStringLiteral(", ")));
+        constexpr int kMost = 15;
+        if (lines.size() > kMost)
+            lines = lines.mid(0, kMost) << QStringLiteral("…");
+        item->setToolTip(PlayersColumn, lines.join(QLatin1Char('\n')));
+        return;
+    }
+    const QString why = tr("Nothing in the game plays this sound yet");
+    item->setForeground(NameColumn, yellow(palette()));
+    item->setBackground(NameColumn, QColor(255, 200, 0, 40));
+    item->setToolTip(NameColumn, why);
+    if (!m_contents->canChange) {
+        item->setText(PlayersColumn, tr("Nothing yet"));
+        return;
+    }
+    auto* use = new QToolButton(m_list);
+    use->setText(tr("Use in Game…"));
+    use->setToolTip(why + QStringLiteral(". ") + tr("Click to say what it is for."));
+    connect(use, &QToolButton::clicked, this, [this, item] {
+        if (!item->isSelected())
+            m_list->setCurrentItem(item);
+        if (canDo(SoundAction::Use))
+            request(SoundAction::Use);
+        else
+            emit actionRequested(SoundAction::Use, {item->data(NameColumn, Qt::UserRole).toInt()});
+    });
+    m_list->setItemWidget(item, PlayersColumn, use);
+}
+
+void SoundBankView::setBank(std::shared_ptr<const BankContents> contents, std::shared_ptr<Session> session)
 {
     clear();
-    m_bank = std::move(bank);
-    m_session = std::move(session);
-    if (!m_bank)
+    if (!contents || !contents->bank)
         return;
-    const QLocale locale;
+    m_contents = std::move(contents);
+    m_bank = m_contents->bank;
+    m_session = std::move(session);
     double total = 0;
     const auto sounds = m_bank->sounds();
     m_list->setSortingEnabled(false);
     for (std::size_t i = 0; i < sounds.size(); ++i) {
-        const SoundInfo& s = sounds[i];
-        auto* item = new QTreeWidgetItem(m_list);
-        item->setText(0, toQString(s.name));
-        item->setText(1, timeText(s.seconds()));
-        item->setData(1, Qt::UserRole, s.seconds());
-        item->setText(2, s.channels == 1 ? tr("Mono") : s.channels == 2 ? tr("Stereo") : QString::number(s.channels));
-        item->setText(3, QStringLiteral("%1 Hz").arg(s.sampleRate));
-        item->setText(4, toQString(s.codec));
-        item->setText(5, s.looped ? tr("Yes") : QString());
-        item->setData(0, Qt::UserRole, static_cast<int>(i));
-        item->setIcon(0, icons::forCategory(FileCategory::Audio));
-        total += s.seconds();
+        addSound(i);
+        total += sounds[i].seconds();
     }
+    m_list->setColumnHidden(PlayersColumn, true);
     m_list->setSortingEnabled(true);
     for (int c = 1; c < m_list->columnCount(); ++c)
         m_list->resizeColumnToContents(c);
-    m_info->setText(tr("%1  ·  %n sound(s)  ·  %2 in total", nullptr, static_cast<int>(sounds.size()))
-                        .arg(toQString(m_bank->formatName()), timeText(total)));
-    if (m_list->topLevelItemCount())
-        m_list->setCurrentItem(m_list->topLevelItem(0));
+    m_summary = tr("%1  ·  %n sound(s)  ·  %2 in total", nullptr, static_cast<int>(sounds.size())).arg(toQString(m_bank->formatName()), timeText(total));
+    m_info->setText(m_summary);
+    goBack();
+    updateButtons();
+}
+
+void SoundBankView::goBack()
+{
+    const int count = m_list->topLevelItemCount();
+    QTreeWidgetItem* current = m_list->topLevelItem(0);
+    QTreeWidgetItem* fresh = nullptr;
+    int known = 0;
+    for (int row = 0; row < count; ++row) {
+        QTreeWidgetItem* item = m_list->topLevelItem(row);
+        const QString name = item->text(NameColumn);
+        if (name == m_before.current)
+            current = item;
+        if (m_before.names.contains(name))
+            ++known;
+        else if (!fresh)
+            fresh = item;
+    }
+    const bool isSameBank = 2 * known > count;
+    if (isSameBank && fresh) {
+        m_list->setCurrentItem(fresh);
+        m_list->scrollToItem(fresh, QAbstractItemView::PositionAtCenter);
+    } else if (current) {
+        m_list->setCurrentItem(isSameBank ? current : m_list->topLevelItem(0));
+        m_list->verticalScrollBar()->setValue(isSameBank ? m_before.place : 0);
+    }
+}
+
+void SoundBankView::setPlayers(std::shared_ptr<const BankContents> contents)
+{
+    if (!contents || contents->bank != m_bank)
+        return;
+    m_contents = std::move(contents);
+    updateButtons();
+    if (!m_contents->played)
+        return;
+    int unused = 0;
+    m_list->setSortingEnabled(false); // (the rows stay where they are while their texts change)
+    for (int row = 0; row < m_list->topLevelItemCount(); ++row) {
+        QTreeWidgetItem* item = m_list->topLevelItem(row);
+        const auto index = static_cast<std::size_t>(item->data(NameColumn, Qt::UserRole).toInt());
+        showPlayers(item, index);
+        unused += m_contents->isUnused(index);
+    }
+    m_list->setSortingEnabled(true);
+    m_list->setColumnHidden(PlayersColumn, false);
+    m_list->resizeColumnToContents(PlayersColumn);
+    if (unused > 0 && m_info->text() == m_summary)
+        m_info->setText(m_summary + QStringLiteral("  ·  ") + tr("%n not used by the game yet", nullptr, unused));
 }
 
 void SoundBankView::clear()
@@ -415,8 +564,14 @@ void SoundBankView::clear()
     m_player->stop();
     m_player->setClip({});
     m_decode->waitForFinished();
+    if (const QTreeWidgetItem* item = m_list->currentItem()) {
+        m_before = {{}, item->text(NameColumn), m_list->verticalScrollBar()->value()};
+        for (int row = 0; row < m_list->topLevelItemCount(); ++row)
+            m_before.names << m_list->topLevelItem(row)->text(NameColumn);
+    }
     m_list->clear();
     m_info->clear();
+    m_contents.reset();
     m_bank.reset();
     m_session.reset();
     m_playingIndex = m_pendingIndex = -1;

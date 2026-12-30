@@ -2,6 +2,7 @@
 
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
+#include "viewer/core/Vfs.hpp"
 
 #include <algorithm>
 #include <format>
@@ -59,7 +60,131 @@ Result<void> collect(const fs::path& source, const std::string& path, const Cont
     return {};
 }
 
+Result<std::unique_ptr<Archive>> openArchive(const fs::path& file, const ContentRegistry& content)
+{
+    const ArchiveFormat* format = content.findArchiveFormat(file);
+    if (!format)
+        return fail(ErrorCode::Unsupported, "'{}' can't be opened", u8(file.filename()));
+    return format->open(file);
+}
+
+/// The changes that take these back again.
+Result<PlaceChange> inverse(const PlaceChange& change, const ContentRegistry& content)
+{
+    std::error_code ec;
+    const bool isFolder = fs::is_directory(change.place, ec);
+    std::unique_ptr<Archive> archive;
+    if (!isFolder) {
+        auto opened = openArchive(change.place, content);
+        if (!opened)
+            return std::unexpected(opened.error());
+        archive = std::move(*opened);
+    }
+    /// What is there now; nothing when there is no such file.
+    const auto read = [&](const std::string& path) -> std::optional<Result<ByteBuffer>> {
+        if (isFolder) {
+            const fs::path file = change.place / sanitizeRelativePath(path);
+            return fs::is_regular_file(file, ec) ? std::optional(readFile(file)) : std::nullopt;
+        }
+        const auto entries = archive->entries();
+        const auto found = std::ranges::find(entries, toLower(path), [](const ArchiveEntry& entry) { return toLower(entry.path); });
+        return found != entries.end() ? std::optional(archive->read(static_cast<std::size_t>(found - entries.begin()))) : std::nullopt;
+    };
+    PlaceChange back{change.place, {}};
+    using Kind = ArchiveChange::Kind;
+    for (const ArchiveChange& one : change.changes) {
+        const std::size_t slash = one.path.rfind('/') + 1;
+        ArchiveChange undo{.kind = Kind::Remove, .path = one.path, .name = {}, .data = {}};
+        if (one.kind == Kind::Rename) {
+            undo = {.kind = Kind::Rename, .path = one.path.substr(0, slash) + one.name, .name = one.path.substr(slash), .data = {}};
+        } else if (one.kind != Kind::AddFolder) {
+            if (auto data = read(one.path)) {
+                if (!*data)
+                    return std::unexpected(data->error());
+                undo = {.kind = Kind::Write, .path = one.path, .name = {}, .data = std::move(**data)};
+            } else if (one.kind == Kind::Remove) {
+                continue; // (a folder: too much to keep here)
+            }
+        }
+        back.changes.insert(back.changes.begin(), std::move(undo));
+    }
+    return back;
+}
+
+/// Changes in a folder on the disk.
+Result<void> changeFolder(const PlaceChange& change, std::vector<fs::path>& touched)
+{
+    using Kind = ArchiveChange::Kind;
+    for (const ArchiveChange& one : change.changes) {
+        const fs::path path = change.place / sanitizeRelativePath(one.path);
+        std::error_code ec;
+        switch (one.kind) {
+        case Kind::Write:
+            if (auto written = fs::exists(path, ec) ? replaceFile(path, one.data) : writeFile(path, one.data); !written)
+                return written;
+            break;
+        case Kind::AddFolder: fs::create_directories(path, ec); break;
+        case Kind::Remove: fs::remove_all(path, ec); break;
+        case Kind::Rename:
+            touched.push_back(path.parent_path() / sanitizeRelativePath(one.name));
+            fs::rename(path, touched.back(), ec);
+            break;
+        }
+        if (ec)
+            return fail(ErrorCode::Io, "couldn't change '{}': {}", u8(path), ec.message());
+        touched.push_back(path);
+    }
+    return {};
+}
+
 } // namespace
+
+Result<ReplaceReport> change(const PlaceChange& change, const ContentRegistry& content)
+{
+    std::error_code ec;
+    if (!fs::is_directory(change.place, ec)) {
+        const ScopedWritable writable(change.place); // game files are often read-only
+        if (!writable.status())
+            return std::unexpected(writable.status().error());
+        const auto archive = openArchive(change.place, content);
+        if (!archive)
+            return std::unexpected(archive.error());
+        return (*archive)->change(change.changes);
+    }
+    ReplaceReport report;
+    std::vector<fs::path> touched;
+    if (auto done = changeFolder(change, touched); !done)
+        return std::unexpected(done.error());
+    for (const fs::path& list : content.keepLists(touched, report.warnings))
+        report.along.push_back(u8(list.lexically_relative(change.place)));
+    return report;
+}
+
+Result<ReplaceReport> change(std::span<const PlaceChange> changes, const ContentRegistry& content)
+{
+    ReplaceReport report;
+    std::vector<PlaceChange> done; // how to take them back
+    for (const PlaceChange& one : changes) {
+        // (Nothing comes after the last one, so it never has to be taken back.)
+        auto back = &one != &changes.back() ? inverse(one, content) : Result<PlaceChange>(PlaceChange{one.place, {}});
+        auto made = back ? change(one, content) : std::unexpected(back.error());
+        if (!made) {
+            std::string problem = made.error().message;
+            for (std::size_t i = done.size(); i-- > 0;)
+                if (const auto undone = change(done[i], content); !undone)
+                    problem += std::format(". {} couldn't get back what it had: {}", u8(done[i].place.filename()), undone.error().message);
+            return fail(made.error().code, "{}", problem);
+        }
+        done.push_back(std::move(*back));
+        report.storage = made->storage;
+        report.storedSize += made->storedSize;
+        report.along.append_range(std::move(made->along));
+        for (std::string& warning : made->warnings)
+            if (!std::ranges::contains(report.warnings, warning))
+                report.warnings.push_back(std::move(warning));
+    }
+    return report;
+}
 
 const ArchiveFormat* newArchiveFormat(const fs::path& name, const ContentRegistry& content)
 {

@@ -14,6 +14,7 @@ add_executable(viewer_tests
     test_blur_level.cpp
     test_blur_data.cpp
     test_blur_mapbuilder.cpp
+    test_blur_sounds.cpp
     test_blur_ui.cpp
     test_gltf.cpp
     test_mcp.cpp

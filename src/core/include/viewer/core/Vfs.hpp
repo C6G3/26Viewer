@@ -270,6 +270,7 @@ private:
     std::vector<std::unique_ptr<Archive>> m_archives;
     std::filesystem::path m_directory;
     MountOptions m_options;
+    const ContentRegistry* m_content = nullptr; ///< What it was mounted with, which lives longer than this.
     std::unordered_map<const VfsNode*, std::string> m_unreadable;
     std::filesystem::path m_backupRoot;
     /// All files by the hash of their name; made when the first one is looked for.

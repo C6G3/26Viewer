@@ -107,7 +107,7 @@ TEST_CASE("GTA V sounds: a file is read, and its sounds are replaced")
     for (std::size_t i = 0; i < 20'000; ++i)
         for (int channel = 0; channel < 2; ++channel)
             clip.samples.push_back(static_cast<std::int16_t>(6'000 * std::sin(i * 0.03)));
-    const auto changed = format.rebuild(file.bytes, std::vector<std::optional<AudioClip>>{clip});
+    const auto changed = format.replaceSounds(file.bytes, std::vector<std::optional<AudioClip>>{clip});
     REQUIRE(changed);
     const auto again = format.open(memorySource(*changed));
     REQUIRE(again);

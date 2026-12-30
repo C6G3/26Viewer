@@ -28,6 +28,9 @@ class QTreeView;
 
 namespace viewer::app {
 
+struct BankEdit;
+enum class SoundAction;
+
 class BusyOverlay;
 class FolderView;
 class FolderWatcher;
@@ -204,20 +207,36 @@ private:
     void extractNodes(const std::vector<const VfsNode*>& nodes);
     void onExtractFinished();
 
-    // Export / Import (see Exporter): converted copies out, and back in.
-    /// Exports `nodes` (the whole game for the root) converted where possible.
+    /// Exports `nodes` (the whole game for the root) converted where possible (see Exporter).
     void exportNodes(const std::vector<const VfsNode*>& nodes, QWidget* dialogParent = nullptr);
-    /// Rebuilds `node` from exported files: a folder of .wav files for a
-    /// sound bank, a picture for a texture.
-    void importNode(const VfsNode* node, QWidget* dialogParent = nullptr);
-    /// Replaces one sound of the bank shown in `window` with a .wav file.
-    void replaceSound(PreviewWindow* window, int index);
+
+    // Import: the user's own files, converted into what the game needs (MainWindowImport.cpp)
+    void buildImportActions();
+    void updateImportActions(bool busy, const std::vector<const VfsNode*>& nodes);
+    /// Asks for files (or a `folder`) for `node`: songs for a sound bank, pictures for a texture or a file with several. For any
+    /// other file they go into the folder around it.
+    void chooseImport(const VfsNode* node, bool folder, QWidget* dialogParent = nullptr);
+    /// The same for files that are known, because they were dropped.
+    void importInto(const VfsNode* node, const QStringList& paths, QWidget* dialogParent = nullptr);
+    void importSounds(const VfsNode* node, const QStringList& files, QWidget* parent);
+    void importPicture(const VfsNode* node, const QStringList& files, QWidget* parent);
+    void importTextures(const VfsNode* node, const QStringList& files, QWidget* parent);
+    /// Pictures become textures where the folder has some; what nothing can be made of goes in as it is.
+    void importIntoFolder(const VfsNode* folder, const QStringList& paths, QWidget* parent);
+    /// Replaces, renames or deletes sounds of the bank shown in `window`, or has the game play them.
+    void changeSounds(PreviewWindow* window, SoundAction action, const QList<int>& chosen);
+    struct SoundQuestion {
+        QString verb;      ///< On the button, and in the title.
+        QString text;
+        QString done;      ///< For the status bar afterwards.
+        QString source;    ///< The file or files that something comes from; empty when none does.
+        QStringList facts{}; ///< More about it.
+    };
+    /// Shows what happens to the bank `node` and to other files, and does it if the user agrees.
+    void confirmSounds(const VfsNode* node, Result<BankEdit> edit, const SoundQuestion& question, QWidget* parent);
     /// Texture `index` of the file shown in `window` from picture `file` (its
     /// Textures window); an empty `file` asks for one.
     void replaceTexture(PreviewWindow* window, int index, QString file);
-    /// The textures of `node` that `files` are named after; no files: the
-    /// pictures in a folder the user picks.
-    void importTextures(const VfsNode* node, QWidget* dialogParent, const QStringList& files);
     /// Renames or removes textures of the file shown in `window`; `note` is shown when asking.
     void changeTextures(PreviewWindow* window, const QString& note,
                         std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change);
@@ -227,6 +246,26 @@ private:
                                  QWidget* parent);
     /// Turns Edit Mode on if it's off (the user confirms); false if it stays off.
     bool ensureEditMode();
+    /// Whether the open files can be changed right now.
+    [[nodiscard]] bool isReadyForChange() const;
+
+    /// What dropping files somewhere does.
+    struct Drop {
+        enum class Action {
+            Nothing,
+            Refuse,
+            Open,    ///< An archive or a folder, to look at.
+            Replace, ///< The file `node`, with one of the same type.
+            Import,  ///< Into `node`, converted.
+            Add,     ///< Into the folder `node`.
+        };
+        Action action = Action::Nothing;
+        const VfsNode* node = nullptr;
+        QString text; ///< The same in words, or the reason for a refusal.
+    };
+    /// For files over `node` (null: over nothing) where `folder` is open.
+    [[nodiscard]] Drop dropOn(const VfsNode* node, const VfsNode* folder, const QStringList& files) const;
+    void finishDrop(const Drop& drop, const QStringList& files, QWidget* parent);
 
     // Replacing assets (see AssetEditor)
     void replaceSelected();
@@ -241,16 +280,11 @@ private:
     /// Confirms a checked replacement with the user (backup choice) and starts it.
     /// `edited`: the new contents are the user's own edits rather than a file.
     bool confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent);
-    /// Why `file` can't replace `node` (empty if it can).
-    [[nodiscard]] QString replaceRefusal(const VfsNode* node, const QString& file) const;
     /// Runs an edit in the background with `message` in the status bar; `select` is shown afterwards.
     void startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job);
     void restoreOriginal();
     void onEditFinished();
     [[nodiscard]] const VfsNode* nodeAt(const QAbstractItemView* view, const QPoint& pos) const;
-    /// The file node a drag at `pos` in `view` would replace; `reason` explains a refusal.
-    const VfsNode* dropTarget(const QAbstractItemView* view, const QPoint& pos, const QMimeData* mime,
-                              QString* reason) const;
     void rememberSession() const;
     /// File ▸ Open Recent: games, archives and folders opened lately (newest
     /// first, at most kRecentCount), kept in the settings file.
@@ -294,12 +328,26 @@ private:
     /// True if the archive around `node` may be changed where it is. For a game's own archive the user
     /// decides, and may go to a copy instead (false).
     bool settleOriginal(const VfsNode* node, QWidget* parent);
-    /// Asks before a change in the archive around `node`. The value says whether to back it up first; nothing
-    /// means the user cancelled.
+    /// Asks before a change in these files on the disk. Gives those to be backed up first; nothing means the user
+    /// cancelled.
+    [[nodiscard]] std::optional<std::vector<std::filesystem::path>> confirmChanges(const std::vector<std::filesystem::path>& files,
+                                                                                   const QString& title, const QString& question,
+                                                                                   const QString& verb, QWidget* parent = nullptr);
+    struct LinkedQuestion {
+        QString title; ///< Also what the button says.
+        QString text;
+        QString select; ///< What is shown afterwards.
+    };
+    /// Makes changes in several files that belong together, if the user agrees: `change` is about `node`.
+    void makeLinkedChange(const VfsNode* node, LinkedChange change, const LinkedQuestion& question, QWidget* parent);
+    /// "cache\\root.pak", for a file or folder on the disk.
+    [[nodiscard]] QString placeName(const std::filesystem::path& place) const;
+    /// Another name for a bank of sounds: what plays its sounds follows.
+    void renameBank(const VfsNode* node, const QString& name);
+    /// The same for one archive, the one around `node`. The value says whether to back it up first.
     [[nodiscard]] std::optional<bool> confirmArchiveChange(const VfsNode* node, const QString& title,
-                                                           const QString& question, const QString& verb);
-    /// The archive (or a folder in it) that files dropped at `pos` in `view` go into; null when they open instead.
-    [[nodiscard]] const VfsNode* dropFolder(const QAbstractItemView* view, const QPoint& pos) const;
+                                                           const QString& question, const QString& verb,
+                                                           QWidget* parent = nullptr);
 
     // Keeping up with the disk (MainWindowRefresh.cpp)
     struct RefreshJob;
@@ -392,7 +440,23 @@ private:
     QAction* m_extractAction = nullptr;
     QAction* m_extractAllAction = nullptr;
     QAction* m_exportAction = nullptr;
-    QAction* m_importAction = nullptr;
+    struct ImportActions {
+        QMenu* menu = nullptr;           ///< With the two below.
+        QAction* files = nullptr;
+        QAction* folder = nullptr;
+        QToolButton* button = nullptr;   ///< Files at once, both behind its arrow.
+        QToolButton* add = nullptr;      ///< "Add": as they are.
+    };
+    ImportActions m_import;
+    /// What is being dragged over the window and what is under it, looked up once (it needs a look into the files).
+    struct Dragged {
+        QStringList files;
+        bool canOpen = false;
+        const VfsNode* node = nullptr;
+        ImportKind kind = ImportKind::None;
+        bool isWelcome = false; ///< The node can take all of them in.
+    };
+    mutable Dragged m_dragged;
     QAction* m_copyPathAction = nullptr;
     QAction* m_revealAction = nullptr;
     QAction* m_replaceAction = nullptr;

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../Session.hpp"
+#include "../SoundBanks.hpp"
 #include "AnimationSupport.hpp"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QList>
 #include <QWidget>
 
 #include <memory>
@@ -30,6 +32,7 @@ class SoundBankView;
 class TextView;
 class TexturePackView;
 class VideoView;
+struct PlayersResult;
 struct PreviewResult;
 struct StructureResult;
 
@@ -54,6 +57,8 @@ public:
     void showGone();
     /// Whether the file is needed for as long as it is shown (sounds are read when they play), or still being read.
     [[nodiscard]] bool needsFile() const;
+    /// The bank of sounds that is shown, or null.
+    [[nodiscard]] const std::shared_ptr<const BankContents>& sounds() const noexcept { return m_sounds; }
     /// 0 Preview, 1 Structure, 2 Hex, 3 Properties.
     void setCurrentTab(int tab);
     /// Shows `node` with the Properties tab in front (without changing the
@@ -83,8 +88,8 @@ signals:
     void backupRequested();
     /// The user clicked "Edit" on a text file's preview.
     void editRequested();
-    /// The user asked to replace sound `index` of the shown bank.
-    void replaceSoundRequested(int index);
+    /// The user wants something done with these sounds of the shown bank.
+    void soundsRequested(SoundAction action, const QList<int>& sounds);
     /// The user double-clicked texture `index` of the shown pack.
     void textureActivated(int index);
     /// The user clicked on another file that this one uses (a model's texture pack).
@@ -103,6 +108,8 @@ private:
     ModelView& modelView();
     /// Fills the Structure tab, unless that's done already.
     void showStructure();
+    /// Finds out who plays the sounds of the bank that is shown.
+    void lookUpPlayers();
     /// The file at `path` in the tree the shown one is in, or in the game; null if there is none.
     [[nodiscard]] const VfsNode* nodeAt(const QString& path) const;
     void fillProperties(const VfsNode* node, const PreviewResult* result);
@@ -116,7 +123,9 @@ private:
     int m_forcedTab = -1;            ///< One-off tab for the current node (showProperties).
     QFutureWatcher<std::shared_ptr<PreviewResult>>* m_watcher;
     QFutureWatcher<std::shared_ptr<StructureResult>>* m_structureWatcher;
+    QFutureWatcher<std::shared_ptr<PlayersResult>>* m_playersWatcher;
     std::shared_ptr<const PreviewResult> m_result; ///< What is shown.
+    std::shared_ptr<const BankContents> m_sounds;  ///< The bank in it, with all that is known by now.
     QElapsedTimer m_clock;                         ///< Since the file was chosen.
 
     QLabel* m_title;

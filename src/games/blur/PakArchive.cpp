@@ -34,16 +34,18 @@
 
 #include "PakArchive.hpp"
 
+#include "PakWriter.hpp"
+
 #include "viewer/core/Compression.hpp"
 #include "viewer/core/FileTypes.hpp"
-#include "viewer/core/Hash.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
 #include <format>
-#include <fstream>
+#include <map>
+#include <set>
 
 namespace viewer::games::blur {
 
@@ -51,8 +53,6 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x50414B32;       // "2KAP" little endian
 constexpr std::uint32_t kMagicXbox = 0x3250414B;   // "PAK2" (Xbox 360, big endian + XMemCompress)
-constexpr std::array<std::uint8_t, 14> kNameKey{'V', 'X', 'o', '4', '0', 'j', '3', '@', '$', '%', '\\', '%', '`', 'x'};
-constexpr std::uint32_t kChunk = 0x10000;
 constexpr std::uint32_t kPlainChunk = 0xFFFFFFFF; ///< In place of a chunk's packed size.
 
 /// Blur counts microseconds since 1970. Before 26Viewer knew that, it wrote Windows file times, which are
@@ -64,13 +64,6 @@ std::optional<std::chrono::system_clock::time_point> fromPakTime(std::uint64_t t
         return fromFileTime(time);
     return std::chrono::system_clock::time_point(
         std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::microseconds(time)));
-}
-
-std::uint64_t pakTimeNow() noexcept
-{
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                          std::chrono::system_clock::now().time_since_epoch())
-                                          .count());
 }
 
 std::string hex(std::uint64_t v, int width = 8)
@@ -151,12 +144,12 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
     if (namesSize == 0 || namesOffset + namesSize > file.size())
         return fail(ErrorCode::InvalidFormat, "{}: name table out of range", name);
     pak->m_nameTableSize = namesSize;
+    pak->m_namesOffset = namesOffset;
 
     auto names = file.read(namesOffset, namesSize);
     if (!names)
         return std::unexpected(names.error());
-    for (std::size_t i = 0; i < names->size(); ++i)
-        (*names)[i] ^= std::byte{kNameKey[i % kNameKey.size()]};
+    scrambleNames(*names);
 
     // --- File table ---------------------------------------------------------------
     const std::uint64_t align = pak->m_alignment;
@@ -166,6 +159,8 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         return std::unexpected(tableHeader.error());
     const auto count = loadScalar<std::uint32_t>(*tableHeader, 0);
     const auto tableBytes = loadScalar<std::uint32_t>(*tableHeader, 4);
+    pak->m_tableOffset = tableOffset;
+    pak->m_records = count;
     if (count == 0)
         return pak; // empty archive
     const std::uint32_t stride = tableBytes / count;
@@ -191,7 +186,7 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         const auto offset = loadScalar<std::int64_t>(e, 24);
 
         if (offset == -1) { // directory record — the VFS derives folders from paths
-            ++pak->m_directoryCount;
+            pak->m_folders.emplace(normalizeArchivePath(cstringAt(*names, nameOffset)), time);
             continue;
         }
         if (offset < 0 || static_cast<std::uint64_t>(offset) * align >= file.size())
@@ -232,8 +227,28 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         pak->m_entries.push_back(std::move(entry));
         pak->m_slots.push_back(slot);
     }
+    pak->findEmptyFolders();
     pak->lookAtPlace();
     return pak;
+}
+
+void PakArchive::findEmptyFolders()
+{
+    std::set<std::string, std::less<>> used;
+    const auto use = [&used](std::string_view path) {
+        for (std::size_t end = path.rfind('/'); end != std::string_view::npos; end = path.rfind('/', end - 1)) {
+            if (!used.emplace(path.substr(0, end)).second || end == 0)
+                return;
+        }
+    };
+    for (const ArchiveEntry& entry : m_entries)
+        use(entry.path);
+    for (const auto& [folder, date] : m_folders)
+        if (date != 0)
+            use(folder);
+    for (const auto& [folder, date] : m_folders)
+        if (date != 0 && !used.contains(folder))
+            m_emptyFolders.push_back(folder);
 }
 
 void PakArchive::lookAtPlace()
@@ -255,13 +270,16 @@ void PakArchive::lookAtPlace()
                     m_takenFrom.try_emplace(toLower(entry.path), first);
 }
 
+std::string PakArchive::refusalOf(std::string_view path) const
+{
+    const auto other = m_takenFrom.find(toLower(path));
+    return other == m_takenFrom.end() ? std::string()
+                                      : std::format("Blur takes {} from {}, so a change here does nothing. Change it there", path, other->second);
+}
+
 std::string PakArchive::refusal(std::size_t index, ByteSpan) const
 {
-    if (index >= m_entries.size())
-        return {};
-    const auto other = m_takenFrom.find(toLower(m_entries[index].path));
-    return other == m_takenFrom.end() ? std::string()
-                                      : std::format("Blur takes {} from {}, so a change here does nothing. Change it there", m_entries[index].path, other->second);
+    return index < m_entries.size() ? refusalOf(m_entries[index].path) : std::string();
 }
 
 Result<ByteBuffer> PakArchive::read(std::size_t index) const
@@ -321,28 +339,7 @@ Result<ByteBuffer> PakArchive::readChunked(ByteSpan raw, std::size_t size) const
     return out;
 }
 
-// ---- Writing ---------------------------------------------------------------------
-
-namespace {
-
-void appendU32(ByteBuffer& out, std::uint32_t v)
-{
-    for (int i = 0; i < 4; ++i)
-        out.push_back(static_cast<std::byte>(v >> (8 * i)));
-}
-
-template <typename T>
-bool writeAt(std::fstream& f, std::uint64_t offset, T value)
-{
-    std::array<char, sizeof(T)> bytes;
-    for (std::size_t i = 0; i < sizeof(T); ++i)
-        bytes[i] = static_cast<char>(static_cast<std::uint64_t>(value) >> (8 * i));
-    f.seekp(static_cast<std::streamoff>(offset));
-    f.write(bytes.data(), bytes.size());
-    return static_cast<bool>(f);
-}
-
-} // namespace
+// ---- The game's hashes ---------------------------------------------------------------
 
 std::uint32_t PakArchive::nameHash(std::string_view archivePath) noexcept
 {
@@ -365,115 +362,7 @@ std::uint32_t PakArchive::contentHash(ByteSpan data) noexcept
     return sum;
 }
 
-Result<ByteBuffer> PakArchive::encode(ByteSpan data) const
-{
-    if (m_storage == Storage::Stored)
-        return ByteBuffer(data.begin(), data.end());
-    if (m_storage == Storage::Zlib) {
-        auto z = compression::deflateZlib(data);
-        if (!z || m_version >= 2)
-            return z;
-        ByteBuffer out;
-        appendU32(out, static_cast<std::uint32_t>(z->size()));
-        out.insert(out.end(), z->begin(), z->end());
-        return out;
-    }
-    ByteBuffer out;
-    appendU32(out, kChunk);
-    for (std::size_t pos = 0; pos < data.size(); pos += kChunk) {
-        const ByteSpan piece = data.subspan(pos, std::min<std::size_t>(kChunk, data.size() - pos));
-        ByteBuffer packed;
-        if (auto ok = compression::deflateRawAppend(piece, packed); !ok)
-            return std::unexpected(ok.error());
-        const bool plain = packed.size() >= kChunk; // the game has no room for more
-        if (plain) {
-            packed.assign(piece.begin(), piece.end());
-            packed.resize(kChunk);
-        }
-        appendU32(out, plain ? kPlainChunk : static_cast<std::uint32_t>(packed.size()));
-        out.insert(out.end(), packed.begin(), packed.end());
-    }
-    return out;
-}
-
-std::string PakArchive::storageName() const
-{
-    switch (m_storage) {
-    case Storage::Stored: return "plain data";
-    case Storage::Zlib: return "zlib";
-    case Storage::ChunkedDeflate: return "deflate in blocks of 64 KiB";
-    }
-    return "unknown";
-}
-
-Result<ReplaceReport> PakArchive::replace(std::size_t index, ByteSpan data) const
-{
-    if (index >= m_entries.size())
-        return fail(ErrorCode::NotFound, "entry {} out of range", index);
-    if (data.size() > UINT32_MAX)
-        return fail(ErrorCode::Unsupported, "Blur archives cannot hold files of 4 GiB or more");
-    if (const std::string why = m_lock.empty() ? refusal(index, data) : m_lock; !why.empty())
-        return fail(ErrorCode::Unsupported, "{}", why);
-
-    const Slot& slot = m_slots[index];
-    ReplaceReport report;
-    report.storage = storageName();
-    auto blob = encode(data);
-    if (!blob)
-        return std::unexpected(blob.error());
-
-    const auto& path = m_file->path();
-    std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
-    if (!f)
-        return fail(ErrorCode::Io, "cannot open '{}' for writing (read-only, or in use by the game?)",
-                    u8name(path));
-
-    // 1. Append the new data at the next alignment boundary (old data stays, unused).
-    f.seekp(0, std::ios::end);
-    const auto end = static_cast<std::uint64_t>(f.tellp());
-    const std::uint64_t align = m_alignment;
-    const std::uint64_t dataPos = (end + align - 1) / align * align;
-    const std::uint64_t paddedEnd = (dataPos + blob->size() + align - 1) / align * align;
-    const std::vector<char> zeros(static_cast<std::size_t>(dataPos - end), 0);
-    f.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
-    f.write(reinterpret_cast<const char*>(blob->data()), static_cast<std::streamsize>(blob->size()));
-    const std::vector<char> tail(static_cast<std::size_t>(paddedEnd - dataPos - blob->size()), 0);
-    f.write(tail.data(), static_cast<std::streamsize>(tail.size()));
-    if (!f)
-        return fail(ErrorCode::Io, "write failed in '{}' (disk full?)", u8name(path));
-    f.flush();
-
-    // 2. Re-point this entry's record at the new data. Done last, so an
-    //    interrupted write leaves the archive pointing at the old data.
-    //    The name (and so the name hash and sort order) is unchanged.
-    const std::uint64_t e = slot.entryOffset;
-    bool ok = writeAt(f, e + 12, static_cast<std::uint32_t>(data.size()))
-              && writeAt(f, e + 16, pakTimeNow())
-              && writeAt(f, e + 24, static_cast<std::int64_t>(dataPos / align));
-    if (m_version >= 2) {
-        ok = ok && writeAt(f, e + 32, contentHash(data))
-             && writeAt(f, e + 36, static_cast<std::uint32_t>(blob->size()));
-        if (m_entryStride == 64) {
-            const auto digest = hash::sha1(*blob); // SHA-1 of the stored bytes
-            f.seekp(static_cast<std::streamoff>(e + 44));
-            f.write(reinterpret_cast<const char*>(digest.data()), static_cast<std::streamsize>(digest.size()));
-            ok = ok && static_cast<bool>(f);
-        }
-    }
-    f.flush();
-    if (!ok || !f)
-        return fail(ErrorCode::Io, "could not update the file table of '{}'", u8name(path));
-
-    report.storedSize = blob->size();
-    auto sig = path;
-    sig.replace_extension(".sig");
-    std::error_code ec;
-    if (std::filesystem::exists(sig, ec))
-        report.warnings.push_back(std::format("{} is signed ({}), and that doesn't fit any more. In its folder cache, Blur closes itself with a "
-                                              "changed copy of such an archive",
-                                              u8name(path), u8name(sig)));
-    return report;
-}
+// ---- Details ---------------------------------------------------------------------
 
 PropertyList PakArchive::describeEntry(std::size_t index) const
 {
@@ -506,9 +395,11 @@ PropertyList PakArchive::describe() const
         {"Flags", hex(m_flags, 4)},
         {"Entry size", std::format("{} bytes", m_entryStride)},
         {"Files", std::to_string(m_entries.size())},
-        {"Directory records", std::to_string(m_directoryCount)},
+        {"Directory records", std::to_string(m_folders.size())},
         {"Name table", std::format("{} bytes (XOR obfuscated)", m_nameTableSize)},
     };
+    if (const std::uint64_t wasted = wastedBytes(); wasted >= (1u << 20))
+        out.push_back({"Gaps", std::format("{} left over from changes (Tidy Up Archive removes them)", formatSize(wasted))});
     if (!m_lock.empty())
         out.push_back({"Read-only", m_lock});
     return out;

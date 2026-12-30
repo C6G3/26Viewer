@@ -1,20 +1,27 @@
 #pragma once
 
 #include "Session.hpp"
+#include "SoundBanks.hpp"
 
+#include <QList>
 #include <QMainWindow>
 
 #include <functional>
 #include <memory>
 
 class QAction;
-class QMimeData;
 
 namespace viewer::app {
 
 class PreviewPane;
 struct EditNotice;
 class TextureBrowser;
+
+/// What a window says to files that are dragged over it.
+struct DropAnswer {
+    bool isWelcome = false;
+    QString text; ///< What dropping them does, or why they can't be dropped.
+};
 
 /// A separate window showing one file (opened by double-clicking it in the
 /// folder list). Several can be open at once. Its toolbar is the
@@ -50,23 +57,23 @@ public:
     void setEditMode(bool on);
     void setEditNotice(const EditNotice& notice);
     void setBackupInProgress(bool running);
-    /// Checks a file dropped on the window: returns why it can't replace this
-    /// window's file, or an empty string if it can.
-    void setDropCheck(std::function<QString(const QString& file)> check) { m_dropCheck = std::move(check); }
-    /// Whether Import… applies to a node (in Edit Mode).
+    /// Decides about files that are dropped on the window (see filesDropped).
+    void setDropCheck(std::function<DropAnswer(const QStringList& files)> check) { m_dropCheck = std::move(check); }
+    /// Whether Import… applies to a node.
     void setImportCheck(std::function<bool(const VfsNode*)> check) { m_importCheck = std::move(check); }
 
 signals:
-    /// Replace this window's file with `file` (empty: ask for one).
-    void replaceRequested(const QString& file);
+    void replaceRequested();
+    /// Files that the drop check welcomed: they replace this window's file, or go into it.
+    void filesDropped(const QStringList& files);
     void extractRequested();
     /// "Show in List": reveal the file in the main window.
     void revealRequested();
     void backupRequested();
     /// "Edit" on a text preview: open this file in the text editor.
     void editRequested();
-    /// Sound `index` of the shown bank should be replaced by a .wav file.
-    void replaceSoundRequested(int index);
+    /// Something is to be done with these sounds of the shown bank.
+    void soundsRequested(SoundAction action, const QList<int>& sounds);
     /// From the Textures window: replace texture `index` / import a folder.
     void replaceTextureRequested(int index, const QString& file);
     void importTexturesRequested(const QStringList& files);
@@ -74,7 +81,7 @@ signals:
     void removeTexturesRequested(const QList<int>& indices);
     /// The Export… / Import… buttons.
     void exportRequested();
-    void importRequested();
+    void importRequested(bool folder);
     /// The Hashes… button: the game's names <-> numbers window.
     void hashesRequested();
     /// F5: look whether the file has changed.
@@ -92,12 +99,11 @@ private:
     void updateTitle();
     /// Which buttons make sense for the file, and the open Textures window.
     void followNode();
-    [[nodiscard]] QString droppedFile(const QMimeData* mime) const;
 
     PreviewPane* m_pane;
     QString m_location;
     bool m_editMode = false;
-    std::function<QString(const QString&)> m_dropCheck;
+    std::function<DropAnswer(const QStringList&)> m_dropCheck;
 
     QAction* m_revealAction;
     QAction* m_extractAction;

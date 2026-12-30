@@ -44,6 +44,7 @@ struct ReplaceReport {
     std::string storage;           ///< How the new data was written ("chunked deflate", ...).
     std::uint64_t storedSize = 0;  ///< Bytes written for the entry.
     std::filesystem::path backup;  ///< Existing backup of the original file (empty if none).
+    std::vector<std::string> along; ///< Other files that had to follow this change: "audio/datbanklists.wbl".
     std::vector<std::string> warnings;
 };
 

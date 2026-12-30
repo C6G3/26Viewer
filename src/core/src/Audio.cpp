@@ -7,7 +7,45 @@
 #include <format>
 #include <map>
 
+namespace viewer {
+
+PackedSound SoundBankFormat::pack(const AudioClip& clip, const SoundInfo*) const
+{
+    return audio::asPcm(clip);
+}
+
+Result<ByteBuffer> SoundBankFormat::replaceSounds(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const
+{
+    BankChange change;
+    if (std::ranges::any_of(replacements, [](const auto& clip) { return clip.has_value(); })) {
+        const auto bank = open(memorySource(ByteBuffer(original.begin(), original.end())));
+        if (!bank)
+            return std::unexpected(bank.error());
+        const auto sounds = (*bank)->sounds();
+        for (std::size_t i = 0; i < replacements.size(); ++i)
+            if (replacements[i])
+                change.replacements.emplace(i, pack(*replacements[i], i < sounds.size() ? &sounds[i] : nullptr));
+    }
+    return rebuild(original, change);
+}
+
+} // namespace viewer
+
 namespace viewer::audio {
+
+PackedSound asPcm(const AudioClip& clip)
+{
+    PackedSound sound{clip.sampleRate, clip.channels, clip.frames(), ByteBuffer(clip.samples.size() * 2)};
+    std::memcpy(sound.data.data(), clip.samples.data(), sound.data.size());
+    return sound;
+}
+
+AudioClip fromPcm(const PackedSound& sound)
+{
+    AudioClip clip{sound.sampleRate, sound.channels, std::vector<std::int16_t>(sound.data.size() / 2)};
+    std::memcpy(clip.samples.data(), sound.data.data(), clip.samples.size() * 2);
+    return clip;
+}
 
 namespace {
 

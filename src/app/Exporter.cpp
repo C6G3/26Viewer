@@ -1,22 +1,31 @@
 #include "Exporter.hpp"
 
+#include "MediaFiles.hpp"
 #include "QtConvert.hpp"
 #include "SettingsDialog.hpp"
+#include "SoundBanks.hpp"
 
-#include "viewer/core/Audio.hpp"
 #include "viewer/core/Mesh.hpp"
 #include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPromise>
+#include <QThreadPool>
+#include <QtConcurrent/QtConcurrentMap>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <bit>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <ranges>
@@ -37,15 +46,6 @@ std::string lower(std::string s)
     for (char& c : s)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
-}
-
-/// The bank format for `node`, if it is a real multi-sound bank (a plain .wav isn't).
-const SoundBankFormat* bankFormat(const Session& session, const VfsNode& node, ByteSpan header)
-{
-    const std::string ext = extensionOf(node.name());
-    if (ext == "wav")
-        return nullptr;
-    return session.content.findSoundBankFormat(ext, header);
 }
 
 Result<ByteBuffer> head(const Session& session, const VfsNode& node)
@@ -133,27 +133,25 @@ Result<int> exportOne(const Session& session, const ExtractItem& item, const std
     converted = true;
 
     // Audio bank → folder of .wav files
-    if (auto h = head(session, node); h) {
-        if (const SoundBankFormat* format = bankFormat(session, node, *h)) {
-            auto source = Vfs::source(node);
-            if (!source)
-                return std::unexpected(source.error());
-            auto bank = format->open(*source);
-            if (!bank)
-                return std::unexpected(bank.error());
-            const auto names = audio::soundFileNames((*bank)->sounds());
-            const auto folder = outputDir / withExtension(relative, "");
-            int written = 0;
-            for (std::size_t i = 0; i < names.size(); ++i) {
-                auto clip = (*bank)->decode(i);
-                if (!clip)
-                    return std::unexpected(clip.error());
-                if (auto ok = writeFile(folder / (names[i] + ".wav"), audio::encodeWav(*clip)); !ok)
-                    return std::unexpected(ok.error());
-                ++written;
-            }
-            return written;
+    if (const SoundBankFormat* format = bankFormat(session, node)) {
+        auto source = Vfs::source(node);
+        if (!source)
+            return std::unexpected(source.error());
+        auto bank = format->open(*source);
+        if (!bank)
+            return std::unexpected(bank.error());
+        const auto names = audio::soundFileNames((*bank)->sounds());
+        const auto folder = outputDir / withExtension(relative, "");
+        int written = 0;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            auto clip = (*bank)->decode(i);
+            if (!clip)
+                return std::unexpected(clip.error());
+            if (auto ok = writeFile(folder / (names[i] + ".wav"), audio::encodeWav(*clip)); !ok)
+                return std::unexpected(ok.error());
+            ++written;
         }
+        return written;
     }
 
     auto data = session.vfs.read(node);
@@ -203,48 +201,6 @@ Result<int> exportOne(const Session& session, const ExtractItem& item, const std
     if (auto ok = writeFile(outputDir / relative, *data); !ok)
         return std::unexpected(ok.error());
     return 1;
-}
-
-/// Reads a .wav for a sound; a clear message when it isn't usable.
-Result<AudioClip> readWav(const std::filesystem::path& file)
-{
-    auto bytes = readFile(file);
-    if (!bytes)
-        return std::unexpected(bytes.error());
-    auto clip = audio::decodeWav(*bytes);
-    if (!clip)
-        return fail(ErrorCode::InvalidFormat, "{} (only 8/16-bit PCM .wav files can be imported)", clip.error().message);
-    if (clip->samples.empty())
-        return fail(ErrorCode::InvalidFormat, "the file has no audio");
-    return clip;
-}
-
-Result<BankImport> rebuildBank(const Session& session, const VfsNode& node,
-                               const std::function<Result<std::vector<std::optional<AudioClip>>>(
-                                   std::span<const SoundInfo>, BankImport&)>& choose)
-{
-    auto data = session.vfs.read(node);
-    if (!data)
-        return std::unexpected(data.error());
-    const SoundBankFormat* format =
-        bankFormat(session, node, ByteSpan(*data).first(std::min<std::size_t>(data->size(), 4096)));
-    if (!format || !format->canRebuild())
-        return fail(ErrorCode::Unsupported, "{} can't be rebuilt", node.name());
-    auto bank = format->open(memorySource(*data));
-    if (!bank)
-        return std::unexpected(bank.error());
-
-    BankImport result;
-    auto replacements = choose((*bank)->sounds(), result);
-    if (!replacements)
-        return std::unexpected(replacements.error());
-    if (result.replaced == 0)
-        return fail(ErrorCode::NotFound, "no usable .wav file matches a sound in {}", node.name());
-    auto rebuilt = format->rebuild(*data, *replacements);
-    if (!rebuilt)
-        return std::unexpected(rebuilt.error());
-    result.data = std::move(*rebuilt);
-    return result;
 }
 
 /// A texture's file, its decoder and its stored pixels.
@@ -337,7 +293,7 @@ ImportKind importKind(const Session& session, const VfsNode& node)
     const auto h = head(session, node);
     if (!h)
         return ImportKind::None;
-    if (const SoundBankFormat* format = bankFormat(session, node, *h); format && format->canRebuild())
+    if (const SoundBankFormat* format = bankFormat(session, node); format && format->canRebuild())
         return ImportKind::SoundBank;
     if (const ImageDecoder* decoder = session.content.findImageDecoder(extensionOf(node.name()), *h);
         decoder && decoder->canRebuild())
@@ -345,59 +301,6 @@ ImportKind importKind(const Session& session, const VfsNode& node)
     if (textureDictionary(session, node))
         return ImportKind::TextureDictionary;
     return ImportKind::None;
-}
-
-Result<BankImport> planBankImport(const Session& session, const VfsNode& node, const std::filesystem::path& folder)
-{
-    return rebuildBank(session, node, [&](std::span<const SoundInfo> sounds, BankImport& result)
-                                          -> Result<std::vector<std::optional<AudioClip>>> {
-        // file name (lower case, no extension) → sound index, as Export names them
-        std::map<std::string, std::size_t> byName;
-        const auto names = audio::soundFileNames(sounds);
-        for (std::size_t i = 0; i < names.size(); ++i)
-            byName[lower(names[i])] = i;
-
-        std::vector<std::optional<AudioClip>> replacements(sounds.size());
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-            if (!entry.is_regular_file() || lower(entry.path().extension().string()) != ".wav")
-                continue;
-            const auto it = byName.find(lower(toQString(entry.path().stem()).toStdString()));
-            const QString file = toQString(entry.path().filename());
-            if (it == byName.end()) {
-                result.unmatched << file;
-                continue;
-            }
-            if (auto clip = readWav(entry.path())) {
-                replacements[it->second] = std::move(*clip);
-                ++result.replaced;
-            } else {
-                result.failed << QStringLiteral("%1: %2").arg(file, toQString(clip.error().message));
-            }
-        }
-        if (ec)
-            return fail(ErrorCode::Io, "can't read the folder {}: {}", toQString(folder).toStdString(), ec.message());
-        result.kept = static_cast<int>(sounds.size()) - result.replaced;
-        return replacements;
-    });
-}
-
-Result<BankImport> planSoundReplace(const Session& session, const VfsNode& node, std::size_t index,
-                                    const std::filesystem::path& file)
-{
-    return rebuildBank(session, node, [&](std::span<const SoundInfo> sounds, BankImport& result)
-                                          -> Result<std::vector<std::optional<AudioClip>>> {
-        if (index >= sounds.size())
-            return fail(ErrorCode::NotFound, "sound {} isn't in this bank", index + 1);
-        auto clip = readWav(file);
-        if (!clip)
-            return std::unexpected(clip.error());
-        std::vector<std::optional<AudioClip>> replacements(sounds.size());
-        replacements[index] = std::move(*clip);
-        result.replaced = 1;
-        result.kept = static_cast<int>(sounds.size()) - 1;
-        return replacements;
-    });
 }
 
 Result<TextureTarget> textureTarget(const Session& session, const VfsNode& node)
@@ -711,25 +614,14 @@ Result<DictionaryImport> planDictionaryReplace(const Session& session, const Vfs
     return result;
 }
 
-std::vector<std::filesystem::path> picturesIn(const std::filesystem::path& folder)
-{
-    std::vector<std::filesystem::path> pictures;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-        const std::string ext = lower(entry.path().extension().string());
-        if (entry.is_regular_file() && (ext == ".png" || ext == ".dds" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp"))
-            pictures.push_back(entry.path());
-    }
-    std::ranges::sort(pictures);
-    return pictures;
-}
-
-Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsNode& node,
-                                              const std::vector<std::filesystem::path>& pictures)
+Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsNode& node, const QStringList& files)
 {
     auto d = loadDictionary(session, node);
     if (!d)
         return std::unexpected(d.error());
+    std::vector<std::filesystem::path> pictures;
+    for (const QString& file : files)
+        pictures.push_back(toPath(file));
     if (d->format->canRebuild(d->data))
         return importFreely(*d, pictures);
     std::map<std::string, std::size_t> byName; // lower-case texture name -> index
@@ -822,6 +714,114 @@ Result<DictionaryImport> planDictionaryRemove(const Session& session, const VfsN
     result.data = std::move(*data);
     result.removed = static_cast<int>(textures.size() - kept.size());
     result.kept = static_cast<int>(kept.size());
+    return result;
+}
+
+// ---- Folders -----------------------------------------------------------------------------------
+
+namespace {
+
+/// "a/b/logo.png" -> "a/b/logo".
+QString withoutExtension(const QString& path)
+{
+    const qsizetype dot = path.lastIndexOf(QLatin1Char('.'));
+    return dot > path.lastIndexOf(QLatin1Char('/')) ? path.first(dot) : path;
+}
+
+/// The files in a folder that are textures of their own, by where they are ("a/b/logo", in small letters).
+std::map<QString, const VfsNode*> texturesIn(const Session& session, const VfsNode& folder)
+{
+    std::map<QString, const VfsNode*> textures;
+    for (const VfsNode* file : Vfs::collectFiles(folder)) {
+        const FileTypeInfo* type = session.content.fileTypes().find(extensionOf(file->name()));
+        if (type && type->category == FileCategory::Texture && importKind(session, *file) == ImportKind::Texture)
+            textures.emplace(withoutExtension(toQString(file->pathRelativeTo(&folder))).toLower(), file);
+    }
+    return textures;
+}
+
+/// `picture` stored like `like`, in the same pixel format if that is good for it.
+Result<ByteBuffer> textureLike(const Session& session, const VfsNode& like, const Picture& picture, QStringList& notes)
+{
+    const auto target = textureTarget(session, like);
+    if (!target)
+        return std::unexpected(target.error());
+    image::PixelFormat format = pack::formatInPlaceOf(target->format, picture.image);
+    if (!std::ranges::contains(target->formats, format))
+        format = target->formats.front();
+    return buildTextureImport(session, like, picture, format, notes);
+}
+
+} // namespace
+
+FolderImport planFolderImport(const Session& session, const VfsNode& folder, const QStringList& paths, Progress& progress)
+{
+    FolderImport result;
+    const auto textures = texturesIn(session, folder);
+    struct Source {
+        QString file;
+        QString place;         ///< Where it belongs in the folder, without its extension.
+        bool isPicked = false; ///< By itself, not with a folder around it.
+    };
+    std::vector<Source> pictures;
+    for (const QString& path : paths) {
+        const QFileInfo info(path);
+        if (!info.isDir()) {
+            if (mediaKindOf(path) == MediaKind::Picture)
+                pictures.push_back({path, info.completeBaseName(), true});
+            else
+                result.asTheyAre << path;
+            continue;
+        }
+        for (const MediaKind kind : {MediaKind::Other, MediaKind::Sound})
+            result.leftOut += static_cast<int>(mediaFiles({path}, kind).size());
+        // Laid out like the folder here, or like one that is in it.
+        for (const QString& file : mediaFiles({path}, MediaKind::Picture)) {
+            const QString place = withoutExtension(QDir(path).relativeFilePath(file));
+            const QString within = info.fileName() + QLatin1Char('/') + place;
+            pictures.push_back({file, textures.contains(within.toLower()) ? within : place, false});
+        }
+    }
+    progress.total = static_cast<int>(pictures.size());
+    std::set<QString> done;
+    for (const Source& source : pictures) {
+        if (progress.isCancelled)
+            return {};
+        ++progress.done;
+        const QString name = QFileInfo(source.file).fileName();
+        const auto there = textures.find(source.place.toLower());
+        const bool isNew = there == textures.end();
+        // Something new is stored the way the others in this folder are.
+        const VfsNode* like = !isNew ? there->second : nullptr;
+        if (isNew && source.isPicked)
+            for (const auto& [place, texture] : textures)
+                if (!like && !place.contains(QLatin1Char('/')))
+                    like = texture;
+        if (!like) {
+            if (source.isPicked)
+                result.asTheyAre << source.file;
+            else
+                ++result.leftOut;
+            continue;
+        }
+        if (!done.insert(source.place.toLower()).second) {
+            result.failed << tr("%1: another picture for this texture was used").arg(name);
+            continue;
+        }
+        const auto picture = loadPicture(toPath(source.file));
+        QStringList notes;
+        auto data = picture ? textureLike(session, *like, *picture, notes) : Result<ByteBuffer>(std::unexpected(picture.error()));
+        if (!data) {
+            result.failed << QStringLiteral("%1: %2").arg(name, toQString(data.error().message));
+            continue;
+        }
+        if (!isNew) // (what is new isn't a change of `like`)
+            for (const QString& note : notes)
+                result.notes << QStringLiteral("%1: %2").arg(name, note);
+        const QString path = isNew ? source.place + QLatin1Char('.') + toQString(extensionOf(like->name())) : toQString(like->pathRelativeTo(&folder));
+        (isNew ? result.added : result.replaced) << QStringLiteral("%1 → %2").arg(name, path);
+        result.changes.push_back({.kind = ArchiveChange::Kind::Write, .path = path.toStdString(), .name = {}, .data = std::move(*data)});
+    }
     return result;
 }
 

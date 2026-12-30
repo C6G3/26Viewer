@@ -551,8 +551,10 @@ Result<std::unique_ptr<SoundBank>> SoundFileFormat::open(std::shared_ptr<const B
     return file;
 }
 
-Result<ByteBuffer> SoundFileFormat::rebuild(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const
+Result<ByteBuffer> SoundFileFormat::rebuild(ByteSpan original, const BankChange& change) const
 {
+    if (!change.additions.empty() || !change.removed.empty() || !change.names.empty())
+        return fail(ErrorCode::Unsupported, "{} can only have their sounds replaced so far", name());
     ByteBuffer file(original.begin(), original.end());
     std::array<std::uint32_t, 4> key{};
     const bool lockedWhole = !isOpen(original);
@@ -645,9 +647,10 @@ Result<ByteBuffer> SoundFileFormat::rebuild(ByteSpan original, std::span<const s
         if (format == pieces.end() || data == pieces.end())
             continue;
         const std::size_t index = number++;
-        if (index >= replacements.size() || !replacements[index])
+        const auto replacement = change.replacements.find(index);
+        if (replacement == change.replacements.end())
             continue;
-        const AudioClip& clip = *replacements[index];
+        const AudioClip clip = audio::fromPcm(replacement->second);
         if (clip.channels == 0 || clip.frames() == 0 || clip.sampleRate == 0 || clip.sampleRate > 0xFFFF)
             return fail(ErrorCode::InvalidFormat, "the new sound {} has no usable audio", index + 1);
         // The file's sounds have one channel: the game places them in the world.

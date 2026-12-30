@@ -263,6 +263,7 @@ MountReport Vfs::mountDirectory(const fs::path& directory, const ContentRegistry
                                 const MountOptions& options)
 {
     MountReport report;
+    m_content = &content;
     if (m_backupRoot.empty())
         m_backupRoot = directory;
     m_directory = directory;
@@ -289,6 +290,7 @@ Result<const VfsNode*> Vfs::mountArchive(const fs::path& file, const ContentRegi
     auto archive = format->open(file);
     if (!archive)
         return std::unexpected(archive.error());
+    m_content = &content;
     if (m_backupRoot.empty())
         m_backupRoot = file.parent_path();
 
@@ -478,6 +480,13 @@ DecompileContext Vfs::decompileContext(const VfsNode& node) const
                 files.push_back(std::move(*file));
         return files;
     };
+    context.openFiles = [this](std::string_view name) {
+        std::vector<std::shared_ptr<const ByteSource>> files;
+        for (const VfsNode* found : findAllByName(name))
+            if (auto file = found->isFile() ? source(*found) : fail(ErrorCode::NotFound, "no file"))
+                files.push_back(std::move(*file));
+        return files;
+    };
     context.readSibling = [folder = node.parent(), whole](std::string_view name) {
         return whole(folder ? folder->child(name) : nullptr);
     };
@@ -554,6 +563,9 @@ Result<ReplaceReport> Vfs::replace(const VfsNode& node, ByteSpan data) const
     } else if (auto written = replaceFile(node.diskPath(), data); written) {
         report->storage = "loose file";
         report->storedSize = data.size();
+        if (m_content)
+            for (const fs::path& list : m_content->keepLists(std::span(&node.diskPath(), 1), report->warnings))
+                report->along.push_back(u8(list.filename()));
     } else {
         return std::unexpected(written.error());
     }

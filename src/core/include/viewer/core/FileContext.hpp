@@ -3,12 +3,15 @@
 #include "viewer/core/Bytes.hpp"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace viewer {
+
+class ByteSource;
 
 /// Other files a decoder may consult: names for the ids a table holds, or
 /// the second half of a format split over two files (a Blur level's
@@ -31,6 +34,8 @@ struct DecompileContext {
     std::function<std::optional<File>(std::string_view name)> findFile;
     /// Every file with this name anywhere in the open game, the one the game would use last.
     std::function<std::vector<File>(std::string_view name)> findFiles;
+    /// The same without reading them, for very large ones.
+    std::function<std::vector<std::shared_ptr<const ByteSource>>(std::string_view name)> openFiles;
     /// The decoded file's own name ("car.model"), for one that is described
     /// in another file, which lists it by its name.
     std::string fileName;

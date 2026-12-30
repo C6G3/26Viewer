@@ -20,12 +20,25 @@ namespace viewer::games::blur {
 /// Recovered from Blur.exe: header check at 0x562810, component factory switch
 /// at 0x5643f8, each type's load function (vtable slot 1) gives its size.
 struct AudioEntity {
+    /// A list that can have more or fewer items.
+    struct List {
+        std::size_t countAt = 0; ///< Of the u16 with the number of its items.
+        std::size_t first = 0;   ///< Of its first item.
+        std::size_t itemSize = 0;
+        std::size_t count = 0;
+
+        [[nodiscard]] std::size_t end() const noexcept { return first + count * itemSize; }
+    };
     struct Component {
         std::uint32_t type = 0;
         std::string_view typeName; ///< "Rolloff", or empty for an unknown type
         std::string name;          ///< "WheelStonesVolumeRolloff"
         std::size_t offset = 0;    ///< Of the type field.
         std::size_t size = 0;      ///< Whole record.
+        std::size_t bankName = 0;  ///< Of the field that names a bank; 0 for a component that plays nothing.
+        std::vector<std::size_t> soundNames; ///< Of those that name a sound in it.
+        std::vector<std::size_t> links;      ///< Of the u16 numbers of components that feed it (0xFFFF: none).
+        std::vector<List> lists;
     };
     std::string name;
     std::uint32_t updateRate = 0;
@@ -45,8 +58,12 @@ public:
     std::string_view name() const noexcept override { return "Blur audio entity"; }
     bool canDecompile(std::string_view extension, ByteSpan data) const override;
     Result<std::string> decompile(ByteSpan data) const override { return decompileAudioEntity(data); }
-    /// Numbers can be edited; links, names and list sizes stay.
+    /// Numbers and the names of banks and sounds can be edited; links and list sizes stay.
     bool canRecompile() const noexcept override { return true; }
+    std::string_view editHint() const noexcept override
+    {
+        return "Change numbers, or which sound something plays: the names behind \"bank\" and \"wave\". Everything else must stay the same.";
+    }
     Result<ByteBuffer> recompile(ByteSpan original, std::string_view text, const DecompileContext& context) const override;
     TextSyntax syntax() const noexcept override { return TextSyntax::Shader; } // C-style: // comments, numbers
 };

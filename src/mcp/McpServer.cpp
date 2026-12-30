@@ -304,6 +304,8 @@ struct Server::State {
         auto report = opened.vfs().change(folder, std::move(changes));
         if (!report)
             return std::unexpected(report.error());
+        for (const auto& file : report->along)
+            done += "\n" + file + " follows";
         for (const auto& w : report->warnings)
             done += "\nnote: " + w;
         opened.reload();

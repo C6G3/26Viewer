@@ -200,7 +200,7 @@ TEST_CASE("Blur audio banks rebuild unchanged, and with replaced sounds")
     // Sound 1 becomes a stereo 22 kHz clip; the PCM sound stays as it was.
     std::vector<std::optional<AudioClip>> replacements(2);
     replacements[0] = AudioClip{22050, 2, tone(22050, 2, 3000)};
-    auto rebuilt = format.rebuild(file, replacements);
+    auto rebuilt = format.replaceSounds(file, replacements);
     REQUIRE(rebuilt);
     auto bank = format.open(memorySource(*rebuilt));
     REQUIRE(bank);
@@ -219,13 +219,86 @@ TEST_CASE("Blur audio banks rebuild unchanged, and with replaced sounds")
     // A PCM sound is replaced with PCM.
     std::vector<std::optional<AudioClip>> pcmOnly(2);
     pcmOnly[1] = AudioClip{48000, 1, {1, 2, 3, 4}};
-    auto withPcm = format.rebuild(file, pcmOnly);
+    auto withPcm = format.replaceSounds(file, pcmOnly);
     REQUIRE(withPcm);
     CHECK((*format.open(memorySource(*withPcm)))->decode(1)->samples == std::vector<std::int16_t>{1, 2, 3, 4});
 
+    // New sounds come after the others, and may be used at once.
+    const AudioClip song{44100, 2, tone(44100, 2, 5000)};
+    const std::vector<NewSound> additions{{"FirstSong", format.pack(song, nullptr)}, {"SecondSong", format.pack({48000, 1, tone(48000, 1, 64)}, nullptr)}};
+    auto longer = format.rebuild(file, {.replacements = {{0, format.pack(*replacements[0], &(*format.open(memorySource(file)))->sounds()[0])}},
+                                        .names = {},
+                                        .removed = {},
+                                        .additions = additions});
+    REQUIRE(longer);
+    const auto four = format.open(memorySource(*longer)).value();
+    REQUIRE(four->sounds().size() == 4);
+    CHECK(four->sounds()[0].frames == 3000);
+    CHECK(four->decode(1)->samples == (*format.open(memorySource(file)))->decode(1)->samples);
+    CHECK(four->sounds()[2].name == "FirstSong");
+    CHECK(four->sounds()[2].sampleRate == 44100);
+    CHECK_FALSE(four->sounds()[2].looped); // unlike the one it has its other settings from
+    CHECK(relativeError(song.samples, four->decode(2)->samples) < 0.02);
+    CHECK(four->sounds()[3].name == "SecondSong");
+    CHECK(four->sounds()[3].channels == 1);
+    CHECK(format.rebuild(*longer, {}).value() == *longer);
+    const auto with = [](std::vector<NewSound> added) { return BankChange{.replacements = {}, .names = {}, .removed = {}, .additions = std::move(added)}; };
+    CHECK_FALSE(format.rebuild(*longer, with(additions))); // those names are taken
+    CHECK_FALSE(format.rebuild(file, with({{"A name that has more letters than fit", additions[0].sound}})));
+
+    // Sounds that go, and other names: the rest stays as it was.
+    const auto fewer = format.rebuild(*longer, {.replacements = {}, .names = {{2, "Opening"}}, .removed = {0, 1}, .additions = {}});
+    REQUIRE(fewer);
+    const auto two = format.open(memorySource(*fewer)).value();
+    REQUIRE(two->sounds().size() == 2);
+    CHECK(two->sounds()[0].name == "Opening");
+    CHECK(two->sounds()[1].name == "SecondSong");
+    CHECK(two->decode(0)->samples == four->decode(2)->samples);
+    CHECK(two->decode(1)->samples == four->decode(3)->samples);
+    CHECK_FALSE(format.rebuild(*longer, {.replacements = {}, .names = {{2, "SECONDSONG"}}, .removed = {}, .additions = {}})); // (capitals make no difference)
+    CHECK(format.rebuild(*longer, {.replacements = {}, .names = {{2, "SecondSong"}}, .removed = {3}, .additions = {}})); // the other one goes
+    CHECK_FALSE(format.rebuild(*longer, {.replacements = {}, .names = {}, .removed = {0, 1, 2, 3}, .additions = {}}));
+
+    // A sound that is to play over and over.
+    PackedSound loop = additions[1].sound;
+    loop.isLooped = true;
+    const auto looped = format.rebuild(*longer, {.replacements = {{2, loop}}, .names = {}, .removed = {}, .additions = {{"Hum", loop}}});
+    REQUIRE(looped);
+    const auto five = format.open(memorySource(*looped)).value();
+    CHECK(five->sounds()[2].looped);
+    CHECK_FALSE(five->sounds()[3].looped);
+    CHECK(five->sounds()[4].looped);
+
+    // A bank says its own name, too.
+    const auto other = format.renamed(*longer, "Other_Name.baf");
+    REQUIRE(other);
+    CHECK(other->size() == longer->size());
+    CHECK(format.open(memorySource(*other)).value()->describe().front().value == "Other_Name");
+    CHECK_FALSE(format.renamed(test::sampleData(100), "x.baf"));
+
+    // A bank that the game streams from the disk: every sound starts at a multiple of 2 KiB.
+    ByteBuffer empty(file.begin(), file.begin() + 0x34);
+    empty[12] = std::byte{0};
+    const auto stream = format.rebuild(empty, with(additions));
+    REQUIRE(stream);
+    CHECK(stream->size() % 0x800 == 0);
+    CHECK(loadScalar<std::uint32_t>(*stream, 0x34 + 44) == 0x800);
+    CHECK(loadScalar<std::uint32_t>(*stream, 0x34 + 76 + 44) % 0x800 == 0);
+    CHECK(format.rebuild(*stream, {}).value() == *stream);
+    CHECK(format.open(memorySource(*stream)).value()->decode(1)->samples == four->decode(3)->samples);
+
     // Too many replacements, or not a bank at all.
-    CHECK_FALSE(format.rebuild(file, std::vector<std::optional<AudioClip>>(3)));
+    CHECK(format.replaceSounds(file, std::vector<std::optional<AudioClip>>(3)).value() == file); // (none of them is there)
+    CHECK_FALSE(format.rebuild(file, {.replacements = {{2, loop}}, .names = {}, .removed = {}, .additions = {}}));
     CHECK_FALSE(format.rebuild(test::sampleData(100), {}));
+}
+
+TEST_CASE("Songs get the names in a Blur bank that Blur Map Builder gives them")
+{
+    const BafFormat format;
+    CHECK(format.nameFor("Some Band - a song (Official Audio)") == "SomeBandasongOfficialAudio");
+    CHECK(format.nameFor("ANOTHER BAND - A LONGER NAME (Official Audio)") == "ANOTHERBANDALONGERNAMEOffici");
+    CHECK(format.nameFor("\xC3\x9F") == "sound");
 }
 
 TEST_CASE("Exported sound file names are safe and unique")

@@ -1,5 +1,9 @@
 #include "AudioEntity.hpp"
 
+#include "BafBank.hpp"
+#include "SoundGraphs.hpp"
+
+#include "viewer/core/FileTypes.hpp"
 #include "viewer/core/TextEdit.hpp"
 
 #include <algorithm>
@@ -7,6 +11,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <map>
 
 namespace viewer::games::blur {
 
@@ -230,6 +235,30 @@ Result<AudioEntity> parseAudioEntity(ByteSpan data)
         c.size = 4 + size;
         if (rec + size > e.poolOffset)
             return fail(ErrorCode::OutOfBounds, "component {} (\"{}\") runs past the string pool", i, c.name);
+        std::size_t field = rec + 4;
+        const auto noteFields = [&](const char* layout) {
+            for (const char* k = layout; *k; ++k) {
+                if (*k == 'b')
+                    c.bankName = field;
+                else if (*k == 'w')
+                    c.soundNames.push_back(field);
+                else if (*k == 'L' || *k == 'S')
+                    c.links.push_back(field);
+                field += *k == 'S' ? 8 : *k == 'u' ? 2 : 4;
+            }
+        };
+        noteFields(spec->layout);
+        field = rec + spec->head;
+        for (const ListSpec& list : spec->lists) {
+            if (!list.item)
+                continue;
+            c.lists.push_back({rec + list.countAt, field, list.itemSize, u16(data, rec + list.countAt)});
+            for (std::size_t k = 0; k < c.lists.back().count; ++k) {
+                const std::size_t next = field + list.itemSize;
+                noteFields(list.item);
+                field = next;
+            }
+        }
         pos = rec + size;
         e.components.push_back(std::move(c));
     }
@@ -241,7 +270,7 @@ namespace {
 /// An editable value of the text: where it is and how it's stored.
 struct AudioSlot {
     std::size_t offset;
-    char kind; ///< 'f' f32, 'i' i32, 'U' u32, 'u' u16, 'h' u16 or "-" (0xFFFF)
+    char kind; ///< 'f' f32, 'i' i32, 'U' u32, 'u' u16, 'h' u16 or "-" (0xFFFF), 'n' the name of a bank or a sound
 };
 
 Result<std::string> decompileAudio(ByteSpan data, std::vector<AudioSlot>* slots)
@@ -277,7 +306,8 @@ Result<std::string> decompileAudio(ByteSpan data, std::vector<AudioSlot>* slots)
     out += "// Components are numbered #0, #1…; \"#14:2 Name\" is output 2 of component #14.\n";
     out += "// A parameter is a constant (= value) or fed by a link (<- #n:port, default value).\n";
     out += "// Field names aren't stored in the game; they're numbered by kind.\n";
-    out += "// Numbers can be edited (Edit, then Save); links, names and list sizes can't.\n\n";
+    out += "// Numbers can be edited (Edit, then Save), and which sound is played: the names behind bank and wave.\n";
+    out += "// Links, other names and list sizes can't.\n\n";
     out += std::format("entity \"{}\"\n", e.name);
     out += std::format("update_rate {}\n", editable(std::to_string(e.updateRate), 0x14, 'U'));
     out += std::format("components {}\n", e.components.size());
@@ -340,10 +370,10 @@ Result<std::string> decompileAudio(ByteSpan data, std::vector<AudioSlot>* slots)
                     out += std::format("{}{}\n", indent, editable(std::to_string(u16(data, pos)), pos, 'u'));
                     break;
                 case 'b':
-                    out += std::format("{}bank      {}\n", indent, text(u32(data, pos)));
+                    out += std::format("{}bank      {}\n", indent, editable(text(u32(data, pos)), pos, 'n'));
                     break;
                 case 'w':
-                    out += std::format("{}wave      {}\n", indent, text(u32(data, pos)));
+                    out += std::format("{}wave      {}\n", indent, editable(text(u32(data, pos)), pos, 'n'));
                     break;
                 case 'n':
                 case 'c':
@@ -394,7 +424,50 @@ bool AudioEntityDecompiler::canDecompile(std::string_view, ByteSpan data) const
     return isAudioEntity(data);
 }
 
-Result<ByteBuffer> AudioEntityDecompiler::recompile(ByteSpan original, std::string_view text, const DecompileContext&) const
+namespace {
+
+/// Whether everything in `graph` whose name was changed (place -> line of the text) leads to a sound that it can play. Without
+/// the game's files around it that can't be told, and all is well.
+Result<void> checkSounds(ByteSpan original, ByteSpan graph, const std::map<std::size_t, std::size_t>& lines, const DecompileContext& context)
+{
+    const auto before = playersOf(original), after = playersOf(graph);
+    if (!before || !after || !context.openFiles)
+        return {};
+    const auto openBanks = [&context](const std::string& name) {
+        std::vector<std::unique_ptr<SoundBank>> banks;
+        for (auto& file : context.openFiles(name + ".baf"))
+            if (auto bank = BafFormat().open(std::move(file)))
+                banks.push_back(std::move(*bank));
+        return banks;
+    };
+    for (std::size_t i = 0; i < after->size(); ++i) {
+        const SoundPlayer& player = (*after)[i];
+        const auto line = std::ranges::max(lines.contains(player.soundAt) ? lines.at(player.soundAt) : 0, lines.contains(player.bankAt) ? lines.at(player.bankAt) : 0);
+        if (line == 0 || isForAllLanguages(player.bank))
+            continue;
+        const auto banks = openBanks(player.bank);
+        if (banks.empty()) {
+            if (openBanks((*before)[i].bank).empty())
+                continue; // none of the banks are here
+            return fail(ErrorCode::NotFound, "line {}: there is no {}.baf in the open files", line, player.bank);
+        }
+        const SoundInfo* sound = nullptr;
+        for (const auto& bank : banks)
+            for (const SoundInfo& one : bank->sounds())
+                if (toLower(one.name) == toLower(player.sound))
+                    sound = &one;
+        if (!sound)
+            return fail(ErrorCode::NotFound, "line {}: there is no sound called {} in {}.baf", line, player.sound, player.bank);
+        if (sound->channels != player.channels)
+            return fail(ErrorCode::InvalidFormat, "line {}: {} is {}, and {} only plays {} sounds", line, sound->name, sound->channels == 1 ? "mono" : "stereo",
+                        player.name, player.channels == 1 ? "mono" : "stereo");
+    }
+    return {};
+}
+
+} // namespace
+
+Result<ByteBuffer> AudioEntityDecompiler::recompile(ByteSpan original, std::string_view text, const DecompileContext& context) const
 {
     std::vector<AudioSlot> slots;
     auto marked = decompileAudio(original, &slots);
@@ -406,12 +479,22 @@ Result<ByteBuffer> AudioEntityDecompiler::recompile(ByteSpan original, std::stri
     if (!changes)
         return std::unexpected(changes.error());
     ByteBuffer out(original.begin(), original.end());
+    std::map<std::size_t, std::string> names;
+    std::map<std::size_t, std::size_t> lines;
     for (const ChangedValue& c : *changes) {
         const AudioSlot& slot = slots[ids[c.index]];
         const auto bad = [&](std::string_view why) {
             return fail(ErrorCode::InvalidFormat, "line {}: \"{}\" {}", c.line, c.text, why);
         };
         switch (slot.kind) {
+        case 'n': {
+            const auto name = unquote(c.text);
+            if (!name || name->empty())
+                return fail(ErrorCode::InvalidFormat, "line {}: a name has to stand in quotes, like \"engine_idle\"", c.line);
+            names.emplace(slot.offset, *name);
+            lines.emplace(slot.offset, c.line);
+            break;
+        }
         case 'f': {
             const auto v = parseReal(c.text);
             if (!v)
@@ -446,7 +529,13 @@ Result<ByteBuffer> AudioEntityDecompiler::recompile(ByteSpan original, std::stri
         }
         }
     }
-    return out;
+    if (names.empty())
+        return out;
+    auto named = withNames(out, names);
+    if (named)
+        if (auto good = checkSounds(original, *named, lines, context); !good)
+            return std::unexpected(good.error());
+    return named;
 }
 
 bool AudioEntityStructureParser::canParse(std::string_view, ByteSpan data) const

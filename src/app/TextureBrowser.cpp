@@ -3,6 +3,7 @@
 #include "Exporter.hpp"
 #include "Icons.hpp"
 #include "ImportExportDialogs.hpp"
+#include "MediaFiles.hpp"
 #include "QtConvert.hpp"
 #include "SettingsDialog.hpp"
 #include "preview/Checkerboard.hpp"
@@ -20,7 +21,6 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
-#include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
 #include <QSettings>
@@ -177,9 +177,8 @@ TextureBrowser::TextureBrowser(QWidget* parent)
     m_exportAll->setToolTip(tr("Save every texture as a picture (PNG, DDS, JPG or BMP)"));
     m_exportSelected->setToolTip(tr("Save the selected textures as pictures"));
     m_extract->setToolTip(tr("Save the selected textures exactly as the game stores them (.dds, every mip level)"));
-    m_replace->setToolTip(tr("Replace the selected texture with a picture of your own. Needs Edit Mode."));
-    m_import->setToolTip(tr("Replace the textures that have a picture named after them in a folder "
-                            "(as Export All writes them). Needs Edit Mode."));
+    m_replace->setToolTip(tr("Replace the selected texture with a picture of your own"));
+    m_import->setToolTip(tr("Replace the textures that have a picture named after them in a folder (as Export All writes them)"));
     connect(m_exportAll, &QPushButton::clicked, this, [this] {
         std::vector<int> all(m_loaded.entries.size());
         for (std::size_t i = 0; i < all.size(); ++i)
@@ -193,11 +192,10 @@ TextureBrowser::TextureBrowser(QWidget* parent)
             emit replaceRequested(s.front(), {});
     });
     connect(m_import, &QPushButton::clicked, this, [this] { emit importRequested({}); });
-    m_add->setToolTip(tr("Put pictures of your own into this file as new textures, named after their files. "
-                         "Needs Edit Mode."));
-    m_rename->setToolTip(tr("Give the selected texture another name. Needs Edit Mode."));
+    m_add->setToolTip(tr("Put pictures of your own into this file as new textures, named after their files"));
+    m_rename->setToolTip(tr("Give the selected texture another name"));
     m_rename->setShortcut(QKeySequence(Qt::Key_F2));
-    m_remove->setToolTip(tr("Take the selected textures out of this file. Needs Edit Mode."));
+    m_remove->setToolTip(tr("Take the selected textures out of this file"));
     m_remove->setShortcut(QKeySequence(QKeySequence::Delete));
     connect(m_add, &QAction::triggered, this, &TextureBrowser::addTextures);
     connect(m_rename, &QAction::triggered, this, &TextureBrowser::renameTexture);
@@ -242,17 +240,9 @@ void TextureBrowser::closeEvent(QCloseEvent* event)
 
 QStringList TextureBrowser::droppedPictures(const QMimeData* mime) const
 {
-    QStringList files;
-    if (!mime || !mime->hasUrls() || m_loaded.entries.empty())
-        return files;
-    static const QStringList kinds{"png", "dds", "jpg", "jpeg", "bmp"};
-    for (const QUrl& url : mime->urls()) {
-        const QFileInfo info(url.toLocalFile());
-        if (!url.isLocalFile() || !info.isFile() || !kinds.contains(info.suffix(), Qt::CaseInsensitive))
-            return {}; // something else is in the drag: not ours
-        files << info.filePath();
-    }
-    return files;
+    const QStringList files = droppedFiles(mime);
+    const bool isAll = std::ranges::all_of(files, [](const QString& file) { return mediaKindOf(file) == MediaKind::Picture; });
+    return isAll && !m_loaded.entries.empty() ? files : QStringList(); // something else is in the drag: not ours
 }
 
 QListWidgetItem* TextureBrowser::rowAt(const QPoint& pos) const
@@ -456,12 +446,6 @@ std::vector<int> TextureBrowser::selected() const
     return out;
 }
 
-void TextureBrowser::setEditMode(bool on)
-{
-    m_editMode = on;
-    updateButtons();
-}
-
 void TextureBrowser::updateButtons()
 {
     const bool any = !m_loaded.entries.empty();
@@ -469,7 +453,7 @@ void TextureBrowser::updateButtons()
     m_exportAll->setEnabled(any);
     m_exportSelected->setEnabled(!sel.empty());
     m_extract->setEnabled(!sel.empty());
-    const bool canWrite = m_editMode && m_node && Vfs::canReplace(*m_node);
+    const bool canWrite = m_node && Vfs::canReplace(*m_node); // (each of them asks for Edit Mode itself)
     m_replace->setEnabled(canWrite && sel.size() == 1);
     m_import->setEnabled(canWrite && any);
     const bool free = canRebuild();
@@ -490,7 +474,7 @@ void TextureBrowser::addTextures()
     const QStringList files = QFileDialog::getOpenFileNames(
         this, tr("Add pictures as textures"),
         settings.value("paths/lastImportDir", settings.value("paths/lastExtractDir")).toString(),
-        tr("Pictures (*.dds *.png *.jpg *.jpeg *.bmp);;All files (*)"));
+        mediaFilter(MediaKind::Picture));
     if (files.isEmpty())
         return;
     settings.setValue("paths/lastImportDir", QFileInfo(files.front()).absolutePath());

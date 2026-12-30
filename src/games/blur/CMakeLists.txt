@@ -17,6 +17,8 @@ add_library(viewer_game_blur STATIC
     AudioEntity.hpp
     BafBank.cpp
     BafBank.hpp
+    BankPlayers.cpp
+    BankPlayers.hpp
     BlurGame.cpp
     CarBody.cpp
     CarBody.hpp
@@ -56,16 +58,21 @@ add_library(viewer_game_blur STATIC
     NewCar.hpp
     ModelDecoder.cpp
     ModelDecoder.hpp
+    MusicList.cpp
+    MusicList.hpp
     Level.cpp
     Level.hpp
     Physics.cpp
     Physics.hpp
     PakArchive.cpp
     PakArchive.hpp
+    PakChange.cpp
     PakWriter.cpp
     PakWriter.hpp
     SceneStream.cpp
     SceneStream.hpp
+    SoundGraphs.cpp
+    SoundGraphs.hpp
     TrackModel.cpp
     TrackModel.hpp
     TrackRoad.cpp

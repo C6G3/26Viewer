@@ -11,9 +11,13 @@ public:
     bool canOpen(std::string_view extension, ByteSpan header) const override;
     Result<std::unique_ptr<SoundBank>> open(std::shared_ptr<const ByteSource> source) const override;
     bool canRebuild() const noexcept override { return true; }
-    /// Re-encodes replaced sounds (ADPCM, or PCM for PCM sounds) and lays the data out
-    /// like the game does: "DATA" + size before each sound, 2 KiB-aligned in streaming banks.
-    Result<ByteBuffer> rebuild(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const override;
+    bool canAdd() const noexcept override { return true; }
+    std::string nameFor(std::string_view wanted) const override;
+    std::optional<ByteBuffer> renamed(ByteSpan original, std::string_view fileName) const override;
+    /// ADPCM, or PCM for PCM sounds.
+    PackedSound pack(const AudioClip& clip, const SoundInfo* inPlaceOf) const override;
+    /// Lays the data out like the game does: "DATA" + size before each sound, 2 KiB-aligned in streaming banks.
+    Result<ByteBuffer> rebuild(ByteSpan original, const BankChange& change) const override;
 };
 
 namespace baf {

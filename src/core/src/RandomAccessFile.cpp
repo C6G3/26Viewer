@@ -144,6 +144,8 @@ std::filesystem::path nameForNew(const std::filesystem::path& path)
     return fresh;
 }
 
+} // namespace
+
 Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path)
 {
     std::error_code ec;
@@ -160,6 +162,8 @@ Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem
     std::filesystem::remove(fresh, ec);
     return fail(ErrorCode::Io, "could not write '{}' (is another program using it?): {}", displayPath(path), why);
 }
+
+namespace {
 
 /// A file can have several names (hard links), and whoever writes into it changes it under all of them. Gives this name a file of
 /// its own.

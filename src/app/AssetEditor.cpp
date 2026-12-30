@@ -52,29 +52,35 @@ Result<void> copyOnDisk(const std::filesystem::path& from, const std::filesystem
 }
 
 /// An ArchivePlan for a folder that is on the disk itself.
-Result<void> changeOnDisk(const std::filesystem::path& folder, const ArchivePlan& plan)
+Result<ReplaceReport> changeOnDisk(const std::filesystem::path& folder, const ArchivePlan& plan, const ContentRegistry& content)
 {
-    for (const std::filesystem::path& source : plan.sources)
-        if (auto ok = copyOnDisk(source, folder / source.filename()); !ok)
-            return ok;
-    for (const ArchiveChange& change : plan.changes) {
-        const std::filesystem::path path = folder / sanitizeRelativePath(change.path);
-        if (change.kind == ArchiveChange::Kind::Write) {
-            if (auto ok = writeFile(path, change.data); !ok)
-                return ok;
-        } else if (change.kind == ArchiveChange::Kind::AddFolder) {
-            std::error_code ec;
-            std::filesystem::create_directories(path, ec);
-            if (ec)
-                return fail(ErrorCode::Io, "{}", tr("Couldn't make the folder: %1")
-                                                     .arg(QString::fromStdString(ec.message()))
-                                                     .toStdString());
-        } else {
-            return fail(ErrorCode::Unsupported, "{}",
-                        tr("Files on the disk are renamed and deleted in Windows Explorer.").toStdString());
-        }
+    std::vector<std::filesystem::path> copied;
+    for (const std::filesystem::path& source : plan.sources) {
+        const std::filesystem::path target = folder / source.filename();
+        if (auto ok = copyOnDisk(source, target); !ok)
+            return std::unexpected(ok.error());
+        std::error_code ec;
+        copied.push_back(target);
+        for (std::filesystem::recursive_directory_iterator it(target, ec), end; !ec && it != end; it.increment(ec))
+            copied.push_back(it->path());
     }
-    return {};
+    if (std::ranges::any_of(plan.changes, [](const ArchiveChange& change) { return change.kind == ArchiveChange::Kind::Rename || change.kind == ArchiveChange::Kind::Remove; }))
+        return fail(ErrorCode::Unsupported, "{}", tr("Files on the disk are renamed and deleted in Windows Explorer.").toStdString());
+    auto report = pack::change(PlaceChange{folder, plan.changes}, content);
+    if (report)
+        for (const std::filesystem::path& list : content.keepLists(copied, report->warnings))
+            report->along.push_back(toQString(list.filename()).toStdString());
+    return report;
+}
+
+/// " · with it: red.wbl": what had to change along with something else.
+QString alongText(const ReplaceReport& report)
+{
+    QStringList names;
+    for (const std::string& file : report.along)
+        if (const QString name = QFileInfo(toQString(file)).fileName(); !names.contains(name))
+            names << name;
+    return names.isEmpty() ? QString() : QStringLiteral("  ·  ") + tr("with it: %1").arg(names.join(QStringLiteral(", ")));
 }
 
 std::unexpected<Error> cannotReplace(const VfsNode& node)
@@ -209,7 +215,8 @@ QFuture<EditResult> startReplace(std::shared_ptr<Session> session, ReplacePlan p
         result.summary = QObject::tr("Replaced %1 with %2 (%3, stored as %4)")
                              .arg(toQString(plan.node->name()), QFileInfo(plan.sourceFile).fileName(),
                                   locale.formattedDataSize(static_cast<qint64>(plan.data.size())),
-                                  toQString(report->storage));
+                                  toQString(report->storage))
+                         + alongText(*report);
         for (const auto& w : report->warnings)
             result.warnings << toQString(w);
         return result;
@@ -388,8 +395,12 @@ QFuture<EditResult> startArchiveChange(std::shared_ptr<Session> session, Archive
         result.summary = plan.done;
         if (const auto onDisk = diskFolderOf(*session, *plan.folder); !onDisk.empty()) {
             result.files = {onDisk};
-            if (auto ok = changeOnDisk(onDisk, plan); !ok)
-                result.error = toQString(ok.error().message);
+            const auto report = changeOnDisk(onDisk, plan, session->content);
+            if (!report)
+                return failed(result.kind, report.error());
+            result.summary += alongText(*report);
+            for (const auto& w : report->warnings)
+                result.warnings << toQString(w);
             return result;
         }
         result.files = {archiveOf(*plan.folder)->diskPath()};
@@ -405,6 +416,62 @@ QFuture<EditResult> startArchiveChange(std::shared_ptr<Session> session, Archive
         auto report = session->vfs.change(*plan.folder, std::move(plan.changes));
         if (!report)
             return failed(result.kind, report.error());
+        result.summary += alongText(*report);
+        for (const auto& w : report->warnings)
+            result.warnings << toQString(w);
+        return result;
+    });
+}
+
+std::vector<std::filesystem::path> writtenBy(const LinkedChange& change)
+{
+    std::vector<std::filesystem::path> files;
+    const auto add = [&files](const std::filesystem::path& file) {
+        if (!std::ranges::contains(files, file))
+            files.push_back(file);
+    };
+    const auto look = [&add](const PlaceChange& part) {
+        std::error_code ec;
+        if (part.changes.empty())
+            return;
+        if (!std::filesystem::is_directory(part.place, ec)) {
+            add(part.place);
+            return;
+        }
+        for (const ArchiveChange& one : part.changes)
+            if (const auto file = part.place / sanitizeRelativePath(one.path); std::filesystem::is_regular_file(file, ec))
+                add(file);
+    };
+    look(change.own);
+    std::ranges::for_each(change.along, look);
+    return files;
+}
+
+QFuture<EditResult> startLinkedChange(std::shared_ptr<Session> session, LinkedChange change)
+{
+    return QtConcurrent::run([session = std::move(session), change = std::move(change)]() mutable {
+        EditResult result;
+        result.summary = change.done;
+        for (const std::filesystem::path& file : change.toBackUp)
+            if (auto backup = ensureBackup(file, session->vfs.backupRoot()); !backup)
+                return failed(result.kind, backup.error());
+        // The one it is all about comes last: it can be large, and what comes last never has to be taken back. An archive is
+        // changed only once, with all that belongs into it.
+        std::vector<PlaceChange> changes = std::move(change.along);
+        if (!change.own.changes.empty()) {
+            const auto same = std::ranges::find(changes, change.own.place, &PlaceChange::place);
+            if (same != changes.end()) {
+                change.own.changes.insert(change.own.changes.begin(), std::make_move_iterator(same->changes.begin()), std::make_move_iterator(same->changes.end()));
+                changes.erase(same);
+            }
+            changes.push_back(std::move(change.own));
+        }
+        for (const PlaceChange& one : changes)
+            result.files.push_back(one.place);
+        const auto report = pack::change(std::span(changes), session->content);
+        if (!report)
+            return failed(result.kind, report.error());
+        result.summary += alongText(*report);
         for (const auto& w : report->warnings)
             result.warnings << toQString(w);
         return result;

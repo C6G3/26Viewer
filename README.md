@@ -61,6 +61,12 @@ To see everything put together, click the button at the top right of the list:
 
 If you’ve opened Blur in 26Viewer before, the button opens the game along with the file, so cars stand on their real wheels and tracks have their scenery.
 
+## Your own songs in Blur
+
+Close Blur, open `[game folder]` in 26Viewer and turn on Edit Mode. In `cache/root_streaming.pak`, select `ingamemusic.baf` and choose **Import…**. Pick your songs (`.mp3`, `.wav`, `.flac`, `.ogg` or `.m4a`): they’re converted and join the music of the races. Let 26Viewer back up the game’s files when it offers to.
+
+In a sound bank’s preview, **Played by** shows what plays each sound. Right-click one to replace, rename or delete it, or to have it played instead of another.
+
 ## Add-ons for Blur
 
 [BlurAddOns](https://github.com/C6G3/BlurAddOns) brings new cars into Blur without taking one of the game’s away. When Blur is open in 26Viewer, **Tools → Addon Tools** looks after them:

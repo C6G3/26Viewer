@@ -8,11 +8,13 @@
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Image.hpp"
 #include "viewer/core/Mesh.hpp"
+#include "viewer/core/SoundPlayers.hpp"
 #include "viewer/core/Text.hpp"
 
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -185,6 +187,15 @@ public:
                                                         const HashToolContext& context) const = 0;
 };
 
+/// Keeps the lists right that a game has of what is in other files: Blur has one of the sound banks that each of its sound
+/// graphs needs. In an archive the archive does that itself; this is for files on the disk, those of an unpacked add-on, say.
+class ListKeeper {
+public:
+    virtual ~ListKeeper() = default;
+    /// `files` were written, or are gone. Brings the lists that go by them up to date, and says which ones it changed.
+    [[nodiscard]] virtual Result<std::vector<std::filesystem::path>> keepUp(std::span<const std::filesystem::path> files) const = 0;
+};
+
 /// Everything a session knows how to open, decode and describe.
 ///
 /// Built-in (game-agnostic) handlers are registered first by
@@ -207,6 +218,8 @@ public:
     void addFontDecoder(std::shared_ptr<const FontDecoder> decoder);
     void addDrawingDecoder(std::shared_ptr<const DrawingDecoder> decoder);
     void addHashTool(std::shared_ptr<const HashTool> tool);
+    void addListKeeper(std::shared_ptr<const ListKeeper> keeper);
+    void addSoundPlayers(std::shared_ptr<const SoundPlayers> players);
 
     /// Finds a format able to open `path` (extension filter, then header probe).
     [[nodiscard]] const ArchiveFormat* findArchiveFormat(const std::filesystem::path& path) const;
@@ -232,6 +245,13 @@ public:
     /// The game's hash tool, or null if it has none.
     [[nodiscard]] const HashTool* hashTool() const noexcept { return m_hashTool.get(); }
 
+    /// `files` on the disk were written, or are gone: the games' lists follow (see ListKeeper). Gives back those that are
+    /// different now; what didn't work goes into `warnings`.
+    std::vector<std::filesystem::path> keepLists(std::span<const std::filesystem::path> files, std::vector<std::string>& warnings) const;
+
+    /// All that know something about who plays sounds. (With an archive on its own, those of all games are here.)
+    [[nodiscard]] const auto& soundPlayers() const noexcept { return m_soundPlayers; }
+
 private:
     FileTypeRegistry m_fileTypes;
     std::vector<std::shared_ptr<const ArchiveFormat>> m_archiveFormats;
@@ -246,6 +266,8 @@ private:
     std::vector<std::shared_ptr<const FontDecoder>> m_fontDecoders;
     std::shared_ptr<const HashTool> m_hashTool;
     std::vector<std::shared_ptr<const DrawingDecoder>> m_drawingDecoders;
+    std::vector<std::shared_ptr<const ListKeeper>> m_listKeepers;
+    std::vector<std::shared_ptr<const SoundPlayers>> m_soundPlayers;
 };
 
 /// Registers handlers shared by all games: common file types, DDS decoding.

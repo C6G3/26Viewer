@@ -75,8 +75,8 @@ struct PreviewResult {
     std::shared_ptr<const Font> font;
     QString fontError;
 
-    std::shared_ptr<const SoundBank> bank;
-    bool bankRebuildable = false; ///< Its sounds can be replaced (not a plain .wav).
+    std::shared_ptr<const BankContents> sounds;
+    bool canChangeSounds = false; ///< BankContents::canChange, once it is known who plays them.
     QString bankError;
 
     bool isVideo = false;
@@ -86,6 +86,13 @@ struct PreviewResult {
 
     qint64 readTime = 0;    ///< Milliseconds until the file's bytes were there.
     qint64 prepareTime = 0; ///< …and what was made of them after that.
+};
+
+/// Who plays the sounds of a bank. That is looked up when the bank is shown already: it takes seconds when nothing of the
+/// game's archives is in memory yet.
+struct PlayersResult {
+    quint64 generation = 0;
+    std::optional<SoundPlayers::Answer> played;
 };
 
 /// The file's layout, read apart from the rest: only the Structure tab needs it.
@@ -264,11 +271,17 @@ std::shared_ptr<PreviewResult> loadPreview(std::shared_ptr<Session> session, con
         };
         if (type.category == FileCategory::Audio) {
             if (const SoundBankFormat* format = session->content.findSoundBankFormat(ext, header)) {
-                r->bankRebuildable = format->canRebuild() && ext != "wav";
-                if (auto bank = format->open(*source))
-                    r->bank = std::shared_ptr<const SoundBank>(std::move(*bank));
-                else
+                if (auto bank = format->open(*source)) {
+                    auto contents = std::make_shared<BankContents>();
+                    contents->bank = std::move(*bank);
+                    if (ext != "wav") {
+                        contents->canReplace = format->canRebuild() && Vfs::canReplace(*node);
+                        r->canChangeSounds = contents->canReplace && format->canAdd();
+                    }
+                    r->sounds = std::move(contents);
+                } else {
                     r->bankError = toQString(bank.error().message);
+                }
             } else if (std::ranges::contains(kSongs, ext)) {
                 r->isSong = true;
                 play();
@@ -401,6 +414,7 @@ void addStructureItems(QTreeWidgetItem* parent, QTreeWidget* tree, const Structu
 PreviewPane::PreviewPane(QWidget* parent)
     : QWidget(parent), m_watcher(new QFutureWatcher<std::shared_ptr<PreviewResult>>(this)),
       m_structureWatcher(new QFutureWatcher<std::shared_ptr<StructureResult>>(this)),
+      m_playersWatcher(new QFutureWatcher<std::shared_ptr<PlayersResult>>(this)),
       m_title(new QLabel(this)), m_subtitle(new QLabel(this)),
       m_banner(new BackupBanner(this)), m_tabs(new QTabWidget(this)),
       m_previewStack(new QStackedWidget(this)), m_details(new DetailsPanel(this)), m_message(new QLabel(this)),
@@ -426,7 +440,7 @@ PreviewPane::PreviewPane(QWidget* parent)
     // Previews are read-only; "Edit" opens the file in a TextEditorWindow.
     m_text->setEditButtonVisible(true);
     connect(m_text, &TextView::editRequested, this, &PreviewPane::editRequested);
-    connect(m_bankView, &SoundBankView::replaceSoundRequested, this, &PreviewPane::replaceSoundRequested);
+    connect(m_bankView, &SoundBankView::actionRequested, this, &PreviewPane::soundsRequested);
     connect(m_pack, &TexturePackView::textureActivated, this, &PreviewPane::textureActivated);
     m_previewStack->addWidget(m_message);
     m_previewStack->addWidget(m_image);
@@ -509,6 +523,16 @@ PreviewPane::PreviewPane(QWidget* parent)
             new QTreeWidgetItem(m_structure, {tr("Could not parse structure"), {}, {},
                                               toQString(result->structure.error().message)});
     });
+    connect(m_playersWatcher, &QFutureWatcher<std::shared_ptr<PlayersResult>>::finished, this, [this] {
+        const auto result = m_playersWatcher->result();
+        if (result->generation != m_generation || !m_sounds || !m_result)
+            return;
+        auto contents = std::make_shared<BankContents>(*m_sounds);
+        contents->played = result->played;
+        contents->canChange = m_result->canChangeSounds;
+        m_sounds = std::move(contents);
+        m_bankView->setPlayers(m_sounds);
+    });
 
     showNode(nullptr);
 }
@@ -517,6 +541,7 @@ PreviewPane::~PreviewPane()
 {
     m_watcher->waitForFinished();
     m_structureWatcher->waitForFinished();
+    m_playersWatcher->waitForFinished();
 }
 
 void PreviewPane::setSession(std::shared_ptr<Session> session)
@@ -525,6 +550,7 @@ void PreviewPane::setSession(std::shared_ptr<Session> session)
     // before callers modify or restore them.
     m_watcher->waitForFinished();
     m_structureWatcher->waitForFinished();
+    m_playersWatcher->waitForFinished();
     m_session = std::move(session);
     showNode(nullptr);
 }
@@ -629,7 +655,7 @@ void PreviewPane::reload()
 {
     if (!m_node || !m_session)
         return;
-    if (!m_node->isReadable() || !m_result || m_result->bank || m_result->isVideo) { // nothing to keep, or it plays
+    if (!m_node->isReadable() || !m_result || m_result->sounds || m_result->isVideo) { // nothing to keep, or it plays
         display(m_node, m_forcedTab);
         return;
     }
@@ -650,7 +676,14 @@ void PreviewPane::showGone()
 
 bool PreviewPane::needsFile() const
 {
-    return m_waiting || (m_result && m_result->bank);
+    return m_waiting || (m_result && m_result->sounds);
+}
+
+void PreviewPane::lookUpPlayers()
+{
+    m_playersWatcher->setFuture(QtConcurrent::run([session = m_session, reading = m_session->reading, node = m_node, generation = m_generation] {
+        return std::make_shared<PlayersResult>(generation, soundPlayers(*session, *node));
+    }));
 }
 
 void PreviewPane::clearViews(const PreviewResult* next)
@@ -667,6 +700,7 @@ void PreviewPane::clearViews(const PreviewResult* next)
         m_details->clear();
     m_pack->clear();
     m_fontView->clear();
+    m_sounds.reset();
     m_bankView->clear();
     if (m_video)
         m_video->clear();
@@ -689,7 +723,7 @@ void PreviewPane::showStructure()
 
 bool PreviewPane::isReading() const
 {
-    return m_watcher->isRunning() || m_structureWatcher->isRunning();
+    return m_watcher->isRunning() || m_structureWatcher->isRunning() || m_playersWatcher->isRunning();
 }
 
 void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
@@ -718,10 +752,12 @@ void PreviewPane::applyResult(std::shared_ptr<const PreviewResult> shown)
     if (!result.error.isEmpty()) {
         showMessage(result.error);
         hasPreview = false;
-    } else if (result.bank) {
-        m_bankView->setBank(result.bank, m_session);
-        m_bankView->setReplaceable(result.bankRebuildable && m_node && Vfs::canReplace(*m_node));
+    } else if (result.sounds) {
+        m_sounds = result.sounds;
+        m_bankView->setBank(m_sounds, m_session);
         m_previewStack->setCurrentWidget(m_bankView);
+        if (m_sounds->canReplace)
+            lookUpPlayers();
     } else if (result.isVideo && (!result.videoFile.isEmpty() || !result.videoData.isEmpty())) {
         if (!m_video) { // made late: it loads the video codecs, which takes up to seconds
             m_video = new VideoView(this);
@@ -929,10 +965,10 @@ void PreviewPane::fillProperties(const VfsNode* node, const PreviewResult* resul
         for (const auto& note : result->mesh->notes)
             add(tr("Note"), toQString(note));
     }
-    if (result && result->bank) {
+    if (result && result->sounds) {
         section(tr("Audio"));
-        add(tr("Format"), toQString(result->bank->formatName()));
-        for (const auto& p : result->bank->describe())
+        add(tr("Format"), toQString(result->sounds->bank->formatName()));
+        for (const auto& p : result->sounds->bank->describe())
             add(toQString(p.name), toQString(p.value));
     }
     if (result && result->truncated) {

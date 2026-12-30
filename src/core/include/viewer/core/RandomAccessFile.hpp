@@ -54,6 +54,10 @@ Result<void> writeFile(const std::filesystem::path& path, ByteSpan data);
 /// has it open (RandomAccessFile) goes on reading the old contents.
 Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data);
 
+/// The last step of it: the file `fresh`, which lies in the same folder, becomes the one at `path`. When that fails, `fresh`
+/// is deleted.
+Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path);
+
 /// Whether another program has this file open to write to it. Only known on Windows, elsewhere always false.
 [[nodiscard]] bool isBeingWritten(const std::filesystem::path& path) noexcept;
 

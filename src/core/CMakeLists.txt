@@ -27,6 +27,7 @@ add_library(viewer_core STATIC
     include/viewer/core/Pack.hpp
     include/viewer/core/RandomAccessFile.hpp
     include/viewer/core/SelfUpdate.hpp
+    include/viewer/core/SoundPlayers.hpp
     include/viewer/core/Text.hpp
     include/viewer/core/TextEdit.hpp
     include/viewer/core/Trash.hpp

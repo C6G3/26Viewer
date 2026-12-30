@@ -8,6 +8,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace viewer::games::blur {
 
@@ -20,6 +21,13 @@ struct PakSource {
 
 /// Why a file can't be in an archive under this path, or nothing: the game knows only plain letters.
 [[nodiscard]] std::string pakPathProblem(const std::string& path);
+
+/// "Models/A.model" as an archive has it: "\\models\\a.model".
+[[nodiscard]] std::string pakPath(std::string_view path);
+/// The folder around it. That of the topmost ones is "\\".
+[[nodiscard]] std::string pakFolderOf(const std::string& path);
+/// An archive's list of names is locked with a word that is repeated over it. Locks it, or opens it again.
+void scrambleNames(std::span<std::byte> names) noexcept;
 
 /// Writes an archive like the game's own cache/root.pak: files deflated in blocks of 64 KiB, everything at multiples of
 /// 2 KiB. What was at `target` is only replaced once all of the new one is written. `progress` is called with every

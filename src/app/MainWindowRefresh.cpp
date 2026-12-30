@@ -204,6 +204,10 @@ void MainWindow::refreshAfterEdit(const std::vector<std::filesystem::path>& writ
     m_nextRefresh->afterEdit = true;
     m_nextRefresh->select = select;
     m_nextRefresh->savedIn = savedIn;
+    if (m_nextRefresh->places.empty()) // nothing of it is in the tree, but a bank may show who plays its sounds
+        for (PreviewWindow* window : previewWindows())
+            if (window->pane()->sounds())
+                window->reload();
     startRefresh();
 }
 
@@ -338,7 +342,7 @@ void MainWindow::followTree(const RefreshJob& job, const VfsUpdate& done, const 
                 window->close();
             else if (node)
                 window->showGone();
-        } else if (!node->isReadable() || isChanged(node)
+        } else if (!node->isReadable() || isChanged(node) || window->pane()->sounds() // (what plays them may be another now)
                    || (archives.at(window) != node->archive() && (node->isBundle() || window->pane()->needsFile()))) {
             window->reload();
         }

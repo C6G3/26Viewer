@@ -39,8 +39,6 @@ public:
     void setSource(std::shared_ptr<Session> session, const VfsNode* node);
     /// Selects texture `index` (in the file's order), as soon as they are read.
     void showTexture(int index);
-    /// Enables Replace / Import (Edit Mode).
-    void setEditMode(bool on);
     [[nodiscard]] const VfsNode* node() const noexcept { return m_node; }
 
 signals:
@@ -96,7 +94,6 @@ private:
 
     std::shared_ptr<Session> m_session;
     const VfsNode* m_node = nullptr;
-    bool m_editMode = false;
     int m_wanted = -1; ///< The texture to select when they are read.
     Loaded m_loaded;
     QFutureWatcher<Loaded>* m_watcher;

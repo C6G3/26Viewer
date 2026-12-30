@@ -24,7 +24,7 @@ if(VIEWER_WINDEPLOYQT)
     execute_process(
         COMMAND "${VIEWER_WINDEPLOYQT}" --release --no-translations --no-system-d3d-compiler
                 --no-opengl-sw --skip-plugin-types networkinformation,generic
-                --exclude-plugins qopensslbackend,qcertonlybackend
+                --exclude-plugins qopensslbackend,qcertonlybackend,qjp2,qmng,qicns,qwbmp
                 --add-plugin-types multimedia
                 --dir "${_prefix}" "${_app}"
         RESULT_VARIABLE _rc OUTPUT_QUIET)
