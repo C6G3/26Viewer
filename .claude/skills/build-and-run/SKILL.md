@@ -23,7 +23,10 @@ GTA5_DIR="G:/Grand Theft Auto V" ctest --preset debug   # the same for GTA V
 
 A build folder made before a game was added doesn't have it: configure once with
 `"-DVIEWER_GAMES=blur;gta5"`. The user works on this PC while you build: at most 3 jobs
-(`--parallel 3`), at low priority.
+(`--parallel 3`), at low priority. When they play, leave the graphics card alone, too, and measure nothing.
+
+`26Viewer.exe` can't be linked while it runs. Don't end it, it's the user's: rename it (`26Viewer (old).exe`), build, and
+tell them to start it again.
 
 Release + self-contained package:
 
@@ -76,10 +79,23 @@ Screenshot runs leave the remembered session alone; for edit/backup experiments 
 `--tab` accepts preview|structure|hex|properties|edit|textures. `--select` takes a virtual path
 (`<folder>/<archive>/<path inside archive>`).
 
-Clicking through dialogs can be tested without a screen too: a small program that includes
-`MainWindow.hpp`, is linked with the app's object files (`build/release/src/app/CMakeFiles/viewer_app.dir`,
-all but `main.cpp.obj`) and runs with `QT_QPA_PLATFORM=offscreen` can press actions, and answer message boxes
-from a `QTimer` (`QApplication::activeModalWidget()`). Give it `QSettings` of its own, or it changes the user's.
+## Using the windows without a screen (`tests/app`)
+
+`viewer_app_tests` uses the app like a person: `test::User` opens files, presses buttons and entries of menus, answers dialogs
+(`whenAskedPress`, `whenAskedExport`…) and waits for what comes (`waitFor`). Settings are its own.
+
+```bash
+build/debug/bin/viewer_app_tests.exe                                  # all, in a random order
+build/debug/bin/viewer_app_tests.exe "Windows:*,Loading:*"            # some
+VIEWER_SHOTS=<folder> build/debug/bin/viewer_app_tests.exe "…"       # with a picture of every dialog
+BLUR_DIR="F:/Games/BLUR_1_2" build/release/bin/viewer_app_tests.exe "How long the window doesn't answer"
+```
+
+Tests with `[.game]` and `[.windows]` only run by name. Those in 3D want `QT_QPA_PLATFORM=windows`: off-screen there is no
+graphics card, and nothing is drawn in 3D (skill `optimize-loading`).
+
+A crash that comes now and then: `gdb -batch -ex run -ex bt --args build/debug/bin/viewer_app_tests.exe --order rand --rng-seed <n>`.
+Under gdb Windows checks the memory, and stops at the first wrong write instead of somewhere later.
 
 ## Rules
 

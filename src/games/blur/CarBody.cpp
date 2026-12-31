@@ -127,7 +127,7 @@ public:
             return fail(ErrorCode::InvalidFormat, "the new model has empty buffers, which the game doesn't take");
         out.model = std::move(*model);
         for (const std::string& name : m_missing)
-            out.notes.push_back(std::format("{} is a fixed part of the body, because the car that lent its wheels has no such part", name));
+            out.notes.push_back(std::format("{} is a fixed part of the body, because the car with the wheels has no such part", name));
         return out;
     }
 

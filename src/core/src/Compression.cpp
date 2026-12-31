@@ -61,6 +61,25 @@ Result<void> inflateRawAppend(ByteSpan input, std::size_t expectedSize, ByteBuff
     return runInflate(input, -15, expectedSize, out);
 }
 
+Result<ByteBuffer> inflateStart(ByteSpan input, std::size_t count, bool isRaw)
+{
+    z_stream zs{};
+    if (inflateInit2(&zs, isRaw ? -15 : 15) != Z_OK)
+        return fail(ErrorCode::Decompression, "inflateInit2 failed");
+    ByteBuffer out(count);
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(input.data()));
+    zs.avail_in = static_cast<uInt>(std::min<std::size_t>(input.size(), std::numeric_limits<uInt>::max()));
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(count);
+    const int rc = inflate(&zs, Z_SYNC_FLUSH);
+    const std::size_t produced = count - zs.avail_out;
+    inflateEnd(&zs);
+    if (produced == 0 && count > 0 && rc != Z_STREAM_END)
+        return fail(ErrorCode::Decompression, "inflate failed ({})", rc);
+    out.resize(produced);
+    return out;
+}
+
 Result<ByteBuffer> inflateZlibUnknownSize(ByteSpan input, std::size_t sizeLimit)
 {
     z_stream zs{};

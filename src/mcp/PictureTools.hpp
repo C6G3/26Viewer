@@ -48,6 +48,9 @@ private:
     [[nodiscard]] bool isFree() const { return m_dictionary && m_dictionary->canRebuild(m_data); }
     [[nodiscard]] Result<image::Surfaces> surfaces(std::size_t index) const;
     [[nodiscard]] Result<Image> picture(std::size_t index) const;
+    /// All of them, to write the file anew with.
+    [[nodiscard]] Result<std::vector<NamedTexture>> textures() const;
+    Result<void> rebuild(const std::vector<NamedTexture>& textures);
     [[nodiscard]] std::vector<std::size_t> matching(std::string_view filter) const;
     [[nodiscard]] Result<std::vector<std::size_t>> called(std::string_view name) const;
 

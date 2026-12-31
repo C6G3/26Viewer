@@ -61,7 +61,7 @@ fs::path Vfs::folderOnDisk(const VfsNode& node) const
 
 const VfsNode* Vfs::closestOnDisk(const fs::path& place) const
 {
-    if (m_directory.empty()) { // an archive on its own, whose folder isn't part of the tree
+    if (m_directory.empty()) { // an archive or a file on its own, whose folder isn't part of the tree
         const VfsNode* archive = m_root->children().empty() ? nullptr : m_root->children().front().get();
         const bool isHere = archive && (place == archive->diskPath() || place == archive->diskPath().parent_path());
         return isHere ? archive : nullptr;
@@ -120,7 +120,7 @@ VfsChanges Vfs::look(const VfsNode& at, const ContentRegistry& content, bool dee
                     .readAgain = force ? archive : nullptr, .unfinished = &changes.m_unfinished};
     std::error_code ec;
 
-    if (m_directory.empty()) { // an archive that was opened on its own: its folder isn't part of the tree
+    if (m_directory.empty()) { // an archive or a file that was opened on its own: its folder isn't part of the tree
         if (!archive)
             return {};
         const fs::directory_entry entry(archive->diskPath(), ec);
@@ -130,7 +130,7 @@ VfsChanges Vfs::look(const VfsNode& at, const ContentRegistry& content, bool dee
         else if (force || !looksTheSame(*archive, entry))
             now = builder.addFile(fresh, entry);
         std::ranges::move(report.warnings, std::back_inserter(changes.m_warnings));
-        if (!now || now->kind() != VfsNode::Kind::Archive) { // the tree keeps what it has
+        if (!now || now->kind() != archive->kind()) { // the tree keeps what it has
             changes.m_fresh.reset();
             return changes;
         }

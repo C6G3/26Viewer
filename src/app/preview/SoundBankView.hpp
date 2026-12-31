@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../Background.hpp"
 #include "../Session.hpp"
 #include "../SoundBanks.hpp"
 
@@ -12,17 +13,20 @@
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 
 class QAudioSink;
 class QCheckBox;
 class QLabel;
-class QSlider;
 class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace viewer::app {
+
+class BusyOverlay;
+class SeekSlider;
 
 /// Plays one decoded clip through the default audio output (Qt Multimedia).
 class AudioPlayer : public QObject {
@@ -92,13 +96,21 @@ private:
     void showPlayers(QTreeWidgetItem* item, std::size_t index);
     void showContextMenu(const QPoint& pos);
     void playSelected();
+    void decodePending();
     void exportSounds();
     void updateTime();
     void updateButtons();
+    /// The popup: that a sound is being read, or how far the export is.
+    void updateBusy();
+    /// What the export button says with so many sounds selected.
+    [[nodiscard]] static QString exportText(int selected, int all);
+    /// Asks for it. What is asked for before it is known who plays the sounds is kept until then.
     void request(SoundAction action);
     [[nodiscard]] int currentSound() const;
     /// Whether this can be done with what is selected.
     [[nodiscard]] bool canDo(SoundAction action) const;
+    /// Whether that isn't known yet: nobody has said who plays the sounds.
+    [[nodiscard]] bool isOpen(SoundAction action) const;
     [[nodiscard]] QList<int> selectedSounds() const;
 
     std::shared_ptr<const BankContents> m_contents;
@@ -111,24 +123,33 @@ private:
         int place = 0; ///< How far it was scrolled.
     };
     Before m_before;
+    bool m_arePlayersKnown = false; ///< setPlayers() has come for this bank.
+    struct Wish {
+        SoundAction action;
+        QList<int> sounds;
+    };
+    std::optional<Wish> m_wish; ///< What was asked for until then.
     std::shared_ptr<Session> m_session;
     AudioPlayer* m_player;
     QFutureWatcher<Result<AudioClip>>* m_decode;
-    QFutureWatcher<QString>* m_export;
+    JobWatcher<QString>* m_export;
     int m_playingIndex = -1;
-    int m_pendingIndex = -1;
+    QString m_playingName;
+    int m_decodingIndex = -1;
+    int m_pendingIndex = -1; ///< What is to be heard next: the one being decoded, or another one by now. -1: nothing any more.
     QString m_pendingName;
 
     QLabel* m_info;
     QTreeWidget* m_list;
     QToolButton* m_play;
     QToolButton* m_stop;
-    QSlider* m_position;
+    SeekSlider* m_position;
     QLabel* m_time;
     QCheckBox* m_loop;
     QToolButton* m_exportButton;
     QToolButton* m_replaceButton;
     QTimer* m_timer;
+    BusyOverlay* m_busy;
 };
 
 } // namespace viewer::app

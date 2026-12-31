@@ -2,6 +2,7 @@
 
 #include "viewer/core/Vfs.hpp"
 
+#include <QList>
 #include <QWidget>
 
 #include <vector>
@@ -10,7 +11,6 @@ class QAction;
 class QHBoxLayout;
 class QLabel;
 class QStackedWidget;
-class QToolButton;
 class QTreeView;
 
 namespace viewer::app {
@@ -36,6 +36,8 @@ public:
     /// Something in the open folder may have come, gone or changed: brings the header and an empty list up to date
     /// (the rows follow the model). The selection and the place in the list stay.
     void refresh();
+    /// Puts buttons for these before the folder's name: back, forward and up.
+    void addNavigation(const QList<QAction*>& actions);
     /// Puts a button for `action` into the corner next to the folder's name. It is there while the action is visible.
     void addHeaderButton(QAction* action, bool withText = false);
     /// Shown above the list while no folder is set.
@@ -58,13 +60,15 @@ public:
 signals:
     /// Double-click / Enter on an item.
     void activated(const VfsNode* node);
-    /// The user picked a place in the path bar or pressed the Up button.
+    /// The user picked a place in the path bar.
     void navigateRequested(const VfsNode* folder);
     void selectionChanged();
     void contextMenuRequested(const QPoint& globalPos);
 
 private:
     void updateRoot();
+    /// The tree has changed: what is searched for is looked up in it again.
+    void searchAgain();
     void updateHeader();
     void showHeaderMenu(const QPoint& pos);
     [[nodiscard]] const VfsNode* nodeFromProxy(const QModelIndex& index) const;
@@ -78,7 +82,7 @@ private:
     QByteArray m_headerState; ///< Column layout carried across model resets.
 
     QHBoxLayout* m_titleRow;
-    QToolButton* m_up;
+    QHBoxLayout* m_navigation;
     QLabel* m_title;
     QLabel* m_path;
     BackupBanner* m_banner;

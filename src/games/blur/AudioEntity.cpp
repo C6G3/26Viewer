@@ -244,6 +244,8 @@ Result<AudioEntity> parseAudioEntity(ByteSpan data)
                     c.soundNames.push_back(field);
                 else if (*k == 'L' || *k == 'S')
                     c.links.push_back(field);
+                else if (*k == 'K')
+                    c.uses.push_back(field);
                 field += *k == 'S' ? 8 : *k == 'u' ? 2 : 4;
             }
         };

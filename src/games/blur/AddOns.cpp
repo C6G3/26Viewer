@@ -199,14 +199,13 @@ Result<Place> placeFor(const std::string& name, const AddOnTarget& to, const fs:
 /// The new one is complete: what was there under its name goes, and it takes the place.
 Result<void> finish(const Place& place, const AddOnTarget& to, const fs::path& source = {})
 {
-    std::error_code error, ignored;
+    std::error_code ignored;
     for (const fs::path& other : othersAt(place.target, to.packed, source))
         if (const std::string problem = to.replace(other); !problem.empty()) {
             fs::remove_all(place.made, ignored);
             return fail(ErrorCode::Io, "{} can't be replaced: {}", text(other.filename()), problem);
         }
-    fs::rename(place.made, place.target, error);
-    if (error) {
+    if (const std::error_code error = moveTo(place.made, place.target)) {
         fs::remove_all(place.made, ignored);
         return fail(ErrorCode::Io, "{} can't be written: {}", text(place.target.filename()), error.message());
     }
@@ -353,22 +352,9 @@ Result<AddOnFiles> readAddOn(const fs::path& place)
 
 bool isAddOnTable(const std::string& path) { return !path.contains('/') && toLower(path).ends_with(".bin"); }
 
-Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place, const AddOnFiles& changed, bool keepsOld)
+Result<void> changeAddOnFiles(const fs::path& place, const AddOnFiles& changed)
 {
     std::error_code error;
-    const auto lastOf = [](const fs::path& path) { return path.has_filename() ? path : path.parent_path(); };
-    const fs::path inGame = install.empty() ? fs::path() : fs::relative(place, install, error);
-    const fs::path root = inGame.empty() || *inGame.begin() == ".." || inGame.is_absolute() ? lastOf(place).parent_path() : install;
-    fs::path kept;
-    const auto keep = [&](const fs::path& file) -> Result<void> {
-        if (!keepsOld)
-            return {};
-        auto backup = ensureBackup(file, root);
-        if (backup && kept.empty())
-            kept = *backup;
-        return backup ? Result<void>() : std::unexpected(backup.error());
-    };
-
     if (fs::is_directory(place, error)) {
         for (const auto& [path, data] : changed.files) {
             const fs::path file = place / fs::path(std::u8string(path.begin(), path.end()));
@@ -377,14 +363,12 @@ Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place
                     return std::unexpected(written.error());
                 continue;
             }
-            if (auto done = keep(file); !done)
-                return std::unexpected(done.error());
             const ScopedWritable writable(file);
             const auto written = writable.status() ? replaceFile(file, data) : writable.status();
             if (!written)
                 return fail(written.error().code, "{} can't be written: {}", path, written.error().message);
         }
-        return kept;
+        return {};
     }
     std::vector<std::size_t> entries;
     {
@@ -398,8 +382,6 @@ Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place
             entries.push_back(static_cast<std::size_t>(entry - (*archive)->entries().begin()));
         }
     }
-    if (auto done = keep(place); !done)
-        return std::unexpected(done.error());
     const ScopedWritable writable(place);
     if (!writable.status())
         return std::unexpected(writable.status().error());
@@ -409,7 +391,7 @@ Result<fs::path> changeAddOnFiles(const fs::path& install, const fs::path& place
         if (!done)
             return std::unexpected(done.error());
     }
-    return kept;
+    return {};
 }
 
 std::string usualName(std::string_view path)

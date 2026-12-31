@@ -275,7 +275,7 @@ struct Server::State {
 
     // ---- writing ---------------------------------------------------------------------------
 
-    /// Why the archive that is or holds `f` may not be changed: it is the game's own, or has no backup.
+    /// Why the archive that is or holds `f` may not be changed: it is the game's own, say.
     Result<void> mayChange(const VfsNode& f)
     {
         const VfsNode* archive = f.kind() == VfsNode::Kind::Archive ? &f : f.container();
@@ -285,12 +285,15 @@ struct Server::State {
             return fail(ErrorCode::Unsupported, "{}", lock);
         if (const std::string warning = archive->archive()->changeWarning(); !warning.empty())
             return fail(ErrorCode::Unsupported, "{} (the tool copy_to_mods makes that copy)", warning);
-        if (findBackup(archive->diskPath(), opened.vfs().backupRoot()).empty())
-            return fail(ErrorCode::InvalidFormat,
-                        "{} has no backup yet; call the backup tool on it first (the user keeps the original that "
-                        "way), then try again",
-                        utf8(archive->diskPath().filename()));
         return {};
+    }
+
+    /// What is said after a change in `file`: a backup is the user's decision, so there may be none.
+    [[nodiscard]] std::string aboutBackup(const fs::path& file) const
+    {
+        if (!findBackup(file, opened.vfs().backupRoot()).empty())
+            return {};
+        return std::format("\nnote: {} has no backup, so this can't be undone. Tell the user; the tool backup keeps it as it is now", utf8(file.filename()));
     }
 
     /// Adds, renames or removes files in the archive that is or holds `folder`.
@@ -301,6 +304,8 @@ struct Server::State {
                         folder.virtualPath());
         if (auto ok = mayChange(folder); !ok)
             return std::unexpected(ok.error());
+        const VfsNode* archive = folder.kind() == VfsNode::Kind::Archive ? &folder : folder.container();
+        const std::string backup = archive ? aboutBackup(archive->diskPath()) : std::string();
         auto report = opened.vfs().change(folder, std::move(changes));
         if (!report)
             return std::unexpected(report.error());
@@ -308,6 +313,7 @@ struct Server::State {
             done += "\n" + file + " follows";
         for (const auto& w : report->warnings)
             done += "\nnote: " + w;
+        done += backup;
         opened.reload();
         return done;
     }
@@ -328,7 +334,7 @@ struct Server::State {
         return {node, rest};
     }
 
-    /// Writes `data` as the new contents of `f` (the archive must have a backup).
+    /// Writes `data` as the new contents of `f`.
     Result<std::string> write(const VfsNode& f, ByteSpan data)
     {
         const fs::path target = Vfs::editTarget(f);
@@ -338,11 +344,6 @@ struct Server::State {
         if (!Vfs::canReplace(f))
             return fail(ErrorCode::Unsupported, "{} can't be written (its archive format can't be changed)",
                         f.virtualPath());
-        if (findBackup(target, opened.vfs().backupRoot()).empty())
-            return fail(ErrorCode::InvalidFormat,
-                        "{} has no backup yet; call the backup tool on this file first (the user keeps the "
-                        "original that way), then try again",
-                        utf8(target.filename()));
         const std::string where = f.virtualPath();
         auto report = opened.vfs().replace(f, data);
         if (!report)
@@ -350,6 +351,7 @@ struct Server::State {
         std::string out = std::format("wrote {} ({} bytes, stored as {})", where, data.size(), report->storage);
         for (const auto& w : report->warnings)
             out += "\nnote: " + w;
+        out += aboutBackup(target);
         opened.reload(); // the tree is stale after a write
         return out;
     }
@@ -399,8 +401,8 @@ void Server::State::addTools()
                 out += std::format("Edits: {}\n",
                                    options.allowEdits ? "allowed (edit_text, replace_file, replace_picture, "
                                                         "add_files, rename, remove, new_in_archive, copy_to_mods, "
-                                                        "restore_file, backup; an archive needs a backup before "
-                                                        "it is written)"
+                                                        "restore_file, backup; nothing is backed up by itself, so "
+                                                        "ask the user before the first change in an archive)"
                                                       : "off (start the server with --allow-edits to change files)");
             if (!options.guides.empty())
                 out += "Making or changing a mod: that is the work of a team, begin with the tool team. The guide tool has "
@@ -900,8 +902,8 @@ void Server::State::addTools()
 
     add("backup", "Back up an archive",
         "Keeps a copy of the archive (or loose file) holding `path` in the game's backup folder, once — an "
-        "existing backup is the true original and is never overwritten. Needed before edit_text, replace_file or "
-        "replace_picture write to it.",
+        "existing backup is the true original and is never overwritten. restore_file needs it. An archive can be "
+        "large: make one when the user wants it.",
         schema({{"path", "string", "The archive to back up, or any file in it"}}, {"path"}), true,
         [this](const Value& a) -> Result<std::string> {
             auto f = opened.find(a["path"].asString(), true);
@@ -1231,8 +1233,7 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
     constexpr const char* kReflections = "What the car mirrors in its picture: outdoors (the usual), studio, or the full path of a panorama or a photo of a mirror ball";
     if (addOns.hasPortraits())
         add("take_addon_picture", "Take the picture of an add-on again",
-            "Draws a new picture of the add-on's car for the game's menus and puts it into the add-on, a folder or a single file. The file with the old one is "
-            "kept in the folder backup.",
+            "Draws a new picture of the add-on's car for the game's menus and puts it into the add-on, a folder or a single file, in the place of the one it has.",
             schema({{"addon", "string", "Its name (see list_addons), or a full path"},
                     {"picture", "string", kKind},
                     {"paint", "string", "The colour of the car in it, like #1db6ff. Without this: its own"},
@@ -1246,11 +1247,10 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 const auto portrait = addOns.portrait(opened.target(), place);
                 if (!portrait)
                     return std::unexpected(portrait.error());
-                const auto kept = (*portrait)->save((*portrait)->take(*style));
-                if (!kept)
-                    return std::unexpected(kept.error());
+                if (const auto done = (*portrait)->save((*portrait)->take(*style)); !done)
+                    return std::unexpected(done.error());
                 opened.reload();
-                return std::format("{} has a new picture{}", utf8(place), kept->empty() ? "" : "\nnote: the file with the old one is " + utf8(*kept));
+                return std::format("{} has a new picture", utf8(place));
             });
 
     if (addOns.hasRevs())
@@ -1396,8 +1396,8 @@ std::optional<std::string> Server::handle(std::string_view message)
                                      "one value? Do it yourself. ",
                                game ? game->info().title : "no game recognised",
                                m->options.allowEdits
-                                   ? "Edits are on: back up an archive (backup) before edit_text, replace_file or "
-                                     "replace_picture write to it, and tell the user what you changed."
+                                   ? "Edits are on. Nothing is backed up by itself: ask the user whether an archive "
+                                     "should be (backup) before the first change in it, and tell the user what you changed."
                                    : "Edits are off: the server only reads (start it with --allow-edits to change "
                                      "files)."));
         return reply(id, std::move(result));

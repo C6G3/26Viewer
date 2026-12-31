@@ -6,6 +6,7 @@
 
 #include "viewer/core/Archive.hpp"
 #include "viewer/core/Compression.hpp"
+#include "viewer/core/RandomAccessFile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -221,9 +222,7 @@ Result<void> writePak(const std::filesystem::path& target, std::span<const PakSo
         if (!out)
             return stopped(ErrorCode::Io, "writing the archive failed. Is the disk full?");
     }
-    std::error_code error;
-    std::filesystem::rename(unfinished, target, error); // (takes the place of an older one)
-    if (error)
+    if (const std::error_code error = moveTo(unfinished, target)) // (takes the place of an older one)
         return stopped(ErrorCode::Io, std::format("the archive can't be put in its place: {}", error.message()));
     return {};
 }

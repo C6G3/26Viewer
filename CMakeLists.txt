@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(26Viewer
-    VERSION 0.11.0
+    VERSION 0.12.0
     DESCRIPTION "Modular game archive viewer"
     LANGUAGES CXX)
 
@@ -25,6 +25,8 @@ set(VIEWER_GAMES "blur;gta5" CACHE STRING "Semicolon-separated list of game modu
 # ---- Dependencies ----------------------------------------------------------
 find_package(ZLIB REQUIRED)
 find_package(JPEG REQUIRED) # libjpeg-turbo
+find_package(Freetype REQUIRED) # fonts; both come with Qt
+find_package(harfbuzz CONFIG REQUIRED)
 
 # ---- Targets ---------------------------------------------------------------
 add_subdirectory(src/core)

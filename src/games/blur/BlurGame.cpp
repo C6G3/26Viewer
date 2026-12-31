@@ -14,11 +14,13 @@
 #include "Localisation.hpp"
 #include "MapBuilder.hpp"
 #include "TrackModel.hpp"
+#include "UiFontSheets.hpp"
 #include "UiFontTable.hpp"
 #include "UiLayout.hpp"
 #include "UiPack.hpp"
 #include "ModelDecoder.hpp"
 #include "PakArchive.hpp"
+#include "ParticleMesh.hpp"
 #include "Physics.hpp"
 
 #include "viewer/core/GameRegistry.hpp"
@@ -71,12 +73,14 @@ public:
         registry.addImageDecoder(std::make_shared<TextureDecoder>());
         registry.addStructureParser(std::make_shared<ChunkStructureParser>());
         registry.addMeshDecoder(std::make_shared<ModelDecoder>());
+        registry.addMeshDecoder(std::make_shared<ParticleMeshDecoder>());
         registry.addMeshDecoder(std::make_shared<LevelPhysicsDecoder>());
         registry.addMeshDecoder(std::make_shared<LevelDecoder>());
         registry.addTextureDictionary(std::make_shared<ModelTextureDictionary>());
         registry.addSkeletonDecoder(std::make_shared<SkeletonFileDecoder>());
         registry.addAnimationDecoder(std::make_shared<CycleDecoder>());
         registry.addFontDecoder(std::make_shared<PfFontDecoder>());
+        registry.addSheetFontFormat(std::make_shared<UiFontSheets>());
         registry.addTextureDictionary(std::make_shared<UiPackTextures>());
         registry.addDecompiler(std::make_shared<UiFontTableDecompiler>());
         registry.addDrawingDecoder(std::make_shared<IpfDecoder>());

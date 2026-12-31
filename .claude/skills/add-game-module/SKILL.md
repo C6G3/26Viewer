@@ -5,6 +5,9 @@ description: Step-by-step recipe for adding support for a new game to 26Viewer (
 
 # Adding a game module
 
+First the rule before all others (`CLAUDE.md`, "26Viewer stands on its own"): build what was asked for and nothing besides, change only the game's own
+files that the action is about, and connect with another program or mod only when the user asked for that one.
+
 Read `docs/ARCHITECTURE.md` first if you haven't this session. Formats should
 already be understood (see the `reverse-engineer-format` skill).
 
@@ -86,8 +89,13 @@ shared code changes are needed — `cmake/Games.cmake` generates the registratio
 1. `tests/test_<game>_*.cpp` building the format in memory (pattern: `tests/test_blur_pak.cpp`);
    add the files to `tests/CMakeLists.txt` and link `viewer_game_<game>`.
 2. `ctest --preset debug`.
-3. `26viewer-cli verify <install dir>` → 0 failures.
+3. `26viewer-cli verify <install dir>` → 0 failures. Then `26viewer-cli export <install dir> <folder> <filter>` for every kind of
+   file: count what is converted, what fails and why, and open a few with another program (skill `avoid-known-bugs`).
+   Two files that make one model: `MeshDecoder::sameAs()`.
 4. GUI screenshot via the `build-and-run` skill, light and dark.
+5. Open the largest file of each kind in the app, the first time after its start: a popup says what is loading, and the window
+   goes on answering (skills `loading-popups`, `optimize-loading`). Decoders run in the background and in several threads at once,
+   so what they keep needs a lock.
 
 ## Document
 

@@ -2,8 +2,8 @@
 
 #include "Session.hpp"
 #include "ShowroomPage.hpp"
+#include "ToolWindow.hpp"
 
-#include <QDialog>
 #include <QVariant>
 
 #include <filesystem>
@@ -23,6 +23,7 @@ class QTreeWidgetItem;
 
 namespace viewer::app {
 
+class BusyOverlay;
 class FileList;
 
 /// Turns the add-on at `place` into its other form (see changeForm) while a small window shows how it goes. Before another one
@@ -34,7 +35,7 @@ class FileList;
 /// tools, and new ones made of the game's own things. One window, kept by the main window. Games without add-ons have none.
 /// It also works with a file of such a game that is open on its own. Then the user says where the game is, which new add-ons
 /// are made with, and where they go.
-class AddOnWindow : public QDialog {
+class AddOnWindow : public ToolWindow {
     Q_OBJECT
 public:
     explicit AddOnWindow(const GameRegistry& games, QWidget* parent = nullptr);
@@ -55,6 +56,8 @@ signals:
     void changed(const std::filesystem::path& path, const std::filesystem::path& from);
     /// The user wants to see it in the main window.
     void showRequested(const std::filesystem::path& path);
+    /// One of them has a backup now.
+    void backedUp();
 
 protected:
     void changeEvent(QEvent* event) override;
@@ -79,6 +82,7 @@ private:
     void readInstall();
 
     void refreshList();
+    void showList(const std::vector<AddOn>& addOns);
     void change(const std::filesystem::path& place);
     void chooseFolder();
     void chooseFile();
@@ -91,6 +95,7 @@ private:
     void addStart(const std::filesystem::path& place);
     /// The line of one in the list. There is one of it afterwards.
     QTreeWidgetItem* addStartItem(const AddOnStart& start);
+    [[nodiscard]] QString aboutStart(const QTreeWidgetItem* item) const;
     void chooseStart(QTreeWidgetItem* item);
     void chooseStartFolder();
     void chooseStartFile();
@@ -101,10 +106,12 @@ private:
     /// Converts all files on the list. Those that are done leave it.
     void convertFiles();
     void create();
+    /// What the buttons beside the result are for. Empty: nothing.
+    void setMade(const std::filesystem::path& place);
     void showResult(const AddOnResult& result, const std::filesystem::path& from);
     void showResults(const std::vector<AddOnResult>& made, int failed);
-    /// The add-on at `path` has another picture or sound (`what`). The file with the first one is at `kept`.
-    void showSaved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept);
+    /// The add-on at `path` has another picture or sound (`what`).
+    void showSaved(const std::filesystem::path& path, const QString& what);
 
     const GameRegistry& m_games;
     std::shared_ptr<Session> m_session;
@@ -121,6 +128,8 @@ private:
     QLabel* m_where = nullptr;
     QPushButton* m_openFolder = nullptr;
     QTreeWidget* m_list = nullptr;
+    BusyOverlay* m_listBusy = nullptr;
+    int m_listRound = 0; ///< Counts how often it is read: only the last one is shown.
     QLabel* m_aboutConverting = nullptr;
     FileList* m_files = nullptr;
     QPushButton* m_remove = nullptr;
@@ -130,6 +139,7 @@ private:
     QLineEdit* m_name = nullptr;
     QLineEdit* m_search = nullptr;
     QTreeWidget* m_starts = nullptr;
+    QLineEdit* m_startShown = nullptr; ///< Which one is chosen, and where that is.
     std::vector<AddOnStart> m_ownStarts; ///< Those of addStart(), which stay when the game is read again.
     QVariant m_chosenStart;              ///< Which one was chosen before that.
     Form m_newForm;

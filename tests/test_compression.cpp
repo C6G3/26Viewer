@@ -35,6 +35,25 @@ TEST_CASE("corrupt or short streams are reported, not crashed on")
     CHECK_FALSE(compression::inflateZlib(packed, data.size())); // truncated
 }
 
+TEST_CASE("The beginning of a stream is enough to tell what is in it")
+{
+    const auto data = test::sampleData(300'000, 3);
+    for (const bool isRaw : {false, true}) {
+        const auto packed = test::deflate(data, !isRaw);
+        const auto start = compression::inflateStart(packed, 4096, isRaw);
+        REQUIRE(start);
+        REQUIRE(start->size() == 4096);
+        CHECK(std::equal(start->begin(), start->end(), data.begin()));
+        // Cut off, it is good for as much as there is.
+        const auto part = compression::inflateStart(ByteSpan(packed).first(packed.size() / 4), data.size(), isRaw);
+        REQUIRE(part);
+        CHECK(part->size() > 4096);
+        CHECK(part->size() < data.size());
+        CHECK(std::equal(part->begin(), part->end(), data.begin()));
+        CHECK(compression::inflateStart(packed, data.size() * 2, isRaw).value() == data);
+    }
+}
+
 TEST_CASE("Our compressors round-trip through our decompressors")
 {
     const auto data = test::sampleData(70'000, 7);

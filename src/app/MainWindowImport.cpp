@@ -1,10 +1,11 @@
 #include "MainWindow.hpp"
 
-#include "Exporter.hpp"
 #include "FolderView.hpp"
 #include "Icons.hpp"
 #include "ImportExportDialogs.hpp"
+#include "Importer.hpp"
 #include "MediaFiles.hpp"
+#include "NameLists.hpp"
 #include "PreviewWindow.hpp"
 #include "QtConvert.hpp"
 #include "SoundBanks.hpp"
@@ -12,6 +13,8 @@
 #include "TextureBrowser.hpp"
 #include "VfsModel.hpp"
 #include "preview/PreviewPane.hpp"
+
+#include "viewer/core/FontImport.hpp"
 
 #include <QApplication>
 #include <QEventLoop>
@@ -45,36 +48,6 @@ void rememberImportFolder(const QString& folder)
     QSettings().setValue("paths/lastImportDir", folder);
 }
 
-/// "A, B and 3 more"
-QString shortList(const QStringList& names, qsizetype most = 5)
-{
-    QString text = names.mid(0, most).join(QStringLiteral(", "));
-    if (names.size() > most)
-        text += QObject::tr(" and %n more", nullptr, static_cast<int>(names.size() - most));
-    return text;
-}
-
-QString bullets(const QStringList& lines, qsizetype most = 10)
-{
-    QString text;
-    for (const QString& line : lines.mid(0, most))
-        text += QStringLiteral("<br>• ") + line.toHtmlEscaped();
-    if (lines.size() > most)
-        text += QObject::tr("<br>… and %n more", nullptr, static_cast<int>(lines.size() - most));
-    return text;
-}
-
-MediaKind mediaFor(ImportKind kind)
-{
-    switch (kind) {
-    case ImportKind::SoundBank: return MediaKind::Sound;
-    case ImportKind::Texture:
-    case ImportKind::TextureDictionary: return MediaKind::Picture;
-    case ImportKind::None: break;
-    }
-    return MediaKind::Other;
-}
-
 } // namespace
 
 // ---- Actions ------------------------------------------------------------------------------------
@@ -87,8 +60,8 @@ void MainWindow::buildImportActions()
         chooseImport(nodes.size() == 1 ? nodes.front() : m_folderView->folder(), folder);
     };
     const QIcon icon = icons::theme(TI::DocumentOpen, QStyle::SP_DialogOpenButton);
-    const QString what = tr("Songs go into a sound bank and pictures into textures, converted into what the game needs. "
-                            "Anything else goes in as it is.");
+    const QString what = tr("Put your own files into the game. Songs, pictures and fonts are converted into what it needs. "
+                            "A file with the same name replaces the one that is there.");
     m_import.files = new QAction(icon, tr("Import &Files…"), this);
     m_import.files->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
     m_import.files->setStatusTip(what);
@@ -101,25 +74,15 @@ void MainWindow::buildImportActions()
     m_import.menu->addAction(m_import.files);
     m_import.menu->addAction(m_import.folder);
 
-    const auto button = [this](const QIcon& picture, const QString& text, const QString& tip, QMenu* menu) {
-        auto* made = new QToolButton(this);
-        made->setIcon(picture);
-        made->setText(text);
-        made->setToolTip(tip);
-        made->setStatusTip(tip);
-        made->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        made->setPopupMode(QToolButton::MenuButtonPopup);
-        made->setMenu(menu);
-        return made;
-    };
-    m_import.button = button(icon, tr("Import…"), what, m_import.menu);
+    m_import.button = new QToolButton(this);
+    m_import.button->setIcon(icon);
+    m_import.button->setText(tr("Import…"));
+    m_import.button->setToolTip(what);
+    m_import.button->setStatusTip(what);
+    m_import.button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_import.button->setPopupMode(QToolButton::MenuButtonPopup);
+    m_import.button->setMenu(m_import.menu);
     connect(m_import.button, &QToolButton::clicked, m_import.files, &QAction::trigger);
-    auto* add = new QMenu(this);
-    add->addAction(m_archiveActions.addFiles);
-    add->addAction(m_archiveActions.addFolder);
-    m_import.add = button(icons::theme(TI::ListAdd, QStyle::SP_FileIcon), tr("Add…"),
-                          tr("Put files of any kind into the open folder or archive, as they are"), add);
-    connect(m_import.add, &QToolButton::clicked, m_archiveActions.addFiles, &QAction::trigger);
 }
 
 void MainWindow::updateImportActions(bool busy, const std::vector<const VfsNode*>& nodes)
@@ -128,7 +91,6 @@ void MainWindow::updateImportActions(bool busy, const std::vector<const VfsNode*
     m_import.files->setEnabled(canImport);
     m_import.folder->setEnabled(canImport);
     m_import.button->setEnabled(canImport);
-    m_import.add->setEnabled(m_archiveActions.addFiles->isEnabled());
 }
 
 bool MainWindow::ensureEditMode()
@@ -140,16 +102,19 @@ bool MainWindow::ensureEditMode()
 
 bool MainWindow::isReadyForChange() const
 {
-    return m_session && !m_editWatcher->isRunning() && !m_loadWatcher->isRunning();
+    return m_session && !isChanging() && !m_loadWatcher->isRunning();
 }
 
 // ---- Import -------------------------------------------------------------------------------------
 
 void MainWindow::chooseImport(const VfsNode* node, bool folder, QWidget* dialogParent)
 {
-    if (!isReadyForChange() || !node)
-        return;
     QWidget* parent = dialogParent ? dialogParent : this;
+    if (!isReadyForChange() || !node) {
+        if (isChanging())
+            sayWait(parent);
+        return;
+    }
     const ImportKind kind = importKind(*m_session, *node);
     if (kind == ImportKind::None && node->isFile())
         node = node->parent();
@@ -158,11 +123,11 @@ void MainWindow::chooseImport(const VfsNode* node, bool folder, QWidget* dialogP
     if (folder) {
         if (const QString path = QFileDialog::getExistingDirectory(parent, title, lastImportFolder()); !path.isEmpty())
             picked << path;
-    } else if (kind == ImportKind::Texture) { // one is enough
-        if (const QString file = QFileDialog::getOpenFileName(parent, title, lastImportFolder(), mediaFilter(mediaFor(kind))); !file.isEmpty())
+    } else if (kind == ImportKind::Texture || kind == ImportKind::Font || kind == ImportKind::SheetFonts) { // one is enough
+        if (const QString file = QFileDialog::getOpenFileName(parent, title, lastImportFolder(), mediaFilter({mediaFor(kind)})); !file.isEmpty())
             picked << file;
     } else {
-        picked = QFileDialog::getOpenFileNames(parent, title, lastImportFolder(), mediaFilter(mediaFor(kind)));
+        picked = QFileDialog::getOpenFileNames(parent, title, lastImportFolder(), mediaFilter(importMedia(*m_session, *node)));
     }
     if (picked.isEmpty())
         return;
@@ -172,10 +137,13 @@ void MainWindow::chooseImport(const VfsNode* node, bool folder, QWidget* dialogP
 
 void MainWindow::importInto(const VfsNode* node, const QStringList& paths, QWidget* dialogParent)
 {
-    if (!isReadyForChange() || !node || paths.isEmpty())
-        return;
     QWidget* parent = dialogParent ? dialogParent : this;
-    const ImportKind kind = importKind(*m_session, *node);
+    if (!isReadyForChange() || !node || paths.isEmpty()) {
+        if (isChanging())
+            sayWait(parent);
+        return;
+    }
+    const ImportKind kind = importKind(*m_session, *node, paths);
     if (kind == ImportKind::None) {
         importIntoFolder(node->isFile() ? node->parent() : node, paths, parent);
         return;
@@ -192,8 +160,10 @@ void MainWindow::importInto(const VfsNode* node, const QStringList& paths, QWidg
         files << (QFileInfo(path).isDir() ? mediaFiles({path}, mediaFor(kind)) : QStringList{path});
     if (files.isEmpty()) {
         QMessageBox::information(parent, tr("Import"),
-                                 kind == ImportKind::SoundBank ? tr("There are no songs or other sounds in %1.").arg(first.fileName())
-                                                               : tr("There are no pictures in %1.").arg(first.fileName()));
+                                 (mediaFor(kind) == MediaKind::Sound  ? tr("There are no songs or other sounds in %1.")
+                                  : mediaFor(kind) == MediaKind::Font ? tr("There are no fonts in %1.")
+                                                                      : tr("There are no pictures in %1."))
+                                     .arg(first.fileName()));
         return;
     }
     if (const QString lock = toQString(Vfs::lockReason(*node)); !lock.isEmpty()) {
@@ -206,6 +176,8 @@ void MainWindow::importInto(const VfsNode* node, const QStringList& paths, QWidg
         importSounds(node, files, parent);
     else if (kind == ImportKind::Texture)
         importPicture(node, files, parent);
+    else if (kind == ImportKind::Font || kind == ImportKind::SheetFonts)
+        importFont(node, files, parent);
     else
         importTextures(node, files, parent);
 }
@@ -222,11 +194,15 @@ void MainWindow::importSounds(const VfsNode* node, const QStringList& files, QWi
     if (progress->isCancelled)
         return;
     const QString source = count == 1 ? QFileInfo(files.front()).fileName() : tr("%n sound file(s)", nullptr, count);
+    // He has chosen the files, and that says it all. Only what he can't know yet is worth another question: that sounds go, or that some files are no use.
+    const bool isPlain = edit && edit->replaced == 0 && edit->failed.isEmpty() && edit->notJoined.isEmpty();
     confirmSounds(node, std::move(edit),
                   {.verb = tr("Import"),
                    .text = tr("Import <b>%1</b> into <b>%2</b>?").arg(source.toHtmlEscaped(), name.toHtmlEscaped()),
                    .done = tr("Imported %1 into %2").arg(source, name),
-                   .source = source},
+                   .source = source,
+                   .facts = {},
+                   .decided = isPlain ? Decided::Yes : Decided::No},
                   parent);
 }
 
@@ -234,6 +210,8 @@ void MainWindow::changeSounds(PreviewWindow* window, SoundAction action, const Q
 {
     const VfsNode* node = window ? window->node() : nullptr;
     const auto contents = window ? window->pane()->sounds() : nullptr;
+    if (isChanging())
+        sayWait(window);
     if (!isReadyForChange() || !node || !contents || chosen.isEmpty() || importKind(*m_session, *node) != ImportKind::SoundBank)
         return;
     if (const QString lock = toQString(Vfs::lockReason(*node)); !lock.isEmpty()) {
@@ -243,7 +221,7 @@ void MainWindow::changeSounds(PreviewWindow* window, SoundAction action, const Q
     if (!ensureEditMode())
         return;
     const std::vector<std::size_t> sounds(chosen.begin(), chosen.end());
-    const std::size_t first = sounds.front();
+    const auto first = static_cast<std::size_t>(chosen.front());
     const auto nameOf = [&contents](std::size_t sound) { return toQString(contents->bank->sounds()[sound].name); };
     const QString bank = toQString(node->name()).toHtmlEscaped();
     const QString what = sounds.size() == 1 ? nameOf(first) : tr("%n sound(s)", nullptr, static_cast<int>(sounds.size()));
@@ -251,7 +229,7 @@ void MainWindow::changeSounds(PreviewWindow* window, SoundAction action, const Q
     std::function<Result<BankEdit>(const Session&, const VfsNode&)> plan;
     switch (action) {
     case SoundAction::Replace: {
-        const QString file = QFileDialog::getOpenFileName(window, tr("Replace the sound with…"), lastImportFolder(), mediaFilter(MediaKind::Sound));
+        const QString file = QFileDialog::getOpenFileName(window, tr("Replace the sound with…"), lastImportFolder(), mediaFilter({MediaKind::Sound}));
         if (file.isEmpty())
             return;
         rememberImportFolder(QFileInfo(file).absolutePath());
@@ -270,22 +248,44 @@ void MainWindow::changeSounds(PreviewWindow* window, SoundAction action, const Q
         question = {.verb = tr("Rename"),
                     .text = tr("Rename <b>%1</b> to <b>%2</b>?").arg(what.toHtmlEscaped(), name.toHtmlEscaped()),
                     .done = tr("Renamed %1 to %2").arg(what, name),
-                    .source = {}};
+                    .source = {},
+                    .facts = {},
+                    .decided = Decided::Yes};
         plan = [first, name](const Session& s, const VfsNode& n) { return planSoundRename(s, n, first, name); };
         break;
     }
     case SoundAction::Remove: {
-        const auto substitutes = askSubstitutes(window, *contents, sounds);
-        if (!substitutes)
+        // The songs of a list simply go. For anything else that the game plays, something has to come in its place.
+        std::vector<LeavingSound> leaving;
+        for (const std::size_t sound : sounds) {
+            const auto players = contents->playersOf(sound);
+            if (const auto player = std::ranges::find(players, false, &SoundPlayers::Player::isSong); player != players.end())
+                leaving.push_back({contents->bank->sounds()[sound], toQString((*player)->name)});
+        }
+        if (!leaving.empty() && contents->played->isFixed) {
+            QMessageBox::information(window, tr("Delete"), tr("%1 is played in every language, so it has to stay.").arg(toQString(leaving.front().sound.name)));
             return;
+        }
+        Substitutes substitutes;
+        if (!leaving.empty()) {
+            std::vector<SoundInfo> staying;
+            for (std::size_t i = 0; i < contents->bank->sounds().size(); ++i)
+                if (!std::ranges::contains(sounds, i))
+                    staying.push_back(contents->bank->sounds()[i]);
+            const auto answer = askSubstitutes(
+                window, leaving.size() == 1 ? tr("The game plays this sound. What should it play instead?") : tr("The game plays these sounds. What should it play instead?"),
+                leaving, staying);
+            if (!answer)
+                return;
+            substitutes = *answer;
+        }
         question = {.verb = tr("Delete"),
-                    .text = tr("Take <b>%1</b> out of <b>%2</b>?").arg(what.toHtmlEscaped(), bank),
+                    .text = tr("Delete <b>%1</b> from <b>%2</b>?").arg(what.toHtmlEscaped(), bank),
                     .done = tr("Deleted %1").arg(what),
                     .source = {}};
-        for (const auto& [sound, instead] : *substitutes)
-            if (!contents->playersOf(sound).empty())
-                question.facts << tr("instead of %1 the game plays %2").arg(nameOf(sound), instead ? nameOf(*instead) : tr("silence"));
-        plan = [substitutes](const Session& s, const VfsNode& n) { return planSoundRemoval(s, n, *substitutes); };
+        for (const auto& [sound, instead] : substitutes)
+            question.facts << tr("instead of %1 the game plays %2").arg(toQString(sound), instead ? toQString(*instead) : tr("silence"));
+        plan = [sounds, substitutes](const Session& s, const VfsNode& n) { return planSoundRemoval(s, n, sounds, substitutes); };
         break;
     }
     case SoundAction::Use: {
@@ -330,6 +330,8 @@ void MainWindow::confirmSounds(const VfsNode* node, Result<BankEdit> edit, const
         facts << tr("%n song(s) in the bank already, and staying as they are", nullptr, static_cast<int>(edit->known.size()));
     if (edit->joined > 0)
         facts << tr("%n song(s) join the game's music", nullptr, edit->joined);
+    if (edit->left > 0)
+        facts << tr("%n song(s) leave the game's music, and %1 stay in it", nullptr, edit->left).arg(edit->songs);
     QString problems;
     if (!edit->failed.isEmpty())
         problems = tr("%n file(s) couldn't be used: %1", nullptr, static_cast<int>(edit->failed.size())).arg(edit->failed.mid(0, 3).join(QStringLiteral("; ")));
@@ -347,11 +349,16 @@ void MainWindow::confirmSounds(const VfsNode* node, Result<BankEdit> edit, const
     }
     QString text = question.text;
     if (!facts.isEmpty())
-        text += QStringLiteral("<br>") + bullets(facts);
+        text += QStringLiteral("<br>") + bulletList(facts);
     if (!problems.isEmpty())
         text += QStringLiteral("<br><br>⚠ ") + problems.toHtmlEscaped();
-    makeLinkedChange(node, {.own = ownChange(*node, *edit), .along = std::move(edit->along), .toBackUp = {}, .done = question.done},
-                     {.title = question.verb, .text = text, .select = locationOf(node)}, parent);
+    QString done = question.done;
+    if (question.decided == Decided::Yes && !facts.isEmpty()) // (he hasn't been asked, so he hears of it afterwards)
+        done += QStringLiteral("  ·  ") + facts.join(QStringLiteral("  ·  "));
+    const QString location = locationOf(node);
+    const auto news = newsFor(newsForAddOns(*m_session, *node, *edit), location);
+    makeLinkedChange(node, {.own = ownChange(*node, *edit), .along = std::move(edit->along), .done = done},
+                     {.title = question.verb, .text = text, .select = location, .news = news, .decided = question.decided}, parent);
 }
 
 void MainWindow::importPicture(const VfsNode* node, const QStringList& files, QWidget* parent)
@@ -404,6 +411,70 @@ void MainWindow::importPicture(const VfsNode* node, const QStringList& files, QW
     confirmAndReplace(std::move(*plan), /*edited=*/false, parent);
 }
 
+void MainWindow::importFont(const VfsNode* node, const QStringList& files, QWidget* parent)
+{
+    const QString name = toQString(node->name());
+    if (files.size() > 1) {
+        QMessageBox::information(parent, tr("Import"), tr("Choose one font for %1, not several.").arg(name));
+        return;
+    }
+    const QString fileName = QFileInfo(files.front()).fileName();
+    const auto target = fonts::importTarget(m_session->vfs, m_session->content, *node);
+    if (!target)
+        return;
+    std::vector<std::size_t> which; // of those on the sheets
+    if (target->sheets) {
+        const auto chosen = chooseSheetFonts(parent, target->fonts, fileName);
+        if (!chosen || !isReadyForChange())
+            return;
+        which = *chosen;
+    }
+    auto session = m_session;
+    auto made = runBusy<Result<fonts::Import>>(parent, tr("Converting %1…").arg(fileName), [session, reading = session->reading, target, which, file = files.front()] {
+        return fonts::importFont(session->vfs, session->content, *target, toPath(file), which);
+    });
+    if (!made) {
+        QMessageBox::warning(parent, tr("Import"), tr("Couldn't use %1: %2").arg(fileName, toQString(made.error().message)));
+        return;
+    }
+    QStringList notes{tr("The letters get the size and the line of those that are there now.")};
+    for (const std::string& note : made->notes)
+        notes << toQString(note);
+    if (!target->sheets) {
+        auto plan = planReplaceData(*session, *target->file, std::move(made->files.front().second), fileName);
+        if (!plan) {
+            QMessageBox::warning(parent, tr("Import"), toQString(plan.error().message));
+            return;
+        }
+        plan->notes = notes;
+        confirmAndReplace(std::move(*plan), /*edited=*/false, parent);
+        return;
+    }
+
+    // The table and the sheets change together.
+    const VfsNode* folder = target->file->parent();
+    if (!canAddTo(*session, *folder)) {
+        const QString lock = toQString(Vfs::lockReason(*folder));
+        QMessageBox::information(parent, tr("Import"), lock.isEmpty() ? tr("Files can't be put into %1.").arg(toQString(folder->name())) : lock + QLatin1Char('.'));
+        return;
+    }
+    if (!settleOriginal(node, parent))
+        return;
+    QStringList fonts, written;
+    for (const std::size_t index : which)
+        fonts << toQString(target->fonts[index].name).toHtmlEscaped();
+    ArchivePlan plan{.folder = folder, .sources = {}, .changes = {}, .done = tr("Imported %1 into %2").arg(fileName, name)};
+    for (auto& [file, contents] : made->files) {
+        written << toQString(file->name());
+        plan.changes.push_back({.kind = ArchiveChange::Kind::Write, .path = file->name(), .name = {}, .data = std::move(contents)});
+    }
+    notes << tr("%1 get new contents.").arg(written.join(tr(" and ")));
+    if (confirmArchiveChange(plan, tr("Import"),
+                             tr("Draw the letters of <b>%1</b> anew as <b>%2</b>?").arg(fonts.join(QStringLiteral(", ")), fileName.toHtmlEscaped()) + QStringLiteral("<br>") + bulletList(notes, 20),
+                             tr("Import"), parent))
+        startEdit(tr("Writing %1…").arg(name), locationOf(node), startArchiveChange(m_session, std::move(plan)), parent);
+}
+
 void MainWindow::importTextures(const VfsNode* node, const QStringList& files, QWidget* parent)
 {
     const QString source = files.size() == 1 ? QFileInfo(files.front()).fileName() : tr("%n picture(s)", nullptr, static_cast<int>(files.size()));
@@ -417,6 +488,24 @@ void MainWindow::importIntoFolder(const VfsNode* folder, const QStringList& path
 {
     if (!isReadyForChange() || !folder)
         return;
+    // A folder laid out like this one, say a copy that was taken out of it: its files take the places of those with the same names.
+    if (paths.size() == 1 && QFileInfo(paths.front()).isDir()) {
+        auto batch = runBusy<BatchReplace>(parent, tr("Comparing the folders…"), [folder, session = m_session, reading = m_session->reading, path = toPath(paths.front())] {
+            return planBatchReplace(*folder, path);
+        });
+        if (!batch.items.empty()) {
+            if (ensureEditMode())
+                replaceMatching(folder, paths.front(), std::move(batch), parent);
+            return;
+        }
+    }
+    convertIntoFolder(folder, paths, parent);
+}
+
+void MainWindow::convertIntoFolder(const VfsNode* folder, const QStringList& paths, QWidget* parent, bool isRest)
+{
+    if (!isReadyForChange() || !folder)
+        return;
     const QString where = m_model->isRoot(folder) ? m_session->title() : toQString(folder->name());
     if (!canAddTo(*m_session, *folder)) {
         const QString lock = toQString(Vfs::lockReason(*folder));
@@ -426,15 +515,25 @@ void MainWindow::importIntoFolder(const VfsNode* folder, const QStringList& path
     if (!ensureEditMode())
         return;
     FolderImport result;
-    if (!mediaFiles(paths, MediaKind::Picture).isEmpty()) {
+    if (std::ranges::any_of(paths, [](const QString& path) { return hasMedia(path, MediaKind::Picture) || hasMedia(path, MediaKind::Font); })) {
         const auto progress = std::make_shared<Progress>();
         auto session = m_session;
-        result = runBusy<FolderImport>(parent, tr("Converting pictures for %1…").arg(where),
+        result = runBusy<FolderImport>(parent, tr("Converting files for %1…").arg(where),
                                        [session, reading = session->reading, folder, paths, progress] { return planFolderImport(*session, *folder, paths, *progress); },
                                        progress);
         if (progress->isCancelled)
             return;
     }
+    if (!archiveOf(*folder) && !result.changes.empty()) // (addToFolder says it by itself)
+        result.asTheyAre.removeIf([&](const QString& path) {
+            const QString name = QFileInfo(path).fileName();
+            if (!folder->child(name.toStdString()))
+                return false;
+            result.failed << tr("%1: there is one here already. Use Replace for it.").arg(name);
+            return true;
+        });
+    if (result.changes.empty() && isRest)
+        return; // the files with the same names were all there was
     if (result.changes.empty()) {
         if (result.failed.isEmpty())
             addToFolder(folder, paths); // nothing here can be made of them: as they are
@@ -445,13 +544,13 @@ void MainWindow::importIntoFolder(const VfsNode* folder, const QStringList& path
     if (!settleOriginal(folder, parent))
         return;
     const int count = static_cast<int>(result.changes.size());
-    QString text = tr("Import <b>%n picture(s)</b> into <b>%1</b>?", nullptr, count).arg(where.toHtmlEscaped());
+    QString text = tr("Import <b>%n file(s)</b> into <b>%1</b>?", nullptr, count).arg(where.toHtmlEscaped());
     const auto section = [&text](const QString& title, const QStringList& lines) {
         if (!lines.isEmpty())
-            text += QStringLiteral("<br><br>") + title + bullets(lines);
+            text += QStringLiteral("<br><br>") + title + bulletList(lines);
     };
-    section(tr("Textures that get other pixels:"), result.replaced);
-    section(tr("New textures:"), result.added);
+    section(tr("These get new contents:"), result.replaced);
+    section(tr("These are new:"), result.added);
     QStringList plain;
     for (const QString& path : result.asTheyAre)
         plain << QFileInfo(path).fileName();
@@ -459,16 +558,15 @@ void MainWindow::importIntoFolder(const VfsNode* folder, const QStringList& path
     section(tr("Please note:"), result.notes);
     section(tr("⚠ Couldn't be used:"), result.failed);
     if (result.leftOut > 0)
-        text += QStringLiteral("<br><br>") + tr("%n file(s) of the folder have no counterpart here and are left out. Add puts files in as they are.", nullptr, result.leftOut);
-    const auto backup = confirmArchiveChange(folder, tr("Import"), text, tr("Import"), parent);
-    if (!backup)
-        return;
-    ArchivePlan plan{.folder = folder, .sources = {}, .changes = std::move(result.changes), .done = tr("Imported %n picture(s) into %1", nullptr, count).arg(where), .backupFirst = *backup};
+        text += QStringLiteral("<br><br>") + tr("%n file(s) of the folder have no counterpart here and are left out. Add Files puts them in as they are.", nullptr, result.leftOut);
+    ArchivePlan plan{.folder = folder, .sources = {}, .changes = std::move(result.changes), .done = tr("Imported %n file(s) into %1", nullptr, count).arg(where)};
     for (const QString& path : result.asTheyAre)
         plan.sources.push_back(toPath(path));
+    if (!confirmArchiveChange(plan, tr("Import"), text, tr("Import"), parent))
+        return;
     const QString location = locationOf(folder);
     const QString select = count == 1 ? location + QLatin1Char('/') + toQString(plan.changes.front().path) : location;
-    startEdit(tr("Writing %n texture(s)…", nullptr, count), select, startArchiveChange(m_session, std::move(plan)));
+    startEdit(tr("Writing %n file(s)…", nullptr, count), select, startArchiveChange(m_session, std::move(plan)), parent);
 }
 
 // ---- Files with several textures ------------------------------------------------------------------
@@ -476,13 +574,15 @@ void MainWindow::importIntoFolder(const VfsNode* folder, const QStringList& path
 void MainWindow::replaceTexture(PreviewWindow* window, int index, QString file)
 {
     const VfsNode* node = window ? window->node() : nullptr;
+    if (isChanging())
+        sayWait(window);
     if (!isReadyForChange() || !node || index < 0)
         return;
     QWidget* parent = window->textureBrowser() ? static_cast<QWidget*>(window->textureBrowser()) : window;
     if (!textureDictionary(*m_session, *node) || !ensureEditMode())
         return;
     if (file.isEmpty()) {
-        file = QFileDialog::getOpenFileName(parent, tr("Replace the texture with…"), lastImportFolder(), mediaFilter(MediaKind::Picture));
+        file = QFileDialog::getOpenFileName(parent, tr("Replace the texture with…"), lastImportFolder(), mediaFilter({MediaKind::Picture}));
         if (file.isEmpty())
             return;
         rememberImportFolder(QFileInfo(file).absolutePath());
@@ -503,9 +603,11 @@ void MainWindow::replaceTexture(PreviewWindow* window, int index, QString file)
 }
 
 void MainWindow::changeTextures(PreviewWindow* window, const QString& note,
-                                std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change)
+                                std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change, Decided decided)
 {
     const VfsNode* node = window ? window->node() : nullptr;
+    if (isChanging())
+        sayWait(window);
     if (!isReadyForChange() || !node || !ensureEditMode())
         return;
     QWidget* parent = window->textureBrowser() ? static_cast<QWidget*>(window->textureBrowser()) : window;
@@ -515,11 +617,11 @@ void MainWindow::changeTextures(PreviewWindow* window, const QString& note,
         [session, reading = session->reading, node, change = std::move(change)] { return change(*session, *node); });
     if (result && !note.isEmpty())
         result->notes.prepend(note);
-    confirmDictionaryImport(node, std::move(result), {}, parent);
+    confirmDictionaryImport(node, std::move(result), {}, parent, decided);
 }
 
 void MainWindow::confirmDictionaryImport(const VfsNode* node, Result<DictionaryImport> result, const QString& source,
-                                         QWidget* parent)
+                                         QWidget* parent, Decided decided)
 {
     if (!result) {
         QMessageBox::warning(parent, tr("Textures"), toQString(result.error().message));
@@ -548,7 +650,7 @@ void MainWindow::confirmDictionaryImport(const VfsNode* node, Result<DictionaryI
         problems << tr("%n picture(s) couldn't be used: %1", nullptr, static_cast<int>(result->failed.size()))
                         .arg(result->failed.mid(0, 3).join(QStringLiteral("; ")));
     plan->warning = problems.join(QStringLiteral(" "));
-    confirmAndReplace(std::move(*plan), /*edited=*/source.isEmpty() || result->added > 0, parent);
+    confirmAndReplace(std::move(*plan), /*edited=*/source.isEmpty() || result->added > 0, parent, decided);
 }
 
 // ---- Files that are dropped somewhere -------------------------------------------------------------
@@ -570,7 +672,7 @@ MainWindow::Drop MainWindow::dropOn(const VfsNode* node, const VfsNode* folder, 
             }
     }
     const Drop open{Action::Open, nullptr, tr("Drop to open %1").arg(first.fileName())};
-    if (!m_session || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
+    if (!m_session || isChanging() || m_loadWatcher->isRunning())
         return files.size() == 1 ? open : Drop{};
 
     if (node && node->isFile()) {
@@ -584,7 +686,7 @@ MainWindow::Drop MainWindow::dropOn(const VfsNode* node, const VfsNode* folder, 
         }
         if (m_dragged.node != node) {
             m_dragged.node = node;
-            m_dragged.kind = importKind(*m_session, *node);
+            m_dragged.kind = importKind(*m_session, *node, files);
             m_dragged.isWelcome = m_dragged.kind != ImportKind::None
                                   && std::ranges::all_of(files, [media = mediaFor(m_dragged.kind)](const QString& file) { return hasMedia(file, media); });
         }
@@ -595,14 +697,17 @@ MainWindow::Drop MainWindow::dropOn(const VfsNode* node, const VfsNode* folder, 
             if (m_dragged.isWelcome)
                 return {Action::Import, node, tr("Drop to import into %1").arg(name)};
             return {Action::Refuse, node,
-                    m_dragged.kind == ImportKind::SoundBank ? tr("Only songs and other sounds go into %1").arg(name) : tr("Only pictures go into %1").arg(name)};
+                    (mediaFor(m_dragged.kind) == MediaKind::Sound  ? tr("Only songs and other sounds go into %1")
+                     : mediaFor(m_dragged.kind) == MediaKind::Font ? tr("Only fonts go into %1")
+                                                                   : tr("Only pictures go into %1"))
+                        .arg(name)};
         }
         // Any other file: into the folder around it, unless it is something to look at.
         if (!m_dragged.canOpen && (!folder || !Vfs::canChange(*folder)))
             return {Action::Refuse, node,
                     !lock.isEmpty() ? lock : tr("Can't drop a .%1 file onto %2 (needs .%3)").arg(first.suffix(), name, extension)};
     }
-    // An archive takes everything, as it is. (Files for a folder on the disk are Explorer's business.)
+    // An archive takes everything. (Files for a folder on the disk are Explorer's business.)
     if (folder && Vfs::canChange(*folder) && (m_editMode || !m_dragged.canOpen))
         return {Action::Add, folder, tr("Drop to add to %1").arg(toQString(folder->name()))};
     return files.size() == 1 ? open : Drop{};
@@ -623,7 +728,10 @@ void MainWindow::finishDrop(const Drop& drop, const QStringList& files, QWidget*
             break;
         case Drop::Action::Import: importInto(drop.node, files, parent); break;
         case Drop::Action::Add:
-            if (ensureEditMode())
+            // Pictures and fonts become those of the game, where there are some; folders go in with everything they hold.
+            if (std::ranges::none_of(files, [](const QString& file) { return QFileInfo(file).isDir(); }))
+                importIntoFolder(drop.node, files, parent);
+            else if (ensureEditMode())
                 addToFolder(drop.node, files);
             break;
         case Drop::Action::Refuse: QMessageBox::information(parent, tr("Import"), drop.text); break;

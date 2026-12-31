@@ -216,6 +216,7 @@ public:
     void addSkeletonDecoder(std::shared_ptr<const SkeletonDecoder> decoder);
     void addAnimationDecoder(std::shared_ptr<const AnimationDecoder> decoder);
     void addFontDecoder(std::shared_ptr<const FontDecoder> decoder);
+    void addSheetFontFormat(std::shared_ptr<const SheetFontFormat> format);
     void addDrawingDecoder(std::shared_ptr<const DrawingDecoder> decoder);
     void addHashTool(std::shared_ptr<const HashTool> tool);
     void addListKeeper(std::shared_ptr<const ListKeeper> keeper);
@@ -233,6 +234,7 @@ public:
     [[nodiscard]] const SkeletonDecoder* findSkeletonDecoder(std::string_view extension, ByteSpan data) const;
     [[nodiscard]] const AnimationDecoder* findAnimationDecoder(std::string_view extension, ByteSpan data) const;
     [[nodiscard]] const FontDecoder* findFontDecoder(std::string_view extension, ByteSpan data) const;
+    [[nodiscard]] const SheetFontFormat* findSheetFontFormat(std::string_view extension, ByteSpan table) const;
     [[nodiscard]] const DrawingDecoder* findDrawingDecoder(std::string_view extension, ByteSpan data) const;
 
     [[nodiscard]] const auto& archiveFormats() const noexcept { return m_archiveFormats; }
@@ -264,6 +266,7 @@ private:
     std::vector<std::shared_ptr<const SkeletonDecoder>> m_skeletonDecoders;
     std::vector<std::shared_ptr<const AnimationDecoder>> m_animationDecoders;
     std::vector<std::shared_ptr<const FontDecoder>> m_fontDecoders;
+    std::vector<std::shared_ptr<const SheetFontFormat>> m_sheetFontFormats;
     std::shared_ptr<const HashTool> m_hashTool;
     std::vector<std::shared_ptr<const DrawingDecoder>> m_drawingDecoders;
     std::vector<std::shared_ptr<const ListKeeper>> m_listKeepers;

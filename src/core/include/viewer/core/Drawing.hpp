@@ -3,7 +3,10 @@
 #include "viewer/core/Bytes.hpp"
 #include "viewer/core/Error.hpp"
 
+#include "viewer/core/Image.hpp"
+
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,6 +36,16 @@ struct Drawing {
     std::vector<Label> labels;
     std::vector<std::string> notes;
 };
+
+namespace drawing {
+
+/// The drawing as an .svg file, which browsers and drawing programs open: still shapes that can be made as large as you like.
+[[nodiscard]] std::string toSvg(const Drawing& drawing);
+
+/// The drawing as a picture on a see-through background, its longer side `pixels` long. Without the captions.
+[[nodiscard]] Image toImage(const Drawing& drawing, std::uint32_t pixels);
+
+} // namespace drawing
 
 /// Reads a vector drawing file.
 class DrawingDecoder {

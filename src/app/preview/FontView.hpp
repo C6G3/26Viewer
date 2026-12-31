@@ -52,6 +52,7 @@ public:
 
 private:
     QLabel* m_info;
+    QLabel* m_notes; ///< What the file can't show, if anything.
     QLineEdit* m_sample;
     QScrollArea* m_scroll;
     FontCanvas* m_canvas;

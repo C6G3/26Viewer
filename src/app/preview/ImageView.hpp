@@ -54,8 +54,8 @@ class ImageView : public QWidget {
 public:
     explicit ImageView(QWidget* parent = nullptr);
 
-    /// `name` (the file's) suggests the PNG file name. With `keepView`, zoom and place stay as they are: the same
-    /// file, read again.
+    /// `name` is what a file with it is called, without an extension. With `keepView`, zoom and place stay as they are:
+    /// the same file, read again.
     void setImage(const QImage& image, const QString& info, const QString& name = {}, bool keepView = false);
     /// Offers the texture's stored mip levels and layers (call after
     /// setImage; each is decoded when picked).
@@ -83,6 +83,7 @@ private:
     QImage m_image; ///< The level shown.
     std::shared_ptr<const image::Surfaces> m_surfaces;
     QString m_name;
+    QString m_about; ///< Its size and format.
 };
 
 } // namespace viewer::app

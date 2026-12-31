@@ -2,8 +2,10 @@
 
 #include "BackupBanner.hpp"
 #include "Background.hpp"
+#include "BusyOverlay.hpp"
 #include "FolderView.hpp"
 #include "Icons.hpp"
+#include "NameLists.hpp"
 #include "QtConvert.hpp"
 #include "SettingsDialog.hpp"
 #include "SoundBanks.hpp"
@@ -13,6 +15,7 @@
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -44,18 +47,6 @@ QString sizeOnDisk(const std::filesystem::path& file)
     std::error_code ec;
     const auto bytes = std::filesystem::file_size(file, ec);
     return ec ? QString() : QLocale().formattedDataSize(static_cast<qint64>(bytes), 1, QLocale::DataSizeTraditionalFormat);
-}
-
-/// `names` as a list for a message, the first few of them.
-QString bulletList(const QStringList& names)
-{
-    constexpr int kShown = 8;
-    QString text;
-    for (const QString& name : names.mid(0, kShown))
-        text += QStringLiteral("<br>• ") + name.toHtmlEscaped();
-    if (names.size() > kShown)
-        text += QObject::tr("<br>… and %n more", nullptr, static_cast<int>(names.size()) - kShown);
-    return text;
 }
 
 /// Files that a dragged or picked file or folder consists of.
@@ -172,15 +163,26 @@ void MainWindow::updateArchiveActions(bool busy, const std::vector<const VfsNode
     a.saveArchive->setEnabled(isArchive);
 }
 
-void MainWindow::startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job)
+void MainWindow::startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job, QWidget* asked)
 {
+    m_editAsked = asked ? asked->window() : this;
+    BusyOverlay::of(m_editAsked).start(message);
     m_pendingSelect = select;
-    m_statusLabel->setText(message);
-    m_progress->setRange(0, 0);
-    m_progress->show();
-    QApplication::setOverrideCursor(Qt::BusyCursor);
     m_editWatcher->setFuture(job);
+    m_editPace.start();
     updateActions();
+}
+
+/// What takes longer than a moment says how far it is. (Before the first piece is written nobody knows how much it is.)
+void MainWindow::showEditPace()
+{
+    constexpr std::uint64_t kWorthIt = 8u << 20;
+    const std::uint64_t all = editProgress().total, done = std::min<std::uint64_t>(editProgress().done, all);
+    if (!m_editAsked || all < kWorthIt)
+        return;
+    const auto megabytes = [](std::uint64_t bytes) { return QLocale().toString(static_cast<qulonglong>((bytes + 500'000) / 1'000'000)); };
+    const double share = static_cast<double>(done) / static_cast<double>(all);
+    BusyOverlay::of(m_editAsked).setShare(share, tr("%1 of %2 MB (%3 %)").arg(megabytes(done), megabytes(all)).arg(static_cast<int>(share * 100)));
 }
 
 // ---- The game's own archives ----------------------------------------------------------------------
@@ -211,7 +213,7 @@ void MainWindow::goToModCopy(const VfsNode* node, QWidget* asked)
 {
     const VfsNode* archive = m_session && node ? archiveOf(*node) : nullptr;
     const std::filesystem::path copy = archive ? modCopyOf(*archive) : std::filesystem::path{};
-    if (copy.empty() || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
+    if (copy.empty() || isChanging() || m_loadWatcher->isRunning())
         return;
     // The same place inside the copy.
     const VfsNode* onDisk = archive;
@@ -288,53 +290,46 @@ bool MainWindow::settleOriginal(const VfsNode* node, QWidget* parent)
     return false;
 }
 
-std::optional<std::vector<std::filesystem::path>> MainWindow::confirmChanges(const std::vector<std::filesystem::path>& files, const QString& title,
-                                                                             const QString& question, const QString& verb, QWidget* parent)
+bool MainWindow::askToChange(QMessageBox& box, const QString& question, const QString& verb, const std::vector<std::filesystem::path>& files, Decided decided)
 {
-    std::vector<std::filesystem::path> unsafe;
-    QStringList backups, names;
-    for (const std::filesystem::path& file : files) {
-        if (const auto backup = findBackup(file, m_session->vfs.backupRoot()); !backup.empty()) {
-            backups << backupDisplayName(*m_session, backup);
-        } else {
-            unsafe.push_back(file);
-            names << placeName(file);
-        }
-    }
-    QMessageBox box(QMessageBox::Question, title, QString(), QMessageBox::Cancel, parent ? parent : this);
+    AppSettings settings = AppSettings::load();
+    QStringList names; // of what has no backup
+    if (settings.backupReminder)
+        for (const std::filesystem::path& file : files)
+            if (!hasBackup(*m_session, file))
+                names << placeName(file);
+    if (decided == Decided::Yes && names.isEmpty())
+        return true;
     QString text = question;
-    QPushButton* go = nullptr;
-    QPushButton* backupAndGo = nullptr;
-    if (unsafe.empty()) {
-        if (backups.size() == 1)
-            text += tr("<br><br>The original is backed up in %1.").arg(backups.front().toHtmlEscaped());
-        else if (!backups.isEmpty())
-            text += tr("<br><br>The originals of these files are backed up.");
-        go = box.addButton(verb, QMessageBox::AcceptRole);
-    } else {
-        box.setIcon(QMessageBox::Warning);
-        text += (names.size() == 1 ? tr("<br><br><b style='color:#C42B1C'>%1 is not backed up — this change can't be undone.</b>")
-                                   : tr("<br><br><b style='color:#C42B1C'>These are not backed up, so that the change can't be undone: %1</b>"))
-                    .arg(names.join(QStringLiteral(", ")).toHtmlEscaped());
-        backupAndGo = box.addButton(tr("Back Up && %1").arg(verb), QMessageBox::AcceptRole);
-        go = box.addButton(tr("%1 Without Backup").arg(verb), QMessageBox::DestructiveRole);
+    if (!names.isEmpty()) {
+        text += QStringLiteral("<br><br><span style='color:#C42B1C'>⚠ ")
+                + (names.size() == 1 ? tr("%1 is not backed up, so you can't undo this change.") : tr("These are not backed up, so you can't undo this change: %1."))
+                      .arg(shortList(names, 3).toHtmlEscaped())
+                + QStringLiteral("</span><br>") + tr("Back Up Now in the red banner makes a backup.");
+        box.setCheckBox(new QCheckBox(tr("Do not show this backup reminder again"), &box));
     }
     box.setText(text);
-    box.setDefaultButton(backupAndGo ? backupAndGo : go);
+    QPushButton* go = box.addButton(verb, QMessageBox::AcceptRole);
+    if (!box.defaultButton())
+        box.setDefaultButton(go);
     box.exec();
-    if (backupAndGo && box.clickedButton() == backupAndGo)
-        return unsafe;
-    if (box.clickedButton() == go)
-        return std::vector<std::filesystem::path>{};
-    return std::nullopt;
+    if (box.checkBox() && box.checkBox()->isChecked()) {
+        settings.backupReminder = false;
+        settings.save();
+    }
+    return box.clickedButton() == go;
 }
 
-std::optional<bool> MainWindow::confirmArchiveChange(const VfsNode* node, const QString& title, const QString& question,
-                                                     const QString& verb, QWidget* parent)
+bool MainWindow::confirmChanges(const std::vector<std::filesystem::path>& files, const QString& title, const QString& question, const QString& verb, QWidget* parent,
+                                Decided decided)
 {
-    const VfsNode* archive = archiveOf(*node);
-    const auto toBackUp = confirmChanges(archive ? std::vector{archive->diskPath()} : std::vector<std::filesystem::path>{}, title, question, verb, parent);
-    return toBackUp ? std::optional(!toBackUp->empty()) : std::nullopt;
+    QMessageBox box(QMessageBox::Question, title, QString(), QMessageBox::Cancel, parent ? parent : this);
+    return askToChange(box, question, verb, files, decided);
+}
+
+bool MainWindow::confirmArchiveChange(const ArchivePlan& plan, const QString& title, const QString& question, const QString& verb, QWidget* parent, Decided decided)
+{
+    return confirmChanges(writtenBy(*m_session, plan), title, question, verb, parent, decided);
 }
 
 QString MainWindow::placeName(const std::filesystem::path& place) const
@@ -360,11 +355,12 @@ void MainWindow::makeLinkedChange(const VfsNode* node, LinkedChange change, cons
     QString text = question.text;
     if (!others.isEmpty())
         text += tr("<br><br>What follows:") + bulletList(others);
-    auto toBackUp = confirmChanges(writtenBy(change), question.title, text, question.title, parent);
-    if (!toBackUp)
+    if (!confirmChanges(writtenBy(change), question.title, text, question.title, parent, question.decided))
         return;
-    change.toBackUp = std::move(*toBackUp);
-    startEdit(tr("Writing %1…").arg(toQString(node->name())), question.select, startLinkedChange(m_session, std::move(change)));
+    if (question.decided == Decided::Yes && !others.isEmpty()) // (he may not have seen it)
+        change.done += QStringLiteral("  ·  ") + tr("with it: %1").arg(shortList(others, 2));
+    m_newsForAddOns = question.news;
+    startEdit(tr("Writing %1…").arg(toQString(node->name())), question.select, startLinkedChange(m_session, std::move(change)), parent);
 }
 
 // ---- Adding ---------------------------------------------------------------------------------------
@@ -402,10 +398,10 @@ void MainWindow::addFiles(bool folder)
 
 void MainWindow::addToFolder(const VfsNode* folder, const QStringList& paths)
 {
-    if (!m_session || !folder || !m_editMode || !canAddTo(*m_session, *folder) || m_editWatcher->isRunning()
+    if (!m_session || !folder || !m_editMode || !canAddTo(*m_session, *folder) || isChanging()
         || m_loadWatcher->isRunning() || !settleOriginal(folder, this))
         return;
-    ArchivePlan plan{.folder = folder, .sources = {}, .changes = {}, .done = {}, .backupFirst = false};
+    ArchivePlan plan{.folder = folder, .sources = {}, .changes = {}, .done = {}};
     QStringList names;
     QStringList there;
     int count = 0;
@@ -429,10 +425,8 @@ void MainWindow::addToFolder(const VfsNode* folder, const QStringList& paths)
                        + QStringLiteral("<br>") + bulletList(names);
     if (!there.isEmpty())
         question += tr("<br><br>⚠ Already here, so the new ones take their place:") + bulletList(there);
-    const auto backup = confirmArchiveChange(folder, tr("Add Files"), question, tr("Add"));
-    if (!backup)
+    if (!confirmArchiveChange(plan, tr("Add Files"), question, tr("Add")))
         return;
-    plan.backupFirst = *backup;
     plan.done = tr("Added %n file(s) to %1", nullptr, count).arg(where);
     // One new file: show it selected afterwards.
     const QString location = locationOf(folder);
@@ -445,7 +439,7 @@ void MainWindow::addToFolder(const VfsNode* folder, const QStringList& paths)
 void MainWindow::makeNew(bool archive)
 {
     const VfsNode* folder = addTarget();
-    if (!folder || m_editWatcher->isRunning() || !settleOriginal(folder, this))
+    if (!folder || isChanging() || !settleOriginal(folder, this))
         return;
     ArchiveChange change{.kind = ArchiveChange::Kind::AddFolder, .path = {}, .name = {}, .data = {}};
     QString extension;
@@ -474,17 +468,13 @@ void MainWindow::makeNew(bool archive)
             break;
         QMessageBox::information(this, title, problem);
     }
-    const auto backup =
-        archiveOf(*folder) ? confirmArchiveChange(folder, title,
-                                                  tr("Make <b>%1</b> in <b>%2</b>?")
-                                                      .arg(name.toHtmlEscaped(), toQString(folder->name()).toHtmlEscaped()),
-                                                  tr("Make"))
-                           : std::optional(false);
-    if (!backup)
-        return;
     change.path = name.toStdString();
-    ArchivePlan plan{.folder = folder, .sources = {}, .changes = {}, .done = tr("Made %1").arg(name), .backupFirst = *backup};
+    ArchivePlan plan{.folder = folder, .sources = {}, .changes = {}, .done = tr("Made %1").arg(name)};
     plan.changes.push_back(std::move(change));
+    if (archiveOf(*folder)
+        && !confirmArchiveChange(plan, title, tr("Make <b>%1</b> in <b>%2</b>?").arg(name.toHtmlEscaped(), toQString(folder->name()).toHtmlEscaped()), tr("Make"), this,
+                                 Decided::Yes))
+        return;
     const QString location = locationOf(folder);
     startEdit(tr("Making %1…").arg(name), location.isEmpty() ? name : location + QLatin1Char('/') + name,
               startArchiveChange(m_session, std::move(plan)));
@@ -495,7 +485,7 @@ void MainWindow::makeNew(bool archive)
 void MainWindow::renameSelected()
 {
     const auto nodes = selectedNodes();
-    if (!m_session || !m_editMode || nodes.size() != 1 || !canRename(*nodes.front()) || m_editWatcher->isRunning()
+    if (!m_session || !m_editMode || nodes.size() != 1 || !canRename(*nodes.front()) || isChanging()
         || m_loadWatcher->isRunning() || !settleOriginal(nodes.front(), this))
         return;
     const VfsNode* node = nodes.front();
@@ -525,17 +515,13 @@ void MainWindow::renameSelected()
         return;
     }
     QString question = tr("Rename <b>%1</b> to <b>%2</b>?").arg(oldName.toHtmlEscaped(), name.toHtmlEscaped());
-    if (node->isFile() && QFileInfo(name).suffix().compare(QFileInfo(oldName).suffix(), Qt::CaseInsensitive) != 0)
+    const bool isOtherType = node->isFile() && QFileInfo(name).suffix().compare(QFileInfo(oldName).suffix(), Qt::CaseInsensitive) != 0;
+    if (isOtherType)
         question += tr("<br><br>⚠ The file gets another extension: the game may not know what to do with it.");
-    const auto backup = confirmArchiveChange(node, tr("Rename"), question, tr("Rename"));
-    if (!backup)
-        return;
-    ArchivePlan plan{.folder = node->parent(),
-                     .sources = {},
-                     .changes = {},
-                     .done = tr("Renamed %1 to %2").arg(oldName, name),
-                     .backupFirst = *backup};
+    ArchivePlan plan{.folder = node->parent(), .sources = {}, .changes = {}, .done = tr("Renamed %1 to %2").arg(oldName, name)};
     plan.changes.push_back(Vfs::renaming(*node, name.toStdString()));
+    if (!confirmArchiveChange(plan, tr("Rename"), question, tr("Rename"), this, isOtherType ? Decided::No : Decided::Yes))
+        return;
     startEdit(tr("Renaming %1…").arg(oldName), locationOf(node->parent()) + QLatin1Char('/') + name,
               startArchiveChange(m_session, std::move(plan)));
 }
@@ -550,20 +536,23 @@ void MainWindow::renameBank(const VfsNode* node, const QString& name)
         QMessageBox::warning(this, tr("Rename"), toQString(rename.error().message));
         return;
     }
-    makeLinkedChange(node, {.own = std::move(rename->own), .along = std::move(rename->along), .toBackUp = {}, .done = tr("Renamed %1 to %2").arg(before, name)},
+    const QString location = locationOf(node->parent()) + QLatin1Char('/') + name;
+    makeLinkedChange(node, {.own = std::move(rename->own), .along = std::move(rename->along), .done = tr("Renamed %1 to %2").arg(before, name)},
                      {.title = tr("Rename"),
                       .text = tr("Rename <b>%1</b> to <b>%2</b>?").arg(before.toHtmlEscaped(), name.toHtmlEscaped()),
-                      .select = locationOf(node->parent()) + QLatin1Char('/') + name},
+                      .select = location,
+                      .news = newsFor(newsForAddOns(*m_session, *node, name), location),
+                      .decided = Decided::Yes},
                      this);
 }
 
 void MainWindow::deleteSelected()
 {
     const auto nodes = selectedNodes();
-    if (!m_session || !m_editMode || nodes.empty() || m_editWatcher->isRunning() || m_loadWatcher->isRunning()
+    if (!m_session || !m_editMode || nodes.empty() || isChanging() || m_loadWatcher->isRunning()
         || !std::ranges::all_of(nodes, [](const VfsNode* node) { return canRename(*node); }))
         return;
-    // Search results can lie in several archives; each has its own backup, so one at a time.
+    // Search results can lie in several archives: one at a time.
     const VfsNode* archive = nodes.front()->container();
     if (!std::ranges::all_of(nodes, [archive](const VfsNode* node) { return node->container() == archive; })) {
         QMessageBox::information(this, tr("Delete"), tr("The selected files lie in several archives. Select files of one."));
@@ -571,7 +560,7 @@ void MainWindow::deleteSelected()
     }
     if (!settleOriginal(nodes.front(), this))
         return;
-    ArchivePlan plan{.folder = archive, .sources = {}, .changes = {}, .done = {}, .backupFirst = false};
+    ArchivePlan plan{.folder = archive, .sources = {}, .changes = {}, .done = {}};
     QStringList names;
     std::size_t files = 0;
     for (const VfsNode* node : nodes) {
@@ -599,10 +588,8 @@ void MainWindow::deleteSelected()
                 inUse << tr("%1, for %2").arg(toQString(node->name()), QFileInfo(toQString(played->players.front().file)).fileName());
     if (!inUse.isEmpty())
         question += tr("<br><br>⚠ The game still plays sounds from these, and may stop working without them:") + bulletList(inUse);
-    const auto backup = confirmArchiveChange(archive, tr("Delete"), question, tr("Delete"));
-    if (!backup)
+    if (!confirmArchiveChange(plan, tr("Delete"), question, tr("Delete")))
         return;
-    plan.backupFirst = *backup;
     plan.done = tr("Deleted %n file(s) from %1", nullptr, static_cast<int>(files)).arg(toQString(archive->name()));
     startEdit(tr("Deleting…"), locationOf(nodes.front()->parent()), startArchiveChange(m_session, std::move(plan)));
 }
@@ -613,7 +600,7 @@ void MainWindow::tidyUpArchive()
 {
     const auto nodes = selectedNodes();
     if (!m_session || !m_editMode || nodes.size() != 1 || nodes.front()->kind() != VfsNode::Kind::Archive
-        || nodes.front()->isNestedArchive() || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
+        || nodes.front()->isNestedArchive() || isChanging() || m_loadWatcher->isRunning())
         return;
     const VfsNode* archive = nodes.front();
     const std::uint64_t wasted = archive->archive()->wastedBytes();
@@ -624,21 +611,19 @@ void MainWindow::tidyUpArchive()
     }
     if (!settleOriginal(archive, this))
         return;
-    const auto backup = confirmArchiveChange(
-        archive, tr("Tidy Up Archive"),
-        tr("Write <b>%1</b> anew without the gaps in it?<br><br>It gets %2 smaller (now %3). What is in it stays the same.")
-            .arg(name.toHtmlEscaped(),
-                 QLocale().formattedDataSize(static_cast<qint64>(wasted), 1, QLocale::DataSizeTraditionalFormat),
-                 sizeOnDisk(archive->diskPath())),
-        tr("Tidy Up"));
-    if (backup)
-        startEdit(tr("Tidying up %1…").arg(name), locationOf(archive), startCompact(m_session, archive, *backup));
+    if (confirmChanges({archive->diskPath()}, tr("Tidy Up Archive"),
+                       tr("Write <b>%1</b> anew without the gaps in it?<br><br>It gets %2 smaller (now %3). What is in it stays the same.")
+                           .arg(name.toHtmlEscaped(),
+                                QLocale().formattedDataSize(static_cast<qint64>(wasted), 1, QLocale::DataSizeTraditionalFormat),
+                                sizeOnDisk(archive->diskPath())),
+                       tr("Tidy Up")))
+        startEdit(tr("Tidying up %1…").arg(name), locationOf(archive), startCompact(m_session, archive));
 }
 
 void MainWindow::saveArchive()
 {
     const auto nodes = selectedNodes();
-    if (!m_session || nodes.size() != 1 || nodes.front()->kind() != VfsNode::Kind::Archive || m_editWatcher->isRunning())
+    if (!m_session || nodes.size() != 1 || nodes.front()->kind() != VfsNode::Kind::Archive || isChanging())
         return;
     const VfsNode* archive = nodes.front();
     const QString name = toQString(archive->name());

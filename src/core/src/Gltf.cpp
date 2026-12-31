@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 
 namespace viewer::mesh {
@@ -66,49 +67,6 @@ Array numbers(const Numbers& values)
     for (const float value : values)
         out.emplace_back(static_cast<double>(value));
     return out;
-}
-
-/// "veh_Paint_a_b_c.fx" and "Material 10" → "veh_Paint_a_b_c_10".
-std::string materialName(const Mesh::Part& part)
-{
-    std::string name = part.shader.substr(0, part.shader.find(" ["));
-    if (const std::size_t dot = name.rfind(".fx"); dot != std::string::npos)
-        name.resize(dot);
-    if (name.empty())
-        return part.material.empty() ? "material" : part.material;
-    const std::string number = part.material.substr(part.material.rfind(' ') + 1);
-    if (!number.empty() && std::ranges::all_of(number, [](char c) { return c >= '0' && c <= '9'; }))
-        name += "_" + number;
-    return name;
-}
-
-/// A plain colour (r, g, b, opacity), metal and roughness for an effect, so that
-/// the parts can be told apart before anyone sets up materials.
-struct Look {
-    std::array<double, 4> color{0.5, 0.5, 0.52, 1.0};
-    double metal = 0.0;
-    double rough = 0.6;
-};
-
-Look lookFor(const Mesh::Part& part)
-{
-    const std::string name = toLower(part.shader);
-    const auto has = [&](std::string_view what) { return name.find(what) != std::string::npos; };
-    if (part.color != 0) {
-        const auto channel = [&](int shift) { return static_cast<double>((part.color >> shift) & 255u) / 255.0; };
-        return {{channel(16), channel(8), channel(0), 1.0}, 0.0, 0.6};
-    }
-    if (has("_paint"))
-        return {{0.42, 0.45, 0.50, 1.0}, 0.0, 0.25};
-    if (has("glass"))
-        return {{0.05, 0.07, 0.09, 0.4}, 0.0, 0.05};
-    if (has("chrome") || has("alloy"))
-        return {{0.75, 0.75, 0.78, 1.0}, 1.0, 0.15};
-    if (has("light") || has("neon"))
-        return {{1.0, 0.95, 0.85, 1.0}, 0.0, 0.3};
-    if (has("matt") || has("detail"))
-        return {{0.06, 0.06, 0.065, 1.0}, 0.0, 0.7};
-    return {};
 }
 
 class Writer {
@@ -391,20 +349,22 @@ private:
         std::optional<Picture> picture;
         if (const int texture = colourTexture(part);
             texture >= 0 && static_cast<std::size_t>(texture) < m_mesh.textures.size()) {
-            auto added = pictureOf(static_cast<std::size_t>(texture));
-            if (!added)
-                return std::unexpected(added.error());
-            picture = *added;
-            surface.set("baseColorTexture", Object{{"index", picture->texture}});
-        } else {
-            surface.set("baseColorFactor", std::move(color));
+            if (auto added = pictureOf(static_cast<std::size_t>(texture))) // (one that can't be read is no reason to give up the model)
+                picture = *added;
         }
+        if (picture)
+            surface.set("baseColorTexture", Object{{"index", picture->texture}});
+        else
+            surface.set("baseColorFactor", std::move(color));
         surface.set("metallicFactor", look.metal);
         surface.set("roughnessFactor", look.rough);
 
         Value material;
         material.set("name", name);
         material.set("pbrMetallicRoughness", std::move(surface));
+        if (const int bumps = bumpTexture(part); bumps >= 0 && static_cast<std::size_t>(bumps) < m_mesh.textures.size())
+            if (const auto added = pictureOf(static_cast<std::size_t>(bumps)); added && added->isNormalMap)
+                material.set("normalTexture", Object{{"index", added->texture}});
         material.set("doubleSided", true);
         const AlphaUse use = alphaUse(part, picture && picture->seeThrough);
         if (use == AlphaUse::CutOut)
@@ -420,6 +380,7 @@ private:
     struct Picture {
         std::size_t texture = 0; ///< Its index in the file's "textures".
         bool seeThrough = false; ///< Some of it isn't solid.
+        bool isNormalMap = false;
     };
 
     Result<Picture> pictureOf(std::size_t texture)
@@ -427,15 +388,20 @@ private:
         if (const auto known = m_pictures.find(texture); known != m_pictures.end())
             return known->second;
         const Mesh::Texture& source = m_mesh.textures[texture];
+        if (m_unreadable.contains(texture))
+            return fail(ErrorCode::InvalidFormat, "texture {} can't be read", source.name);
         auto image = textureImage(source);
-        if (!image)
+        if (!image) {
+            m_unreadable.insert(texture);
             return std::unexpected(image.error());
+        }
         auto png = image::encodePng(*image);
         if (!png)
             return std::unexpected(png.error());
         Picture picture;
         for (std::size_t at = 3; at < image->rgba.size() && !picture.seeThrough; at += 4)
             picture.seeThrough = image->rgba[at] < 250;
+        picture.isNormalMap = looksLikeNormalMap(*image);
         picture.texture = m_textures.size();
         m_textures.push_back(Object{{"source", m_images.size()}, {"name", source.name}});
         m_images.push_back(
@@ -524,6 +490,7 @@ private:
     Array m_roots, m_nodes, m_meshes, m_materials, m_textures, m_images, m_accessors, m_views;
     std::map<std::string, std::size_t> m_materialOf;
     std::map<std::size_t, Picture> m_pictures;
+    std::set<std::size_t> m_unreadable;
     ByteBuffer m_binary;
 };
 

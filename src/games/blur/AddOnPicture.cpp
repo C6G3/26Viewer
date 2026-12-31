@@ -67,7 +67,6 @@ public:
         if (!game)
             return std::unexpected(game.error());
         auto made = std::make_unique<Portrait>();
-        made->m_install = install;
         made->m_place = place;
         if (auto done = made->read(*game, *files); !done)
             return std::unexpected(done.error());
@@ -83,7 +82,7 @@ public:
         return pictureOfCar(m_car, own);
     }
 
-    Result<fs::path> save(const Image& picture) override
+    Result<void> save(const Image& picture) override
     {
         if (picture.width == 0 || picture.height == 0)
             return fail(ErrorCode::InvalidFormat, "there is no picture");
@@ -95,14 +94,13 @@ public:
         if (!m_index) // the car has to say that this is its picture
             for (const auto& [path, table] : m_tables)
                 changed.files.emplace_back(path, table);
-        auto kept = changeAddOnFiles(m_install, m_place, changed);
-        if (!kept)
-            return kept;
+        if (auto done = changeAddOnFiles(m_place, changed); !done)
+            return done;
         m_pack = std::move(*pack);
         if (!m_index)
             m_index = m_added;
         m_now = image::fitted(picture, kCarPictureSize, kCarPictureSize);
-        return kept;
+        return {};
     }
 
 private:
@@ -211,7 +209,7 @@ private:
         return writeUiPack(pictures);
     }
 
-    fs::path m_install, m_place;
+    fs::path m_place;
     Mesh m_car;
     AddOnPaint m_paint;
     Image m_now;

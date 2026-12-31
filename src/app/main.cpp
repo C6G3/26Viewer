@@ -1,6 +1,8 @@
 // 26Viewer — Qt desktop front-end.
 
+#include "Application.hpp"
 #include "MainWindow.hpp"
+#include "Media.hpp"
 #include "PreviewWindow.hpp"
 #include "TextEditorWindow.hpp"
 #include "TextureBrowser.hpp"
@@ -12,6 +14,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <cstdlib>
@@ -70,7 +73,7 @@ Options parseArguments(const QApplication& app)
                                                       "optionally @frame)."),
                                        QStringLiteral("path"));
     const QCommandLineOption dialog(QStringLiteral("dialog"),
-                                    QStringLiteral("Screenshot of a dialog or menu instead: goto, recent, settings, "
+                                    QStringLiteral("Screenshot of a dialog or menu instead: goto, export, recent, settings, "
                                                    "games, hashes, mcp or addons (addons1 to addons3 are its other pages; addons3=<path>,#1db6ff shows an add-on on the last one)."),
                                     QStringLiteral("name"));
     const QCommandLineOption settings(QStringLiteral("settings"),
@@ -125,12 +128,14 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
             if (!o.select.isEmpty())
                 window.selectPath(o.select, /*openFile=*/false);
             // The MCP window first runs its connection test (the server opens the game).
-            QTimer::singleShot((o.dialog == "mcp" ? 8000 : 1200) + o.wait, &window, [file = o.screenshot] {
+            QTimer::singleShot((o.dialog == "mcp" ? 8000 : 1200) + o.wait, &window, [&window, file = o.screenshot] {
                 QWidget* shown = QApplication::activeModalWidget();
                 if (!shown)
                     shown = QApplication::activePopupWidget();
-                if (!shown) // a window that isn't modal (Hashes, MCP)
-                    shown = QApplication::activeWindow();
+                if (!shown) // one of the windows with tools
+                    for (QWidget* one : QApplication::topLevelWidgets())
+                        if (one->isVisible() && one != &window)
+                            shown = one;
                 if (shown) {
                     shown->grab().save(file);
                     shown->close();
@@ -206,8 +211,13 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
             QTimer::singleShot(0, &window, [&window] { window.showForScreenshot(QStringLiteral("finished")); });
             return;
         }
-        if (o.select.isEmpty() || !window.selectPath(o.select) || !*opened)
-            capture(&window, o.screenshot, o.wait); // nothing selected, or a folder: the main window is the picture
+        // Nothing selected, or a folder: the main window is the picture. (A single file is shown as soon as it is open.)
+        if (!o.select.isEmpty())
+            window.selectPath(o.select);
+        QTimer::singleShot(0, &window, [&window, o, opened] {
+            if (!*opened)
+                capture(&window, o.screenshot, o.wait);
+        });
     });
 }
 
@@ -215,7 +225,8 @@ void scheduleScreenshot(viewer::app::MainWindow& window, const Options& o)
 
 int main(int argc, char* argv[])
 {
-    QApplication app(argc, argv);
+    viewer::app::media::setUp();
+    viewer::app::Application app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("26Viewer"));
     QApplication::setApplicationName(QStringLiteral("26Viewer"));
     QApplication::setApplicationDisplayName(QStringLiteral("26Viewer"));
@@ -276,5 +287,7 @@ int main(int argc, char* argv[])
 
     if (options.screenshot.isEmpty())
         QTimer::singleShot(3000, &window, &viewer::app::MainWindow::lookForUpdates); // (first what he came for)
-    return QApplication::exec();
+    const int result = QApplication::exec();
+    QThreadPool::globalInstance()->waitForDone(); // what closed windows were still reading needs the games until it is done
+    return result;
 }

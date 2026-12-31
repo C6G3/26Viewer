@@ -2,12 +2,12 @@
 
 #include "Place.hpp"
 
+#include "viewer/core/Export.hpp"
 #include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <algorithm>
 #include <format>
-#include <map>
 #include <optional>
 #include <ranges>
 
@@ -149,6 +149,27 @@ Result<Image> PictureFile::picture(std::size_t index) const
     return image::decodeLevel(*stored, 0, 0);
 }
 
+Result<std::vector<NamedTexture>> PictureFile::textures() const
+{
+    std::vector<NamedTexture> all;
+    for (std::size_t i = 0; i < m_entries.size(); ++i) {
+        auto stored = surfaces(i);
+        if (!stored)
+            return std::unexpected(stored.error());
+        all.push_back({m_entries[i].name, std::move(*stored)});
+    }
+    return all;
+}
+
+Result<void> PictureFile::rebuild(const std::vector<NamedTexture>& textures)
+{
+    auto changed = m_dictionary->rebuild(m_data, textures);
+    if (!changed)
+        return std::unexpected(changed.error());
+    m_data = std::move(*changed);
+    return readEntries();
+}
+
 std::vector<std::size_t> PictureFile::matching(std::string_view filter) const
 {
     std::vector<std::size_t> found;
@@ -177,12 +198,14 @@ Result<std::string> PictureFile::save(const fs::path& folder, std::string_view f
         return fail(ErrorCode::NotFound, "no picture in {} has '{}' in its name", m_name, filter);
     std::string out;
     std::size_t written = 0;
-    std::map<std::string, int> used; // some names occur more than once
-    for (const std::size_t i : found) {
+    std::vector<DictionaryTexture> chosen; // (some have the same name)
+    for (const std::size_t i : found)
+        chosen.push_back({.name = m_entries[i].name});
+    const auto names = exporting::fileNames(chosen);
+    for (std::size_t n = 0; n < found.size(); ++n) {
+        const std::size_t i = found[n];
         const Entry& e = m_entries[i];
-        const int nth = ++used[e.name];
-        const fs::path file = folder / sanitizeRelativePath(nth == 1 ? e.name + ".png"
-                                                                     : std::format("{}_{}.png", e.name, nth));
+        const fs::path file = folder / pathOf(names[n] + ".png");
         const auto image = picture(i);
         const auto png = image ? image::encodePng(*image) : Result<ByteBuffer>(std::unexpected(image.error()));
         const auto ok = png ? writeFile(file, *png) : Result<void>(std::unexpected(png.error()));
@@ -224,6 +247,9 @@ Result<std::string> PictureFile::replace(std::string_view name, const fs::path& 
         return std::unexpected(given.error());
     const Entry before = m_entries[places->front()];
     const bool free = isFree();
+    auto all = free ? textures() : Result<std::vector<NamedTexture>>();
+    if (!all)
+        return std::unexpected(all.error());
     bool wasSeeThrough = false;
     for (const std::size_t i : *places) {
         const auto original = surfaces(i);
@@ -233,9 +259,13 @@ Result<std::string> PictureFile::replace(std::string_view name, const fs::path& 
             return fail(ErrorCode::Unsupported, "pictures can't be put into {} yet", m_name);
         if (const auto old = picture(i))
             wasSeeThrough = wasSeeThrough || seeThrough(*old);
-        const auto fitted = free ? asTexture(*given, original->format) : fit(*given, *original);
+        auto fitted = free ? asTexture(*given, original->format) : fit(*given, *original);
         if (!fitted)
             return fail(fitted.error().code, "{}: {}", before.name, fitted.error().message);
+        if (free) {
+            (*all)[i].surfaces = std::move(*fitted);
+            continue;
+        }
         auto changed = m_dictionary ? m_dictionary->replace(m_data, i, *fitted) : m_texture->rebuild(m_data, *fitted);
         if (!changed)
             return std::unexpected(changed.error());
@@ -244,6 +274,9 @@ Result<std::string> PictureFile::replace(std::string_view name, const fs::path& 
             if (auto ok = readEntries(); !ok)
                 return std::unexpected(ok.error());
     }
+    if (free)
+        if (auto ok = rebuild(*all); !ok)
+            return std::unexpected(ok.error());
     const Entry& entry = m_entries[places->front()];
     std::string out = std::format("{} is now {} ({}x{} {}, {} level(s){})", entry.name, utf8(source.filename()),
                                   entry.width, entry.height, entry.format, entry.levels,
@@ -275,19 +308,11 @@ Result<std::string> PictureFile::add(std::string_view name, const fs::path& sour
     auto made = asTexture(*given, std::nullopt);
     if (!made)
         return std::unexpected(made.error());
-    std::vector<NamedTexture> all;
-    for (std::size_t i = 0; i < m_entries.size(); ++i) {
-        auto old = surfaces(i);
-        if (!old)
-            return std::unexpected(old.error());
-        all.push_back({m_entries[i].name, std::move(*old)});
-    }
-    all.push_back({wanted, std::move(*made)});
-    auto changed = m_dictionary->rebuild(m_data, all);
-    if (!changed)
-        return std::unexpected(changed.error());
-    m_data = std::move(*changed);
-    if (auto ok = readEntries(); !ok)
+    auto all = textures();
+    if (!all)
+        return std::unexpected(all.error());
+    all->push_back({wanted, std::move(*made)});
+    if (auto ok = rebuild(*all); !ok)
         return std::unexpected(ok.error());
     return std::format("added {} ({}x{}); {} holds {} pictures now", wanted, given->image.width, given->image.height,
                        m_name, m_entries.size());

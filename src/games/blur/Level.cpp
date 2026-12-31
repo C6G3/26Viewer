@@ -1265,6 +1265,12 @@ bool LevelDecoder::canDecode(std::string_view extension, ByteSpan) const
     return extension == "levelrender" || extension == "levelstream";
 }
 
+std::string LevelDecoder::sameAs(std::string_view fileName) const
+{
+    const std::string_view stream = "stream";
+    return extensionOf(fileName) == "levelstream" ? std::string(fileName.substr(0, fileName.size() - stream.size())) + "render" : std::string();
+}
+
 Result<Mesh> LevelDecoder::decode(ByteSpan) const
 {
     return fail(ErrorCode::Unsupported, "a level is shown from its folder (Level.levelrender with Level.levelstream)");

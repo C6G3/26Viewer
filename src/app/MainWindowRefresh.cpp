@@ -1,5 +1,6 @@
 #include "MainWindow.hpp"
 
+#include "BusyOverlay.hpp"
 #include "FolderView.hpp"
 #include "FolderWatcher.hpp"
 #include "Icons.hpp"
@@ -101,7 +102,7 @@ void MainWindow::buildRefresh()
     });
 
     m_nextRefresh = std::make_shared<RefreshJob>();
-    m_refreshWatcher = new QFutureWatcher<std::shared_ptr<RefreshJob>>(this);
+    m_refreshWatcher = new JobWatcher<std::shared_ptr<RefreshJob>>(this);
     connect(m_refreshWatcher, &QFutureWatcher<std::shared_ptr<RefreshJob>>::finished, this, [this] {
         // Taken out of the future, which would keep the session alive after it is closed.
         m_found = m_refreshWatcher->future().takeResult();
@@ -133,6 +134,8 @@ void MainWindow::forgetRefresh()
     m_nextRefresh = std::make_shared<RefreshJob>();
     m_found.reset();
     m_goneNodes.clear();
+    if (QWidget* asked = m_editAsked; std::exchange(m_isSettling, false) && asked)
+        BusyOverlay::of(asked).stop();
 }
 
 // ---- 1. What to look at --------------------------------------------------------------------------
@@ -208,7 +211,13 @@ void MainWindow::refreshAfterEdit(const std::vector<std::filesystem::path>& writ
         for (PreviewWindow* window : previewWindows())
             if (window->pane()->sounds())
                 window->reload();
+    m_isSettling = !m_nextRefresh->places.empty(); // (places that are gone when their turn comes: startRefresh)
     startRefresh();
+}
+
+bool MainWindow::isRefreshing() const
+{
+    return m_refreshWatcher->isRunning() || m_found || !m_nextRefresh->places.empty();
 }
 
 // ---- 2. Looking ----------------------------------------------------------------------------------
@@ -222,8 +231,11 @@ void MainWindow::startRefresh()
     std::erase_if(job->places, [this](const RefreshJob::Place& place) { // went with the last refresh
         return !treeOf(*m_session, place.extra).contains(*place.node);
     });
-    if (job->places.empty())
+    if (job->places.empty()) {
+        if (job->afterEdit)
+            settled();
         return;
+    }
     job->session = m_session;
     m_refreshWatcher->setFuture(QtConcurrent::run([job] {
         for (RefreshJob::Place& place : job->places)
@@ -284,6 +296,8 @@ void MainWindow::applyRefresh()
         m_session->content.forgetGameFiles();
         followTree(*job, done, openFolders, archives);
     }
+    if (job->afterEdit)
+        settled();
 
     if (!job->asked.isEmpty()) {
         QString text = done.nothing() ? tr("%1 is up to date").arg(job->asked) : tr("%1: %2").arg(job->asked, inWords(done));
@@ -327,7 +341,7 @@ void MainWindow::followTree(const RefreshJob& job, const VfsUpdate& done, const 
     if (const auto folder = std::ranges::find_if(openFolders, isThere); folder != openFolders.end()) {
         const VfsNode* inTree = treeNode();
         if (*folder != m_folderView->folder())
-            m_folderView->setFolder(*folder);
+            showFolder(*folder);
         if (inTree != *folder && (!inTree || inTree->parent() != *folder))
             navigateTo(*folder);
         m_folderView->refresh();

@@ -308,6 +308,23 @@ Result<const VfsNode*> Vfs::mountArchive(const fs::path& file, const ContentRegi
     return node;
 }
 
+Result<const VfsNode*> Vfs::mountFile(const fs::path& file, const ContentRegistry& content)
+{
+    std::error_code ec;
+    const fs::directory_entry entry(file, ec);
+    if (!entry.is_regular_file(ec))
+        return fail(ErrorCode::NotFound, "'{}' isn't there", u8(file.filename()));
+    m_content = &content;
+    if (m_backupRoot.empty())
+        m_backupRoot = file.parent_path();
+    MountReport report;
+    Builder builder{.content = content, .options = m_options, .report = report, .archives = m_archives,
+                    .unreadable = m_unreadable, .above = {}};
+    const VfsNode* node = builder.addFile(*m_root, entry);
+    finalize(*m_root);
+    return node;
+}
+
 Result<ByteBuffer> Vfs::readBackup(const VfsNode& node, const ContentRegistry& content) const
 {
     if (!node.isFile())
@@ -359,6 +376,15 @@ Result<ByteBuffer> Vfs::read(const VfsNode& node, std::uint64_t limit) const
     if (node.archive())
         return node.archive()->read(node.entryIndex());
     return readFile(node.diskPath(), limit);
+}
+
+Result<ByteBuffer> Vfs::readStart(const VfsNode& node, std::size_t count) const
+{
+    if (!node.isReadable())
+        return fail(ErrorCode::InvalidFormat, "'{}' is not a file", node.name());
+    if (const VfsNode* around = node.container())
+        return around->archive()->readStart(node.entryIndex(), count);
+    return readFile(node.diskPath(), count);
 }
 
 std::vector<const VfsNode*> Vfs::findAllByName(std::string_view name) const
@@ -624,8 +650,10 @@ fs::path sanitizeRelativePath(std::string_view path)
     fs::path out;
     for (auto part : path | std::views::split('/')) {
         std::string name(part.begin(), part.end());
-        std::ranges::replace(name, '\\', '_');
-        std::ranges::replace(name, ':', '_');
+        // What Windows doesn't take in a name. (Other systems do, but the files may well go on to one.)
+        for (char& c : name)
+            if (static_cast<unsigned char>(c) < 32 || std::string_view("\\:*?\"<>|").contains(c))
+                c = '_';
         if (name.empty() || name == "." || name == "..")
             continue;
         out /= fs::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()), name.size()));

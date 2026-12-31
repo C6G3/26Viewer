@@ -16,6 +16,7 @@ class LevelDecoder final : public MeshDecoder {
 public:
     std::string_view name() const noexcept override { return "Blur level"; }
     bool canDecode(std::string_view extension, ByteSpan data) const override;
+    std::string sameAs(std::string_view fileName) const override;
     Result<Mesh> decode(ByteSpan data) const override;
     Result<Mesh> decodeWith(ByteSpan data, const DecompileContext& context) const override;
 };

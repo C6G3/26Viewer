@@ -467,6 +467,32 @@ TEST_CASE("From a place on the disk to the tree")
     CHECK(alone.closestOnDisk(dir) == nullptr);
 }
 
+TEST_CASE("One file on its own is shown, and followed when it changes")
+{
+    Fixture f("one_file");
+    const fs::path file = f.dir.path / "letter.txt";
+    put(file, "hello");
+    put(f.dir.path / "other.txt", "not opened");
+    const auto node = f.vfs.mountFile(file, f.content);
+    REQUIRE(node);
+    CHECK(contents(f.vfs) == std::map<std::string, std::string>{{"letter.txt", "hello"}});
+    CHECK(f.vfs.backupRoot() == f.dir.path);
+    CHECK(f.vfs.closestOnDisk(file) == *node);
+
+    put(file, "hello again");
+    const VfsUpdate done = f.update("letter.txt");
+    CHECK(done.changed == std::vector{*node});
+    CHECK(contents(f.vfs) == std::map<std::string, std::string>{{"letter.txt", "hello again"}});
+    REQUIRE(f.vfs.replace(**node, asBytes("mine")));
+    CHECK(readFile(file)->size() == 4);
+
+    fs::remove(file); // the tree keeps it, and says what is wrong
+    const VfsChanges gone = f.vfs.look(f.vfs.root(), f.content);
+    CHECK(gone.empty());
+    CHECK(gone.warnings().size() == 1);
+    CHECK_FALSE(Vfs().mountFile(file, f.content));
+}
+
 #ifdef _WIN32
 TEST_CASE("Archives that are still being written wait")
 {

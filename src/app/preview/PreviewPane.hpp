@@ -19,6 +19,7 @@ class QTreeWidget;
 
 namespace viewer::app {
 
+class AnimationView;
 class BackupBanner;
 struct EditNotice;
 class BusyOverlay;
@@ -30,7 +31,7 @@ class FontView;
 class ModelView;
 class SoundBankView;
 class TextView;
-class TexturePackView;
+class TextureBrowser;
 class VideoView;
 struct PlayersResult;
 struct PreviewResult;
@@ -80,6 +81,8 @@ public:
     void chooseAnimation();
     /// Whether something about the file is still being read in the background.
     [[nodiscard]] bool isReading() const;
+    /// The textures of the pack that is shown, or null.
+    [[nodiscard]] TextureBrowser* shownTextures() const;
 
 signals:
     /// The current node's preview has been fully populated.
@@ -90,8 +93,8 @@ signals:
     void editRequested();
     /// The user wants something done with these sounds of the shown bank.
     void soundsRequested(SoundAction action, const QList<int>& sounds);
-    /// The user double-clicked texture `index` of the shown pack.
-    void textureActivated(int index);
+    /// The view for packs of textures was made, which happens when the first one is shown.
+    void texturesMade(TextureBrowser* textures);
     /// The user clicked on another file that this one uses (a model's texture pack).
     void fileRequested(const VfsNode* node);
 
@@ -103,9 +106,15 @@ private:
     /// Empties every view, except for those that `next` fills anew.
     void clearViews(const PreviewResult* next = nullptr);
     void showMessage(const QString& message);
+    /// Only the tabs that have something in them. Preview and Properties always have.
+    void offerTabs(bool preview, bool structure, bool hex);
     void applyResult(std::shared_ptr<const PreviewResult> shown);
     /// The 3D view, made when it is asked for the first time.
     ModelView& modelView();
+    /// The same for the textures of a pack.
+    TextureBrowser& textures();
+    /// Keeps the popup up until the model can be seen: it isn't when it is read, but when the graphics card has it.
+    void followModel();
     /// Fills the Structure tab, unless that's done already.
     void showStructure();
     /// Finds out who plays the sounds of the bank that is shown.
@@ -137,9 +146,10 @@ private:
     DetailsPanel* m_details; ///< Beside it: what a car or a track in one file says about itself.
     QLabel* m_message;
     ImageView* m_image;
-    TexturePackView* m_pack;
+    TextureBrowser* m_textures = nullptr; ///< For packs of textures, see textures().
     ModelView* m_model = nullptr; ///< Only for files that may hold a model, see modelView().
     FontView* m_fontView;
+    AnimationView* m_animationView;
     AnimationPickerState m_pickerState; ///< Where the animation picker was left for the model shown.
     SoundBankView* m_bankView;
     VideoView* m_video = nullptr; ///< Not before there is a video to show.

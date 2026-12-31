@@ -161,6 +161,13 @@ public:
         (void)context;
         return decode(data);
     }
+    /// The name of the file beside `fileName` that makes the same model, when it takes both of them to show it. An export of the two
+    /// makes the model once, from that one.
+    [[nodiscard]] virtual std::string sameAs(std::string_view fileName) const
+    {
+        (void)fileName;
+        return {};
+    }
     /// A decoder may keep what it read in other files (which textures the game's cars use, say). Those have
     /// changed: it reads them again the next time.
     virtual void forgetGameFiles() const {}
@@ -171,11 +178,37 @@ namespace mesh {
 /// IEEE 754 half precision → float.
 [[nodiscard]] float halfToFloat(std::uint16_t h) noexcept;
 
-/// Wavefront .obj text for the most detailed level (helper parts left out),
-/// one group per part ("name_material"), with texture coordinates and normals
-/// when the mesh has them. Left-handed models are mirrored so they open the
-/// right way round in Blender and other right-handed tools.
-[[nodiscard]] std::string toObj(const Mesh& mesh);
+/// A model as Wavefront .obj: the shape, the materials (.mtl), and which of its textures they show.
+struct ObjModel {
+    struct Picture {
+        std::size_t texture = 0; ///< Index into Mesh::textures.
+        std::string file;        ///< Where the .mtl looks for it, from where it is itself: "car_textures/audis3_1.png".
+    };
+    std::string obj;
+    std::string mtl;
+    std::vector<Picture> pictures; ///< Every texture that can be read, also those that no material shows by itself (dents).
+};
+/// The most detailed level (helper parts left out): one object per node, one group and material per part, with texture
+/// coordinates and normals when the mesh has them. Left-handed models are mirrored so they open the right way round in Blender
+/// and other right-handed tools. `name` is what the files are called: "car" for car.obj, car.mtl and the folder car_textures.
+[[nodiscard]] ObjModel toObj(const Mesh& mesh, std::string_view name);
+
+/// What a material is called in other programs: "veh_Paint_a_b_c.fx" and "Material 10" -> "veh_Paint_a_b_c_10".
+[[nodiscard]] std::string materialName(const Mesh::Part& part);
+
+/// A plain colour (r, g, b, opacity), metal and roughness for an effect, so that
+/// the parts can be told apart before anyone sets up materials.
+struct Look {
+    std::array<double, 4> color{0.5, 0.5, 0.52, 1.0};
+    double metal = 0.0;
+    double rough = 0.6;
+};
+[[nodiscard]] Look lookFor(const Mesh::Part& part);
+
+/// The texture with a part's bumps (a normal map), as an index into Mesh::textures, or -1. (Not that of its dents.)
+[[nodiscard]] int bumpTexture(const Mesh::Part& part);
+/// Whether a picture is a normal map as other programs know them: mostly (128, 128, 255). Some games store them otherwise.
+[[nodiscard]] bool looksLikeNormalMap(const Image& picture) noexcept;
 
 /// A texture's picture: its image, or its stored pixels' largest level decoded.
 [[nodiscard]] Result<Image> textureImage(const Mesh::Texture& texture);

@@ -1,7 +1,5 @@
 #include "SyntaxHighlighter.hpp"
 
-#include <QGuiApplication>
-#include <QPalette>
 #include <QRegularExpression>
 #include <QSet>
 
@@ -141,9 +139,10 @@ qsizetype numberLength(const QString& text, qsizetype i)
 
 } // namespace
 
-SyntaxHighlighter::SyntaxHighlighter(QTextDocument* document) : QSyntaxHighlighter(document)
+SyntaxHighlighter::SyntaxHighlighter(QTextDocument* document, TextSyntax syntax, bool isDark) : QSyntaxHighlighter(document), m_syntax(syntax), m_isDark(isDark)
 {
-    refreshColours();
+    chooseColours();
+    rehighlight(); // (now, and not when the thread has time for it)
 }
 
 void SyntaxHighlighter::setSyntax(TextSyntax syntax)
@@ -154,10 +153,18 @@ void SyntaxHighlighter::setSyntax(TextSyntax syntax)
     rehighlight();
 }
 
-void SyntaxHighlighter::refreshColours()
+void SyntaxHighlighter::setDark(bool isDark)
 {
-    const bool dark = QGuiApplication::palette().color(QPalette::Base).lightness() < 128;
-    if (dark) { // in the spirit of VS Code "Dark+"
+    if (isDark == m_isDark)
+        return;
+    m_isDark = isDark;
+    chooseColours();
+    rehighlight();
+}
+
+void SyntaxHighlighter::chooseColours()
+{
+    if (m_isDark) { // in the spirit of VS Code "Dark+"
         m_keyword = colourFormat("#569CD6");
         m_type = colourFormat("#4EC9B0");
         m_string = colourFormat("#CE9178");
@@ -192,7 +199,6 @@ void SyntaxHighlighter::refreshColours()
         for (std::size_t i = 0; i < m_columns.size(); ++i)
             m_columns[i] = colourFormat(columns[i]);
     }
-    rehighlight();
 }
 
 void SyntaxHighlighter::highlightBlock(const QString& text)

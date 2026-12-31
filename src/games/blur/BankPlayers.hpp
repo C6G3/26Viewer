@@ -5,15 +5,21 @@
 
 namespace viewer::games::blur {
 
-/// Which sound graphs play the sounds of a bank (SoundGraphs.hpp). A graph finds a bank by its name: first in its own archive or
-/// add-on, then in the game's archives. So the graphs of the game and of every add-on count for a bank of the game, for one of
-/// an add-on only those of the add-on.
+/// Which sound graphs play the sounds of a bank (SoundGraphs.hpp). A graph finds a bank by its name, first in its own archive or add-on.
+/// The graphs of the game are in root.pak, so for a bank in another archive those in the root.pak beside it count. For a bank of an
+/// add-on only the graphs of the add-on do.
 class BankPlayers final : public SoundPlayers {
 public:
     Result<std::optional<Answer>> lookUp(const Bank& bank) const override;
-    Result<std::vector<PlaceChange>> playOthers(const Bank& bank, const std::map<std::string, Song>& sounds) const override;
-    Result<std::vector<PlaceChange>> addSongs(const Bank& bank, std::span<const Song> songs, std::span<const Song> changed = {}) const override;
+    Result<std::vector<PlaceChange>> playOthers(const Bank& bank, const Names& sounds) const override;
+    Result<std::vector<PlaceChange>> addSongs(const Bank& bank, std::span<const std::string> songs) const override;
+    Result<std::vector<PlaceChange>> dropSounds(const Bank& bank, const Names& sounds) const override;
     Result<std::vector<PlaceChange>> renameBank(const Bank& bank, std::string_view fileName) const override;
+
+    std::vector<std::filesystem::path> addOns(const Bank& bank) const override;
+    Result<std::vector<Player>> playersIn(const std::filesystem::path& addOn, const Bank& bank) const override;
+    Result<std::optional<PlaceChange>> followIn(const std::filesystem::path& addOn, const Bank& bank, const Names& sounds,
+                                                std::string_view fileName) const override;
 };
 
 /// The list beside the graphs of an unpacked add-on (audio/<name>.wbl).

@@ -1,8 +1,10 @@
 #include "TextEditorWindow.hpp"
 
+#include "Background.hpp"
+#include "BackupBanner.hpp"
+#include "BusyOverlay.hpp"
 #include "Icons.hpp"
 #include "QtConvert.hpp"
-#include "preview/TextView.hpp"
 
 #include "viewer/core/ContentRegistry.hpp"
 
@@ -48,9 +50,12 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
     m_hint->setForegroundRole(QPalette::Text);
     m_hint->setContentsMargins(10, 6, 10, 6);
     m_hint->hide();
+    m_banner = new BackupBanner(central);
+    connect(m_banner, &BackupBanner::backupRequested, this, &TextEditorWindow::backupRequested);
     auto* column = new QVBoxLayout(central);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
+    column->addWidget(m_banner);
     column->addWidget(m_hint);
     column->addWidget(m_view, 1);
     setCentralWidget(central);
@@ -87,6 +92,15 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
     m_revealAction->setStatusTip(tr("Select this file in the main window"));
     connect(m_revealAction, &QAction::triggered, this, &TextEditorWindow::revealRequested);
 
+    m_exportAction = new QAction(icons::theme(TI::DocumentSend, QStyle::SP_DialogSaveButton), tr("E&xport…"), this);
+    m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    m_exportAction->setStatusTip(tr("Save this file as it is in the game, or as text"));
+    connect(m_exportAction, &QAction::triggered, this, &TextEditorWindow::exportRequested);
+    m_detailsAction = new QAction(icons::theme(TI::DocumentProperties, QStyle::SP_FileDialogInfoView), tr("P&roperties"), this);
+    m_detailsAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Return));
+    m_detailsAction->setStatusTip(tr("What else there is to know of this file: its size, how it is built, its bytes"));
+    connect(m_detailsAction, &QAction::triggered, this, &TextEditorWindow::detailsRequested);
+
     auto* close = new QAction(tr("Close"), this);
     close->setShortcuts({QKeySequence(QKeySequence::Close), QKeySequence(Qt::CTRL | Qt::Key_W)});
     connect(close, &QAction::triggered, this, &QWidget::close);
@@ -105,6 +119,9 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
     toolbar->addAction(m_redoAction);
     toolbar->addSeparator();
     toolbar->addAction(replace); // plain Find is on the text bar
+    toolbar->addSeparator();
+    toolbar->addAction(m_exportAction);
+    toolbar->addAction(m_detailsAction);
 
     // Status bar: cursor position, and the encoding / line endings used when saving
     // (the file's own, unless the user picks others).
@@ -124,7 +141,7 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
     statusBar()->addPermanentWidget(m_lineEnding);
 
     connect(editor, &QPlainTextEdit::cursorPositionChanged, this, &TextEditorWindow::updatePosition);
-    connect(editor->document(), &QTextDocument::modificationChanged, this, [this] {
+    connect(editor, &QPlainTextEdit::modificationChanged, this, [this] {
         updateTitle();
         updateActions();
     });
@@ -133,72 +150,81 @@ TextEditorWindow::TextEditorWindow(QWidget* parent)
         resize(1000, 760);
 }
 
+void TextEditorWindow::setEditNotice(const EditNotice& notice)
+{
+    m_banner->setNotice(notice);
+}
+
+void TextEditorWindow::setBackupInProgress(bool running)
+{
+    m_banner->setInProgress(running);
+}
+
 TextEditorWindow::~TextEditorWindow() = default;
 
-QString TextEditorWindow::open(std::shared_ptr<Session> session, const VfsNode* node, const QString& location)
+TextEditorWindow::Contents TextEditorWindow::read(const Session& session, const VfsNode& node, const TextView::Look& look)
 {
-    if (!session || !node || !node->isFile())
-        return tr("Nothing to edit.");
-    const bool again = node == m_node; // see reload()
-    if (node->size() > kEditLimit)
-        return tr("%1 is too large to edit here (%2).")
-            .arg(toQString(node->name()), QLocale().formattedDataSize(static_cast<qint64>(node->size())));
-    auto bytes = session->vfs.read(*node);
+    const auto failed = [](const QString& why) {
+        Contents none;
+        none.error = why;
+        return none;
+    };
+    if (!node.isFile())
+        return failed(tr("Nothing to edit."));
+    const QString name = toQString(node.name()), path = toQString(node.virtualPath());
+    if (node.size() > kEditLimit)
+        return failed(tr("%1 is too large to edit here (%2).").arg(name, QLocale().formattedDataSize(static_cast<qint64>(node.size()))));
+    const auto bytes = session.vfs.read(node);
     if (!bytes)
-        return toQString(bytes.error().message);
+        return failed(toQString(bytes.error().message));
 
+    Contents out;
     // A binary file a decompiler can compile back: edit its text.
-    if (const TextDecompiler* decompiler =
-            session->content.findDecompiler(extensionOf(node->name()), *bytes)) {
+    if (const TextDecompiler* decompiler = session.content.findDecompiler(extensionOf(node.name()), *bytes)) {
         if (!decompiler->canRecompile())
-            return tr("%1 can be viewed as text but not edited yet.").arg(toQString(node->name()));
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        auto text = decompiler->decompileWith(*bytes, session->vfs.decompileContext(*node));
-        QApplication::restoreOverrideCursor();
+            return failed(tr("%1 can be viewed as text but not edited yet.").arg(name));
+        const auto text = decompiler->decompileWith(*bytes, session.vfs.decompileContext(node));
         if (!text)
-            return tr("Can't read %1: %2").arg(toQString(node->name()), toQString(text.error().message));
-        m_session = std::move(session);
-        m_node = node;
-        m_decompiler = decompiler;
-        m_location = location;
-        m_name = toQString(node->name());
-        m_view->setText(toQString(*text), decompiler->syntax(),
-                        tr("%1  ·  %2: change the values, then Save").arg(toQString(node->virtualPath()),
-                                                                            toQString(decompiler->name())),
-                        again);
-        m_encoding->setVisible(false); // the file isn't stored as this text
-        m_lineEnding->setVisible(false);
-        m_hint->setText(QStringLiteral("ⓘ  ") + toQString(decompiler->editHint()));
-        m_hint->show();
-        m_view->editor()->document()->setModified(false);
-        m_view->editor()->document()->clearUndoRedoStacks();
-        updateTitle();
-        updateActions();
-        updatePosition();
-        return {};
+            return failed(tr("Can't read %1: %2").arg(name, toQString(text.error().message)));
+        out.decompiler = decompiler;
+        out.syntax = decompiler->syntax();
+        out.text = TextView::prepare(toQString(*text), out.syntax, look);
+        out.about = tr("%1  ·  %2: change the values, then Save").arg(path, toQString(decompiler->name()));
+        return out;
     }
 
     if (!bytes->empty() && !looksLikeText(*bytes))
-        return tr("%1 doesn't look like a text file.").arg(toQString(node->name()));
-    auto doc = decodeText(*bytes);
-    if (!doc)
-        return tr("Can't read %1 as text: %2").arg(toQString(node->name()), toQString(doc.error().message));
+        return failed(tr("%1 doesn't look like a text file.").arg(name));
+    const auto text = decodeText(*bytes);
+    if (!text)
+        return failed(tr("Can't read %1 as text: %2").arg(name, toQString(text.error().message)));
+    out.syntax = syntaxFor(node.name(), text->text);
+    out.text = TextView::prepare(toQString(text->text), out.syntax, look);
+    out.about = QStringLiteral("%1  ·  %2").arg(path, toQString(encodingName(text->encoding)));
+    out.encoding = text->encoding;
+    out.lineEnding = text->lineEnding;
+    return out;
+}
 
+void TextEditorWindow::open(Contents contents, std::shared_ptr<Session> session, const VfsNode* node, const QString& location)
+{
+    const bool again = node == m_node; // see reload()
     m_session = std::move(session);
     m_node = node;
+    m_decompiler = contents.decompiler;
     m_location = location;
     m_name = toQString(node->name());
-    m_view->setText(toQString(doc->text), syntaxFor(node->name(), doc->text),
-                    QStringLiteral("%1  ·  %2").arg(toQString(node->virtualPath()), toQString(encodingName(doc->encoding))),
-                    again);
-    m_encoding->setCurrentIndex(m_encoding->findData(static_cast<int>(doc->encoding)));
-    m_lineEnding->setCurrentIndex(m_lineEnding->findData(static_cast<int>(doc->lineEnding)));
-    m_view->editor()->document()->setModified(false);
-    m_view->editor()->document()->clearUndoRedoStacks();
+    m_view->setText(std::move(contents.text), contents.syntax, contents.about, again);
+    m_encoding->setVisible(!m_decompiler); // the file isn't stored as this text then
+    m_lineEnding->setVisible(!m_decompiler);
+    m_encoding->setCurrentIndex(m_encoding->findData(static_cast<int>(contents.encoding)));
+    m_lineEnding->setCurrentIndex(m_lineEnding->findData(static_cast<int>(contents.lineEnding)));
+    if (m_decompiler)
+        m_hint->setText(QStringLiteral("ⓘ  ") + toQString(m_decompiler->editHint()));
+    m_hint->setVisible(m_decompiler != nullptr);
     updateTitle();
     updateActions();
     updatePosition();
-    return {};
 }
 
 void TextEditorWindow::rebind(std::shared_ptr<Session> session, const VfsNode* node)
@@ -219,8 +245,18 @@ void TextEditorWindow::reload()
         statusBar()->showMessage(tr("Another program has changed this file. Saving puts your text in its place."));
         return;
     }
-    const QString error = open(m_session, m_node, m_location);
-    statusBar()->showMessage(error.isEmpty() ? tr("The file has changed and was read again.") : error, 5000);
+    BusyOverlay::of(this).start(tr("Reading %1 again…").arg(m_name));
+    inBackground(this, [session = m_session, keep = m_session->keep(m_node), node = m_node, look = TextView::look()] { return read(*session, *node, look); },
+                 [this, session = m_session, node = m_node](Contents contents) {
+                     BusyOverlay::of(this).stop();
+                     if (session != m_session || node != m_node) // it has moved on
+                         return;
+                     if (isModified())
+                         return reload(); // (which says so)
+                     if (contents.error.isEmpty())
+                         open(std::move(contents), m_session, m_node, m_location);
+                     statusBar()->showMessage(contents.error.isEmpty() ? tr("The file has changed and was read again.") : contents.error, 5000);
+                 });
 }
 
 bool TextEditorWindow::isModified() const
@@ -228,36 +264,44 @@ bool TextEditorWindow::isModified() const
     return m_view->editor()->document()->isModified();
 }
 
-Result<ByteBuffer> TextEditorWindow::encoded() const
+TextEditorWindow::Encoded TextEditorWindow::encoded()
 {
     // toRawText keeps every character as typed (toPlainText would turn
     // non-breaking spaces into spaces); blocks are separated by U+2029.
     QString text = m_view->editor()->document()->toRawText();
     text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const auto refusalOf = [node = m_node](const Result<ByteBuffer>& bytes) {
+        const Archive* archive = node ? node->archive() : nullptr;
+        return bytes && archive ? archive->refusal(node->entryIndex(), *bytes) : std::string();
+    };
     if (m_decompiler) {
         // Compiled back into the file as it is now (it may have been saved before).
         if (!m_session || !m_node)
-            return fail(ErrorCode::NotFound, "the file is no longer open");
-        auto original = m_session->vfs.read(*m_node);
-        if (!original)
-            return std::unexpected(original.error());
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        auto bytes = m_decompiler->recompile(*original, text.toStdString(), m_session->vfs.decompileContext(*m_node));
-        QApplication::restoreOverrideCursor();
-        return bytes;
+            return {fail(ErrorCode::NotFound, "the file is no longer open"), {}};
+        return runBusy<Encoded>(this, tr("Turning the text into %1…").arg(m_name),
+                                [session = m_session, reading = m_session->reading, node = m_node, decompiler = m_decompiler, text = text.toStdString(), refusalOf]() -> Encoded {
+                                    const auto original = session->vfs.read(*node);
+                                    if (!original)
+                                        return {std::unexpected(original.error()), {}};
+                                    auto bytes = decompiler->recompile(*original, text, session->vfs.decompileContext(*node));
+                                    auto refusal = refusalOf(bytes);
+                                    return {std::move(bytes), std::move(refusal)};
+                                });
     }
     TextDocument doc;
     doc.text = text.toStdString();
     doc.encoding = static_cast<TextEncoding>(m_encoding->currentData().toInt());
     doc.lineEnding = static_cast<LineEnding>(m_lineEnding->currentData().toInt());
-    return encodeText(doc);
+    auto bytes = encodeText(doc);
+    auto refusal = refusalOf(bytes);
+    return {std::move(bytes), std::move(refusal)};
 }
 
 void TextEditorWindow::save()
 {
     if (!m_node || m_saving)
         return;
-    const auto bytes = encoded();
+    const auto [bytes, refusal] = encoded();
     if (!bytes && !m_decompiler) {
         QMessageBox::warning(this, tr("Save"),
                              tr("Can't save in %1: %2.\n\nPick another encoding in the status bar (e.g. UTF-8).")
@@ -266,17 +310,14 @@ void TextEditorWindow::save()
         return;
     }
     // A slip in the text: the values can't be read, or the archive can't do without what was there.
-    const Archive* archive = m_node->archive();
-    const std::string slip = !bytes    ? bytes.error().message
-                             : archive ? archive->refusal(m_node->entryIndex(), *bytes)
-                                       : std::string();
-    if (!slip.empty()) {
+    if (const std::string slip = bytes ? refusal : bytes.error().message; !slip.empty()) {
         showErrorLine(toQString(slip));
         QMessageBox::warning(this, tr("Save"), tr("Can't save %1:\n\n%2").arg(m_name, toQString(slip)));
         m_closeAfterSave = false;
         return;
     }
     m_saving = true;
+    m_savedRevision = m_view->editor()->document()->revision();
     updateActions();
     emit saveRequested(QByteArray(reinterpret_cast<const char*>(bytes->data()), static_cast<qsizetype>(bytes->size())));
 }
@@ -285,7 +326,8 @@ void TextEditorWindow::saveFinished(bool ok)
 {
     m_saving = false;
     if (ok) {
-        m_view->editor()->document()->setModified(false);
+        // (Writing can take a while: what was typed meanwhile isn't in the file.)
+        m_view->editor()->document()->setModified(m_view->editor()->document()->revision() != m_savedRevision);
         statusBar()->showMessage(tr("Saved %1").arg(m_name), 5000);
     }
     updateActions();
@@ -306,7 +348,7 @@ void TextEditorWindow::saveCopy()
                            reinterpret_cast<const std::byte*>(utf8.constData()) + utf8.size());
         name = QFileInfo(m_name).completeBaseName() + QStringLiteral(".txt");
     } else {
-        bytes = encoded();
+        bytes = encoded().bytes;
     }
     if (!bytes) {
         QMessageBox::warning(this, tr("Save Copy As"), toQString(bytes.error().message));
@@ -353,8 +395,10 @@ void TextEditorWindow::updateTitle()
 
 void TextEditorWindow::updateActions()
 {
-    m_saveAction->setEnabled(m_node && !m_saving && Vfs::canReplace(*m_node));
+    m_saveAction->setEnabled(m_node && !m_saving && isModified() && Vfs::canReplace(*m_node));
     m_revealAction->setEnabled(m_node != nullptr);
+    m_exportAction->setEnabled(m_node != nullptr);
+    m_detailsAction->setEnabled(m_node != nullptr);
 }
 
 void TextEditorWindow::updatePosition()

@@ -1,5 +1,6 @@
 #include "AnimationSupport.hpp"
 
+#include "../BusyOverlay.hpp"
 #include "../QtConvert.hpp"
 #include "../VfsModel.hpp"
 
@@ -271,8 +272,12 @@ AnimationPicker::AnimationPicker(std::shared_ptr<Session> session, std::shared_p
     }
 
     // Otherwise check in the background; the tree is filled when that's done.
-    m_status->setText(tr("Checking which of %n animation(s) fit this model…", nullptr, static_cast<int>(m_files.size())));
-    connect(&m_check, &QFutureWatcher<std::vector<int>>::finished, this, [this, bones] {
+    const QString checking = tr("Checking which of %n animation(s) fit this model…", nullptr, static_cast<int>(m_files.size()));
+    m_status->setText(checking);
+    auto* busy = new BusyOverlay(m_tree);
+    busy->start(checking);
+    connect(&m_check, &QFutureWatcher<std::vector<int>>::finished, this, [this, bones, busy] {
+        busy->stop();
         FitCache& cache = fitCache();
         if (cache.session.lock() != m_session) {
             cache.session = m_session;
@@ -281,7 +286,7 @@ AnimationPicker::AnimationPicker(std::shared_ptr<Session> session, std::shared_p
         cache.fits.insert(bones, m_check.result());
         showFits(m_check.result());
     });
-    m_check.setFuture(QtConcurrent::run([session = m_session, skeleton = m_skeleton, files = m_files] {
+    m_check.setFuture(QtConcurrent::run([session = m_session, reading = m_session->reading, skeleton = m_skeleton, files = m_files] {
         std::vector<int> fits;
         fits.reserve(files.size());
         for (const VfsNode* node : files) {
@@ -292,10 +297,7 @@ AnimationPicker::AnimationPicker(std::shared_ptr<Session> session, std::shared_p
     }));
 }
 
-AnimationPicker::~AnimationPicker()
-{
-    m_check.waitForFinished();
-}
+AnimationPicker::~AnimationPicker() = default; // (a check that still runs has all it needs)
 
 const VfsNode* AnimationPicker::currentNode() const
 {

@@ -1068,7 +1068,7 @@ void placePart(Mesh& mesh, Mesh::Part& part, const Element& e)
 
 bool ModelTextureDictionary::canRead(std::string_view extension, ByteSpan) const
 {
-    return extension == "model" || extension == "particlemesh";
+    return extension == "model";
 }
 
 Result<std::vector<DictionaryTexture>> ModelTextureDictionary::list(ByteSpan data) const
@@ -1122,7 +1122,7 @@ Result<ByteBuffer> ModelTextureDictionary::replace(ByteSpan data, std::size_t in
 
 bool ModelDecoder::canDecode(std::string_view extension, ByteSpan) const
 {
-    return extension == "model" || extension == "particlemesh";
+    return extension == "model";
 }
 
 Result<Mesh> ModelDecoder::decode(ByteSpan d) const

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "Session.hpp"
+#include "ToolWindow.hpp"
 
-#include <QDialog>
 #include <QElapsedTimer>
 
 #include <memory>
@@ -23,7 +23,7 @@ namespace viewer::app {
 /// ready-made settings to copy, and a test that starts the server the way an
 /// assistant would. The app never changes another program's settings itself.
 /// One window, kept by the main window and given each new session.
-class McpWindow : public QDialog {
+class McpWindow : public ToolWindow {
     Q_OBJECT
 public:
     explicit McpWindow(QWidget* parent = nullptr);

@@ -57,6 +57,8 @@ public:
     [[nodiscard]] const std::vector<Release>& releases() const noexcept { return m_releases; }
     /// The newest one if it is newer than this program, or null.
     [[nodiscard]] const Release* newer() const;
+    /// Whether that has a file for this copy. Without one it has to be fetched from its page.
+    [[nodiscard]] bool canDownload() const { return wanted() != nullptr; }
     [[nodiscard]] State state() const noexcept { return m_state; }
     /// What went wrong last, or nothing.
     [[nodiscard]] const QString& problem() const noexcept { return m_problem; }

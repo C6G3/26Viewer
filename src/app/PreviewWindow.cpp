@@ -1,10 +1,11 @@
 #include "PreviewWindow.hpp"
 
-#include "Exporter.hpp"
 #include "Icons.hpp"
+#include "Importer.hpp"
 #include "MediaFiles.hpp"
 #include "QtConvert.hpp"
 #include "TextureBrowser.hpp"
+#include "Windows.hpp"
 #include "preview/PreviewPane.hpp"
 
 #include <QApplication>
@@ -29,53 +30,40 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     connect(m_pane, &PreviewPane::backupRequested, this, &PreviewWindow::backupRequested);
     connect(m_pane, &PreviewPane::editRequested, this, &PreviewWindow::editRequested);
     connect(m_pane, &PreviewPane::soundsRequested, this, &PreviewWindow::soundsRequested);
-    connect(m_pane, &PreviewPane::textureActivated, this, &PreviewWindow::showTextures);
+    connect(m_pane, &PreviewPane::texturesMade, this, &PreviewWindow::listenTo);
     connect(m_pane, &PreviewPane::fileRequested, this, &PreviewWindow::fileRequested);
 
     m_revealAction = new QAction(icons::theme(TI::GoUp, QStyle::SP_FileDialogToParent), tr("Show in &List"), this);
     m_revealAction->setStatusTip(tr("Select this file in the main window"));
     connect(m_revealAction, &QAction::triggered, this, &PreviewWindow::revealRequested);
 
-    m_extractAction =
-        new QAction(icons::theme(TI::DocumentSaveAs, QStyle::SP_DialogSaveButton), tr("&Extract…"), this);
-    m_extractAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
-    connect(m_extractAction, &QAction::triggered, this, &PreviewWindow::extractRequested);
-
-    m_replaceAction = new QAction(icons::theme(TI::DocumentRevert, QStyle::SP_BrowserReload), tr("&Replace…"), this);
-    m_replaceAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
-    m_replaceAction->setStatusTip(tr("Replace this file with one of your own (or drop a file on this window). "
-                                     "Needs Edit Mode."));
-    m_replaceAction->setEnabled(false);
-    connect(m_replaceAction, &QAction::triggered, this, &PreviewWindow::replaceRequested);
-
     m_exportAction = new QAction(icons::theme(TI::DocumentSend, QStyle::SP_DialogSaveButton), tr("E&xport…"), this);
-    m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_E));
-    m_exportAction->setStatusTip(tr("Save this file converted for other programs (sounds → .wav, models → .obj, "
-                                    "textures → .png / .dds / .jpg / .bmp)"));
+    m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    m_exportAction->setStatusTip(tr("Save this file as it is in the game, or converted for other programs: a model as .glb or .obj with its "
+                                    "textures, a texture as .png or .dds, a drawing as .svg, a font as .ttf, sounds as .wav"));
     connect(m_exportAction, &QAction::triggered, this, &PreviewWindow::exportRequested);
 
     m_importAction = new QAction(icons::theme(TI::DocumentOpen, QStyle::SP_DialogOpenButton), tr("&Import…"), this);
-    m_importAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
-    m_importAction->setStatusTip(tr("Put your own songs, sounds or pictures into this file: they are converted into what the game "
-                                    "needs (you can also drop them on this window)"));
+    m_importAction->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_I), QKeySequence(Qt::CTRL | Qt::Key_R)});
+    m_importAction->setStatusTip(tr("Put your own file in the place of this one, or your own songs, pictures or font into it: they are "
+                                    "converted into what the game needs (you can also drop them on this window)"));
     m_importAction->setEnabled(false);
-    connect(m_importAction, &QAction::triggered, this, [this] { emit importRequested(/*folder=*/false); });
+    connect(m_importAction, &QAction::triggered, this, [this] {
+        if (m_importCheck && m_importCheck(node()))
+            emit importRequested(/*folder=*/false);
+        else // nothing goes into it: another one of its kind takes its place
+            emit replaceRequested();
+    });
     auto* sources = new QMenu(this);
     connect(sources->addAction(m_importAction->icon(), tr("&Files…")), &QAction::triggered, m_importAction, &QAction::trigger);
-    connect(sources->addAction(icons::theme(TI::FolderOpen, QStyle::SP_DirIcon), tr("F&older…")), &QAction::triggered, this,
-            [this] { emit importRequested(/*folder=*/true); });
+    m_importFolderAction = sources->addAction(icons::theme(TI::FolderOpen, QStyle::SP_DirIcon), tr("F&older…"));
+    connect(m_importFolderAction, &QAction::triggered, this, [this] { emit importRequested(/*folder=*/true); });
     m_importAction->setMenu(sources);
 
     m_texturesAction = new QAction(icons::forCategory(FileCategory::Texture), tr("&Textures…"), this);
     m_texturesAction->setStatusTip(tr("The textures inside this file: browse, export, extract or replace them"));
     m_texturesAction->setVisible(false);
     connect(m_texturesAction, &QAction::triggered, this, [this] { showTextures(); });
-
-    m_hashesAction = new QAction(icons::theme(TI::EditFind, QStyle::SP_FileDialogContentsView), tr("&Hashes…"), this);
-    m_hashesAction->setStatusTip(tr("The game's names and numbers: what a text name or archive path hashes to, "
-                                    "and which name a number like 0x020ba8de stands for"));
-    m_hashesAction->setVisible(false);
-    connect(m_hashesAction, &QAction::triggered, this, &PreviewWindow::hashesRequested);
 
     auto* close = new QAction(tr("Close"), this);
     close->setShortcuts({QKeySequence(QKeySequence::Close), QKeySequence(Qt::CTRL | Qt::Key_W),
@@ -94,26 +82,27 @@ PreviewWindow::PreviewWindow(QWidget* parent) : QMainWindow(parent), m_pane(new 
     toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     toolbar->addAction(m_revealAction);
     toolbar->addSeparator();
-    toolbar->addAction(m_extractAction);
     toolbar->addAction(m_exportAction);
-    toolbar->addAction(m_replaceAction);
     toolbar->addAction(m_importAction);
     if (auto* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(m_importAction)))
         button->setPopupMode(QToolButton::MenuButtonPopup);
     toolbar->addSeparator();
     toolbar->addAction(m_texturesAction);
-    toolbar->addAction(m_hashesAction);
 
     statusBar(); // shows status tips and drag & drop feedback
     if (!restoreGeometry(QSettings().value("preview/geometry").toByteArray()))
         resize(1000, 760);
 }
 
-PreviewWindow::~PreviewWindow() = default;
+PreviewWindow::~PreviewWindow()
+{
+    delete m_textures;
+}
 
 void PreviewWindow::setSession(std::shared_ptr<Session> session)
 {
-    m_hashesAction->setVisible(session && session->content.hashTool());
+    if (m_textures && !session) // (it would keep the files open; with the next session it follows again)
+        m_textures->setSource(nullptr, nullptr);
     m_pane->setSession(std::move(session));
 }
 
@@ -141,14 +130,15 @@ void PreviewWindow::showGone()
 void PreviewWindow::followNode()
 {
     const VfsNode* n = node();
-    m_extractAction->setEnabled(n != nullptr);
     m_exportAction->setEnabled(n != nullptr);
     m_revealAction->setEnabled(n != nullptr);
-    m_texturesAction->setVisible(n && m_pane->session() && textureDictionary(*m_pane->session(), *n));
-    setEditMode(m_editMode);
+    // (A pack shows its textures in here, with everything that can be done with them.)
+    const auto category = n && m_pane->session() ? m_pane->session()->content.fileTypes().lookup(n->name()).category : FileCategory::Unknown;
+    m_texturesAction->setVisible(category != FileCategory::Texture && n && m_pane->session() && textureDictionary(*m_pane->session(), *n));
+    updateActions();
     updateTitle();
     // An open Textures window follows (after a replace the file is read again).
-    if (TextureBrowser* b = textureBrowser()) {
+    if (TextureBrowser* b = m_textures) {
         if (n)
             b->setSource(m_pane->session(), n);
         else
@@ -158,27 +148,37 @@ void PreviewWindow::followNode()
 
 TextureBrowser* PreviewWindow::textureBrowser() const
 {
-    return findChild<TextureBrowser*>(QString(), Qt::FindDirectChildrenOnly);
+    return m_textures ? m_textures.data() : m_pane->shownTextures();
+}
+
+void PreviewWindow::listenTo(TextureBrowser* textures)
+{
+    connect(textures, &TextureBrowser::replaceRequested, this, &PreviewWindow::replaceTextureRequested);
+    connect(textures, &TextureBrowser::importRequested, this, &PreviewWindow::importTexturesRequested);
+    connect(textures, &TextureBrowser::renameRequested, this, &PreviewWindow::renameTextureRequested);
+    connect(textures, &TextureBrowser::removeRequested, this, &PreviewWindow::removeTexturesRequested);
 }
 
 void PreviewWindow::showTextures(int index)
 {
-    TextureBrowser* b = textureBrowser();
+    if (TextureBrowser* inside = m_pane->shownTextures()) {
+        if (index >= 0)
+            inside->showTexture(index);
+        return;
+    }
+    TextureBrowser* b = m_textures;
     if (!b) {
-        b = new TextureBrowser(this);
+        b = m_textures = new TextureBrowser;
+        if (!b->testAttribute(Qt::WA_Moved)) // it has no place from the last time
+            placeOver(b, this);
         if (testAttribute(Qt::WA_DontShowOnScreen))
             b->setAttribute(Qt::WA_DontShowOnScreen);
-        connect(b, &TextureBrowser::replaceRequested, this, &PreviewWindow::replaceTextureRequested);
-        connect(b, &TextureBrowser::importRequested, this, &PreviewWindow::importTexturesRequested);
-        connect(b, &TextureBrowser::renameRequested, this, &PreviewWindow::renameTextureRequested);
-        connect(b, &TextureBrowser::removeRequested, this, &PreviewWindow::removeTexturesRequested);
+        listenTo(b);
         b->setSource(m_pane->session(), node());
     }
     if (index >= 0)
         b->showTexture(index);
-    b->show();
-    b->raise();
-    b->activateWindow();
+    bringUp(b);
 }
 
 const VfsNode* PreviewWindow::node() const
@@ -186,12 +186,12 @@ const VfsNode* PreviewWindow::node() const
     return m_pane->node();
 }
 
-void PreviewWindow::setEditMode(bool on)
+void PreviewWindow::updateActions()
 {
-    m_editMode = on;
     const VfsNode* n = node();
-    m_replaceAction->setEnabled(on && n && Vfs::canReplace(*n));
-    m_importAction->setEnabled(n && m_importCheck && m_importCheck(n)); // (asks for Edit Mode itself)
+    const bool canImport = n && m_importCheck && m_importCheck(n);
+    m_importAction->setEnabled(canImport || (n && Vfs::canReplace(*n))); // (asks for Edit Mode itself)
+    m_importFolderAction->setEnabled(canImport);
 }
 
 void PreviewWindow::setEditNotice(const EditNotice& notice)
@@ -216,6 +216,8 @@ void PreviewWindow::closeEvent(QCloseEvent* event)
 {
     if (!testAttribute(Qt::WA_DontShowOnScreen)) // automation runs don't change the user's layout
         QSettings().setValue("preview/geometry", saveGeometry());
+    if (m_textures)
+        m_textures->close();
     QMainWindow::closeEvent(event);
 }
 

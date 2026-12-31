@@ -24,6 +24,8 @@ struct AppSettings {
     int packedPreviewMB = 512; ///< Files in archives up to this size are previewed (read whole).
     int looseReadMB = 64;      ///< Loose files: how much is read for the preview and hex view.
     int textMB = 4;            ///< Text shown in the preview.
+    bool backupReminder = true;   ///< Before a change, the user hears when a file has no backup. (The red banner always says it.)
+    bool editModeQuestion = true; ///< Edit Mode asks before it turns on.
 
     [[nodiscard]] static AppSettings load();
     void save() const;
@@ -60,6 +62,8 @@ private:
     QSpinBox* m_packedPreview;
     QSpinBox* m_looseRead;
     QSpinBox* m_text;
+    QCheckBox* m_backupReminder;
+    QCheckBox* m_editModeQuestion;
 };
 
 } // namespace viewer::app

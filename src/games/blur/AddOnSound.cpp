@@ -107,7 +107,6 @@ public:
         if (!car)
             return std::unexpected(car.error());
         auto made = std::make_unique<Rev>();
-        made->m_install = install;
         made->m_place = place;
         if (auto now = viewer::games::blur::soundOf(*game, *files, *car, records, RevStyle::AsIs))
             made->m_now = std::move(*now);
@@ -136,21 +135,21 @@ public:
         changed.files.emplace_back(m_file, audio::encodeWav(sound));
         // The text beside it says what the old one was made of.
         std::string words(reinterpret_cast<const char*>(m_readme.second.data()), m_readme.second.size());
-        const std::size_t from = words.find(" This one is made of "), to = words.find(". Put a recording", std::min(from, words.size()));
+        const std::size_t from = words.find(" This file was made from "), to = words.find("\n", std::min(from, words.size()));
         if (from != std::string::npos && to != std::string::npos) {
             words.erase(from, to + 1 - from);
             const ByteSpan bytes = asBytes(words);
             m_readme.second.assign(bytes.begin(), bytes.end());
             changed.files.push_back(m_readme);
         }
-        if (auto done = changeAddOnFiles(m_install, m_place, changed, /*keepsOld=*/false); !done)
-            return std::unexpected(done.error());
+        if (auto done = changeAddOnFiles(m_place, changed); !done)
+            return done;
         m_now = sound;
         return {};
     }
 
 private:
-    fs::path m_install, m_place;
+    fs::path m_place;
     AudioClip m_now;
     std::vector<AddOnStart> m_own;
     std::string m_file{kShowroom};

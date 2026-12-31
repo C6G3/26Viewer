@@ -335,7 +335,7 @@ private:
         }
         std::erase_if(m_mentioned, [&](std::uint32_t id) { return names.records.contains(id) || m_game.find(id); });
         if (!m_mentioned.empty())
-            m_from.notes.push_back(std::format("It refers to {} that neither it nor the game has, such as 0x{:08x}",
+            m_from.notes.push_back(std::format("It uses {} that are not in this add-on and not in the game, for example 0x{:08x}",
                                                m_mentioned.size() == 1 ? "a record" : std::format("{} records", m_mentioned.size()), *m_mentioned.begin()));
         return {};
     }
@@ -398,16 +398,42 @@ private:
             else if (isNamedByUser)
                 path = had.folder + renamed(had.stem) + had.extension;
             else if (!had.isPrivate())
-                m_from.notes.push_back(std::format("{} is in both under the same name, and the game takes one of them", path));
+                m_from.notes.push_back(std::format("The two add-ons contain {}. The game uses only one of these files", path));
             const Path now(path);
             if (now.stem != had.stem)
                 changes.emplace_back(had.stem + had.extension, now.stem + now.extension);
         }
         // The longest first: "chiron look.bin" has "look.bin" in it.
         std::ranges::sort(changes, std::greater(), [](const auto& change) { return change.first.size(); });
-        for (auto& [path, data] : m_from.files)
+        for (auto& [path, data] : m_from.files) {
             if (toLower(Path(path).stem + Path(path).extension) == "readme.txt")
                 data = bytesOf(withNames(std::string(textOf(data)), changes));
+            else if (Path(path).folder.empty() && toLower(Path(path).extension) == ".ini")
+                data = bytesOf(asSettingsOfCopy(textOf(data), toLower(path) == "bluraddons.ini"));
+        }
+    }
+
+    /// The name that other add-ons know this one by belongs to the original: with it in both, one of them would get another name. And the
+    /// examples in the lines with a ; are for the files as they are called now.
+    [[nodiscard]] std::string asSettingsOfCopy(std::string_view settings, bool hasId) const
+    {
+        std::string out;
+        bool isAtTop = true;
+        for (std::string_view rest = settings; !rest.empty();) {
+            const std::size_t end = std::min(rest.find('\n'), rest.size() - 1) + 1;
+            std::string line(rest.substr(0, end));
+            rest.remove_prefix(end);
+            const std::size_t start = line.find_first_not_of(" \t"), equals = line.find('=');
+            const char first = start != std::string::npos ? line[start] : '\n';
+            isAtTop = isAtTop && first != '[';
+            if (hasId && isAtTop && first != ';' && equals != std::string::npos && toLower(line.substr(start, line.find_last_not_of(" \t", equals - 1) + 1 - start)) == "id")
+                line.replace(equals + 1, line.find_last_not_of("\r\n") - equals, "");
+            else if (first == ';')
+                for (std::size_t at = 0; (at = line.find(m_before + "_", at)) != std::string::npos; at += m_key.size() + 1)
+                    line.replace(at, m_before.size(), m_key);
+            out += line;
+        }
+        return out;
     }
 
     [[nodiscard]] std::string withNames(std::string text, const std::vector<std::pair<std::string, std::string>>& changes) const

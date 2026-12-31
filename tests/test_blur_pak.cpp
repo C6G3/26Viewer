@@ -250,6 +250,11 @@ TEST_CASE("Replacing entries keeps names, encodings and the other files intact")
                     auto data = (*pak)->read(i);
                     REQUIRE(data);
                     CHECK(*data == files[i].data);
+                    for (const std::size_t count : {std::size_t{100}, std::size_t{70'000}}) { // (more than a chunk)
+                        const auto start = (*pak)->readStart(i, count);
+                        REQUIRE(start);
+                        CHECK(std::ranges::equal(*start, ByteSpan(*data).first(std::min(count, data->size()))));
+                    }
                 }
             }
         }
@@ -285,7 +290,7 @@ TEST_CASE("No chunk is larger than the game's buffer for it")
 TEST_CASE("One file of a changed archive is restored from the archive's backup")
 {
     namespace fs = std::filesystem;
-    const fs::path game = fs::temp_directory_path() / "26viewer_test_restore_one";
+    const fs::path game = test::tempPath("restore_one");
     std::error_code ec;
     fs::remove_all(game, ec);
     const fs::path archive = game / "cache" / "data.pak";
@@ -340,7 +345,7 @@ TEST_CASE("One file of a changed archive is restored from the archive's backup")
 TEST_CASE("MCP server: an archive is backed up by its own path or by a file in it")
 {
     namespace fs = std::filesystem;
-    const fs::path game = fs::temp_directory_path() / "26viewer_test_backup_archive";
+    const fs::path game = test::tempPath("backup_archive");
     for (const char* path : {"cache/data.pak", "data.pak", "data.pak/dir", "cache/data.pak/dir/notes.txt"}) {
         INFO(path);
         std::error_code ec;
@@ -502,6 +507,85 @@ TEST_CASE("A Blur PAK is changed as a whole or not at all, and without growing e
             size = std::filesystem::file_size(file.path);
     }
     CHECK(std::filesystem::file_size(file.path) == size);
+}
+
+TEST_CASE("A large file in a Blur PAK is changed only where it is different")
+{
+    const auto files = sampleFiles();
+    for (const Storage storage : {Storage::Stored, Storage::Chunked})
+        DYNAMIC_SECTION("flags " << static_cast<int>(storage))
+        {
+            test::TempFile file("patch.pak", buildPak(files, storage, 40));
+            const auto indexOf = [&](const PakArchive& pak, std::string_view path) {
+                return static_cast<std::size_t>(std::ranges::find(pak.entries(), path, &ArchiveEntry::path) - pak.entries().begin());
+            };
+            // A bank of 200 KB at the end of the archive.
+            const ByteBuffer large = noise(200'000, 7);
+            for (const ByteBuffer& contents : {noise(10, 7), large}) // (the first time the table gets longer, and what lay there moves)
+                REQUIRE(PakArchive::open(file.path).value()->change(std::vector<Change>{{Kind::Write, "music.baf", {}, contents}}));
+            auto expected = contentsOf(file.path);
+            const auto before = PakArchive::open(file.path).value();
+            const std::size_t bank = indexOf(*before, "music.baf");
+            const std::string lay = before->describeEntry(bank).at(1).value;
+
+            // Longer, with another beginning and something in the middle.
+            const auto patchTo = [&](FilePatch patch) {
+                Change change{Kind::Patch, "music.baf", {}, {}};
+                change.patch = std::move(patch);
+                expected["music.baf"] = change.patch.appliedTo(expected.at("music.baf"));
+                const auto done = PakArchive::open(file.path).value()->change(std::vector<Change>{std::move(change)});
+                INFO((done ? std::string() : done.error().message));
+                REQUIRE(done);
+                CHECK((contentsOf(file.path) == expected));
+                const auto now = PakArchive::open(file.path).value();
+                const std::size_t index = indexOf(*now, "music.baf");
+                CHECK(now->describeEntry(index).at(3).value == std::format("0x{:08X}", PakArchive::contentHash(expected.at("music.baf"))));
+                return now->describeEntry(index).at(1).value;
+            };
+            const bool stays = storage == Storage::Stored;
+            for (FilePatch patch : {FilePatch{260'000, {{0, noise(100, 1)}, {70'000, noise(10, 2)}, {199'990, noise(50, 3)}, {250'000, noise(9'000, 4)}}},
+                                    FilePatch{150'001, {{3, noise(5, 5)}}},      // shorter
+                                    FilePatch{180'000, {}}}) {                   // and where there was something before, there are zeros now
+                const std::string place = patchTo(std::move(patch));
+                CHECK((!stays || place == lay));
+            }
+
+            // Something else lies behind it: then all of it goes to where there is room.
+            REQUIRE(PakArchive::open(file.path).value()->change(std::vector<Change>{{Kind::Write, "next.txt", {}, noise(3'000, 6)}}));
+            expected = contentsOf(file.path);
+            CHECK(patchTo({400'000, {{390'000, noise(10'000, 8)}}}) != lay);
+
+            // What isn't there can't be patched.
+            Change none{Kind::Patch, "none.baf", {}, {}};
+            CHECK_FALSE(PakArchive::open(file.path).value()->change(std::vector<Change>{std::move(none)}));
+        }
+}
+
+TEST_CASE("A Blur PAK that has changed since it was opened isn't written to")
+{
+    // Two that have it open, the way the app had it for a moment right after a change: the second one knows nothing of what the first has done.
+    const auto files = sampleFiles();
+    test::TempFile file("stale.pak", buildPak(files, Storage::Stored, 40));
+    REQUIRE(PakArchive::open(file.path).value()->replace(3, noise(9000, 1)));
+    REQUIRE(PakArchive::open(file.path).value()->replace(3, noise(100, 1))); // a gap is left
+    const auto first = PakArchive::open(file.path).value(), second = PakArchive::open(file.path).value();
+    const ByteBuffer one = noise(5000, 2), other = noise(5000, 3);
+    REQUIRE(first->replace(1, one));
+    const ByteBuffer after = readFile(file.path).value();
+    const auto late = second->replace(2, other); // it would take the same gap, and the first change would be gone
+    CHECK((PakArchive::open(file.path).value()->read(1).value() == one));
+    REQUIRE_FALSE(late);
+    CHECK(late.error().message.contains("has changed on the disk"));
+    CHECK_FALSE(second->change(std::vector<Change>{{Kind::Remove, "dir/notes.txt", {}, {}}}));
+    CHECK_FALSE(second->compact());
+    CHECK_FALSE(first->replace(1, other)); // its own change isn't in there either
+    CHECK((readFile(file.path).value() == after));
+
+    // Opened anew it works, and both changes are there.
+    REQUIRE(PakArchive::open(file.path).value()->replace(2, other));
+    const auto now = PakArchive::open(file.path).value();
+    CHECK((now->read(1).value() == one));
+    CHECK((now->read(2).value() == other));
 }
 
 TEST_CASE("Blur name and content hashes")

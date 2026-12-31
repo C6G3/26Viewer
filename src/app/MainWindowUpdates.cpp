@@ -68,12 +68,10 @@ void MainWindow::lookForUpdates()
 void MainWindow::showUpdates()
 {
     if (!m_updateWindow) {
-        m_updateWindow = new UpdateWindow(*m_updater, this);
-        connect(m_updateWindow, &UpdateWindow::installRequested, this, [this] { offerRestart(0); });
+        m_updateWindow = std::make_unique<UpdateWindow>(*m_updater, nullptr);
+        connect(m_updateWindow.get(), &UpdateWindow::installRequested, this, [this] { offerRestart(0); });
     }
-    m_updateWindow->show();
-    m_updateWindow->raise();
-    m_updateWindow->activateWindow();
+    showTools(m_updateWindow.get());
 }
 
 void MainWindow::offerRestart(int seconds)
@@ -81,14 +79,14 @@ void MainWindow::offerRestart(int seconds)
     const Release* next = m_updater->newer();
     if (!next || m_updater->state() != Updater::State::Ready)
         return;
-    const bool isBusy = m_loadWatcher->isRunning() || m_extractWatcher->isRunning() || m_editWatcher->isRunning();
+    const bool isBusy = m_loadWatcher->isRunning() || m_extractWatcher->isRunning() || isChanging();
     if (seconds > 0 && (isBusy || QApplication::activeModalWidget())) { // not into the middle of something
         QTimer::singleShot(5000, this, [this, seconds] { offerRestart(seconds); });
         return;
     }
     const auto editors = editorWindows();
     const auto unsaved = std::ranges::count_if(editors, &TextEditorWindow::isModified);
-    QWidget* parent = m_updateWindow && m_updateWindow->isVisible() ? static_cast<QWidget*>(m_updateWindow) : this;
+    QWidget* parent = m_updateWindow && m_updateWindow->isVisible() ? static_cast<QWidget*>(m_updateWindow.get()) : this;
     QApplication::alert(this);
     RestartDialog dialog(next->version.toString(), static_cast<int>(unsaved), seconds, parent);
     if (dialog.exec() == QDialog::Accepted)

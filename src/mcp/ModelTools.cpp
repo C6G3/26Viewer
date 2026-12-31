@@ -5,6 +5,7 @@
 
 #include "Place.hpp"
 
+#include "viewer/core/Export.hpp"
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Gltf.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
@@ -611,10 +612,15 @@ Result<std::string> exportModel(const Mesh& mesh, const fs::path& folder, const 
 
     const fs::path pictures = folder / pathOf(name + "_textures");
     std::size_t written = 0;
-    for (const Mesh::Texture& texture : mesh.textures) {
+    std::vector<DictionaryTexture> known; // (some have the same name)
+    for (const Mesh::Texture& texture : mesh.textures)
+        known.push_back({.name = texture.name});
+    const auto names = exporting::fileNames(known);
+    for (std::size_t i = 0; i < mesh.textures.size(); ++i) {
+        const Mesh::Texture& texture = mesh.textures[i];
         const auto image = mesh::textureImage(texture);
         const auto png = image ? image::encodePng(*image) : Result<ByteBuffer>(std::unexpected(image.error()));
-        const auto ok = png ? writeFile(pictures / sanitizeRelativePath(texture.name + ".png"), *png)
+        const auto ok = png ? writeFile(pictures / pathOf(names[i] + ".png"), *png)
                             : Result<void>(std::unexpected(png.error()));
         if (ok)
             ++written;

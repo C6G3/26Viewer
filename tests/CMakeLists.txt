@@ -13,9 +13,11 @@ add_executable(viewer_tests
     test_blur_physics.cpp
     test_blur_level.cpp
     test_blur_data.cpp
+    test_blur_fonts.cpp
     test_blur_mapbuilder.cpp
     test_blur_sounds.cpp
     test_blur_ui.cpp
+    test_export.cpp
     test_gltf.cpp
     test_mcp.cpp
     test_media.cpp
@@ -25,6 +27,7 @@ add_executable(viewer_tests
     test_vfs.cpp
     test_vfs_update.cpp
     test_zip.cpp
+    FontSheets.hpp
     TestUtil.hpp
 )
 target_link_libraries(viewer_tests PRIVATE
@@ -52,3 +55,7 @@ endforeach()
 include(Catch)
 # PRE_TEST: list tests when ctest runs (DLLs are on PATH via the test preset).
 catch_discover_tests(viewer_tests DISCOVERY_MODE PRE_TEST)
+
+if(TARGET viewer_gui)
+    add_subdirectory(app)
+endif()

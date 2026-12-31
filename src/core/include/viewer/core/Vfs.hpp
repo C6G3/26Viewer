@@ -162,6 +162,8 @@ public:
 
     /// Mounts a single archive file at the top level.
     Result<const VfsNode*> mountArchive(const std::filesystem::path& file, const ContentRegistry& content);
+    /// Mounts any single file there, to look at it. (An archive that doesn't open, too.)
+    Result<const VfsNode*> mountFile(const std::filesystem::path& file, const ContentRegistry& content);
 
     // Keeping up with the disk. Looking takes a while and only reads the tree, so it can run beside other
     // readers. Updating is quick, but nobody else may use the tree meanwhile. Nodes that are still there stay the
@@ -183,7 +185,7 @@ public:
     [[nodiscard]] const VfsNode* closestOnDisk(const std::filesystem::path& place) const;
     /// How many archives are open, those in other archives included.
     [[nodiscard]] std::size_t archiveCount() const noexcept { return m_archives.size(); }
-    /// The folder this tree shows; empty for an archive that was opened on its own.
+    /// The folder this tree shows; empty for an archive or a file that was opened on its own.
     [[nodiscard]] const std::filesystem::path& directory() const noexcept { return m_directory; }
     /// Files that are called like archives but don't open as one, and why. They are in the tree as plain files.
     [[nodiscard]] std::vector<std::string> unreadableArchives() const;
@@ -191,6 +193,9 @@ public:
     /// Reads a file node, or a bundle's own bytes. Reads at most `limit` bytes of loose files (archive
     /// entries are always read whole because they are compressed).
     [[nodiscard]] Result<ByteBuffer> read(const VfsNode& node, std::uint64_t limit = UINT64_MAX) const;
+
+    /// The first bytes of a file or a bundle, to tell what it is: quick for large packed ones, too.
+    [[nodiscard]] Result<ByteBuffer> readStart(const VfsNode& node, std::size_t count = 4096) const;
 
     /// The file with this name (in any case) anywhere in the tree; of several the one the game uses. Null: none.
     [[nodiscard]] const VfsNode* findByName(std::string_view name) const;

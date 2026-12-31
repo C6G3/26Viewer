@@ -37,6 +37,7 @@ struct Texture {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t mips = 1; ///< Levels actually stored.
+    std::uint16_t said = 1; ///< Levels that the record speaks of.
 };
 
 std::optional<image::PixelFormat> pixelFormat(std::uint16_t code)
@@ -84,7 +85,8 @@ Result<std::vector<Texture>> readPack(ByteSpan d)
                 return fail(ErrorCode::Unsupported, "texture '{}' has an unknown pixel format {}", t.name,
                             loadScalar<std::uint16_t>(d, p + 20));
             t.format = *format;
-            const std::uint32_t mips = std::max<std::uint16_t>(1, loadScalar<std::uint16_t>(d, p + 22));
+            t.said = loadScalar<std::uint16_t>(d, p + 22);
+            const std::uint32_t mips = std::max<std::uint16_t>(1, t.said);
             t.width = loadScalar<std::uint16_t>(d, p + 24);
             t.height = loadScalar<std::uint16_t>(d, p + 26);
             if (t.offset > d.size() || t.size > d.size() - t.offset)
@@ -150,6 +152,123 @@ Result<ByteBuffer> UiPackTextures::replace(ByteSpan data, std::size_t index, con
                     image::pixelFormatName(t.format), t.mips);
     ByteBuffer out(data.begin(), data.end());
     std::copy(s.data.begin(), s.data.end(), out.begin() + static_cast<std::ptrdiff_t>(t.offset));
+    return out;
+}
+
+bool UiPackTextures::canRebuild(ByteSpan data) const
+{
+    // (Perhaps only the beginning of the file is there, which is enough to see what kinds of records it has.)
+    if (data.size() < kHeader || std::memcmp(data.data(), "2RZB", 4) != 0 || data[4] != std::byte{3} || (std::to_integer<unsigned>(data[5]) & 0xF) == 1)
+        return false;
+    const std::size_t names = kHeader + loadScalar<std::uint32_t>(data, 8);
+    for (std::size_t p = kHeader; p + 28 <= names && p + 28 <= data.size();) {
+        if (loadScalar<std::uint16_t>(data, p + 8) != 1)
+            return false; // something that isn't a texture: it would get lost
+        const std::size_t size = loadScalar<std::uint16_t>(data, p);
+        if (size == 0)
+            break;
+        p += size;
+    }
+    return true;
+}
+
+Result<ByteBuffer> UiPackTextures::rebuild(ByteSpan original, std::span<const NamedTexture> textures) const
+{
+    constexpr std::uint16_t kRecord = 28;
+    std::vector<Texture> old;
+    if (!original.empty()) {
+        auto pack = readPack(original);
+        if (!pack)
+            return std::unexpected(pack.error());
+        if (!canRebuild(original))
+            return fail(ErrorCode::Unsupported, "this pack holds more than textures, so it can't be written anew");
+        old = std::move(*pack);
+    }
+    if (textures.empty())
+        return fail(ErrorCode::Unsupported, "a pack can't be without pictures");
+    // The texture of the old pack that one comes from: at its place, or with its name. (A few names are there twice.)
+    const auto before = [&](std::size_t i) -> const Texture* {
+        if (i < old.size() && old[i].name == textures[i].name)
+            return &old[i];
+        const auto it = std::ranges::find(old, textures[i].name, &Texture::name);
+        return it == old.end() ? nullptr : &*it;
+    };
+    const auto put = [](ByteBuffer& out, auto value) {
+        out.resize(out.size() + sizeof(value));
+        storeScalar(out, out.size() - sizeof(value), value);
+    };
+    ByteBuffer records, names, pixels;
+    for (std::size_t i = 0; i < textures.size(); ++i) {
+        const std::string& name = textures[i].name;
+        image::Surfaces s = textures[i].surfaces;
+        const Texture* const was = before(i);
+        std::uint16_t code = 0;
+        for (const std::uint16_t known : {1, 5, 6, 7})
+            if (pixelFormat(known) == s.format)
+                code = known;
+        if (!code) { // a .dds of another kind
+            const auto picture = image::decodeLevel(s, 0, 0);
+            if (!picture)
+                return std::unexpected(picture.error());
+            const bool fits = picture->width % 4 == 0 && picture->height % 4 == 0;
+            auto made = image::encodeSurfaces(*picture, fits ? image::PixelFormat::BC3 : image::PixelFormat::A8R8G8B8, 1);
+            if (!made)
+                return std::unexpected(made.error());
+            s = std::move(*made);
+            code = fits ? 5 : 6;
+        }
+        if (s.layers != 1 || s.width == 0 || s.height == 0 || s.width > 4096 || s.height > 4096)
+            return fail(ErrorCode::Unsupported, "the picture '{}' can't be {}x{}", name, s.width, s.height);
+        const bool isSame = was && was->format == s.format && was->width == s.width && was->height == s.height && was->mips == s.mipCount;
+        // As many levels as the picture had that was there; a new one gets two, as most have. DXT ones end at 4 pixels.
+        std::uint32_t levels = std::min(s.mipCount, was ? std::max<std::uint32_t>(was->said, 1) : 2u);
+        const auto smallest = [&](std::uint32_t level) { return std::min(s.width, s.height) >> (level - 1); };
+        while (!isSame && levels > 1 && smallest(levels) < (image::isCompressed(s.format) ? 4u : 1u))
+            --levels;
+        const std::size_t size = image::chainSize(s.format, s.width, s.height, levels);
+        if (s.data.size() < size)
+            return fail(ErrorCode::InvalidFormat, "the picture '{}' is shorter than it should be", name);
+        const bool isLast = i + 1 == textures.size();
+        put(records, isLast ? std::uint16_t{0} : kRecord);
+        put(records, static_cast<std::uint16_t>(names.size()));
+        put(records, static_cast<std::uint32_t>(pixels.size()));
+        put(records, std::uint16_t{1});
+        put(records, was ? loadScalar<std::uint16_t>(original, was->record + 10)
+                         : old.empty() ? std::uint16_t{0} : loadScalar<std::uint16_t>(original, old.front().record + 10));
+        put(records, static_cast<std::uint32_t>(size));
+        put(records, was ? loadScalar<std::uint32_t>(original, was->record + 16) : std::uint32_t{0});
+        put(records, code);
+        put(records, isSame ? was->said : static_cast<std::uint16_t>(levels));
+        put(records, static_cast<std::uint16_t>(s.width));
+        put(records, static_cast<std::uint16_t>(s.height));
+        names.append_range(asBytes(name));
+        names.push_back(std::byte{0});
+        pixels.append_range(ByteSpan(s.data).first(size));
+        if (names.size() > 0xFFFF)
+            break;
+    }
+    if (records.size() + names.size() > 0xFFFF)
+        return fail(ErrorCode::Unsupported, "{} pictures with these names are too many for one pack", textures.size());
+    ByteBuffer out;
+    if (original.empty()) {
+        out.append_range(asBytes("2RZB"));
+        put(out, std::uint8_t{3});
+        put(out, std::uint8_t{2});
+        out.resize(kHeader);
+    } else {
+        out.append_range(original.first(kHeader));
+    }
+    storeScalar(out, 6, static_cast<std::uint16_t>(records.size() + names.size()));
+    storeScalar(out, 8, static_cast<std::uint32_t>(records.size()));
+    storeScalar(out, 12, static_cast<std::uint32_t>(pixels.size()));
+    out.append_range(records);
+    out.append_range(names);
+    out.append_range(pixels);
+    if (!original.empty()) { // most have a few bytes behind the pixels
+        const std::size_t end = kHeader + std::size_t{loadScalar<std::uint16_t>(original, 6)} + loadScalar<std::uint32_t>(original, 12);
+        if (end < original.size())
+            out.append_range(original.subspan(end));
+    }
     return out;
 }
 

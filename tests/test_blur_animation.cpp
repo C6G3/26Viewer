@@ -5,6 +5,8 @@
 #include "ModelDecoder.hpp"
 #include "PakArchive.hpp"
 
+#include "viewer/core/FileContext.hpp"
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -60,6 +62,113 @@ TEST_CASE("Poses follow the bone hierarchy and interpolate keys")
     const auto p = anim::apply(world[1], {0, 0, 0});
     CHECK(p[0] == Catch::Approx(-std::sin(0.785398f)).margin(1e-4));
     CHECK(p[1] == Catch::Approx(std::cos(0.785398f)).margin(1e-4));
+}
+
+TEST_CASE("What the parts of an animation do is worked out from their keys")
+{
+    const auto about = [](std::array<float, 3> axis, float degrees) {
+        const float half = degrees / 2 * 3.14159265f / 180;
+        return std::array<float, 4>{axis[0] * std::sin(half), axis[1] * std::sin(half), axis[2] * std::sin(half), std::cos(half)};
+    };
+    Animation clip;
+    clip.frameCount = 61;
+    clip.fps = 30;
+    clip.bones = {"lid", "door", "fan", "flap", "still", "lens"};
+    // A lid that waits for half a second, slides up and back, and stays there.
+    clip.channels.push_back({"lid", Animation::Kind::Position, {0, 15, 45, 60}, {{0, 1, 0, 0}, {0, 1, 0, 0}, {0, 1.05f, -0.4f, 0}, {0, 1.05f, -0.4f, 0}}});
+    // A door whose hinge is half a metre in front of its own middle: it opens and shuts again.
+    Animation::Channel turns{"door", Animation::Kind::Rotation, {}, {}}, moves{"door", Animation::Kind::Position, {}, {}};
+    for (int frame = 0; frame <= 60; frame += 5) {
+        const float degrees = 60 * (1 - std::abs(frame - 30) / 30.0f), radians = degrees * 3.14159265f / 180;
+        turns.frames.push_back(static_cast<float>(frame));
+        turns.values.push_back(about({0, 1, 0}, degrees));
+        const std::array<float, 3> middle = anim::rotate(anim::toMatrix({.rotation = turns.values.back()}), {0, 0, -0.5f});
+        moves.frames.push_back(static_cast<float>(frame));
+        moves.values.push_back({-1 + middle[0], 0.5f + middle[1], 0.8f + middle[2], 0});
+        static_cast<void>(radians);
+    }
+    clip.channels.push_back(turns);
+    clip.channels.push_back(moves);
+    // A fan that turns twice around.
+    Animation::Channel spins{"fan", Animation::Kind::Rotation, {}, {}};
+    for (int step = 0; step <= 12; ++step) {
+        spins.frames.push_back(static_cast<float>(5 * step));
+        spins.values.push_back(about({0, 0, 1}, static_cast<float>(-60 * step)));
+    }
+    clip.channels.push_back(spins);
+    clip.channels.push_back({"flap", Animation::Kind::Scale, {0, 60}, {{2, 1, 1, 0}, {4, 1, 1, 0}}});
+    clip.channels.push_back({"still", Animation::Kind::Rotation, {0}, {{0, 0, 0, 1}}});
+
+    const std::vector<anim::PartMotion> parts = anim::motionsOf(clip);
+    REQUIRE(parts.size() == 6);
+    using Catch::Approx;
+
+    CHECK(parts[0].part == "lid");
+    CHECK(parts[0].degrees == 0);
+    CHECK(parts[0].metres == Approx(0.4031f).margin(0.001));
+    CHECK(parts[0].way[2] == Approx(-0.4f));
+    CHECK(parts[0].from == Approx(0.5f));
+    CHECK(parts[0].to == Approx(1.5f));
+    CHECK_FALSE(parts[0].returns);
+
+    CHECK(parts[1].degrees == Approx(60).margin(0.2));
+    CHECK(parts[1].axis[1] == Approx(1).margin(0.001));
+    CHECK(parts[1].returns);
+    REQUIRE(parts[1].hinge);
+    CHECK((*parts[1].hinge)[0] == Approx(-1).margin(0.005));
+    CHECK((*parts[1].hinge)[2] == Approx(0.8f).margin(0.005));
+
+    CHECK(parts[2].degrees == Approx(720).margin(1));
+    CHECK(parts[2].axis[2] == Approx(-1).margin(0.001));
+    CHECK(parts[2].returns);
+    CHECK_FALSE(parts[2].hinge);
+
+    CHECK(parts[3].scale[0] == Approx(2));
+    CHECK(parts[4].isStill());
+    CHECK(parts[5].isStill());
+}
+
+TEST_CASE("An animation says with which lines a car uses it")
+{
+    const CycleDecoder decoder;
+    DecompileContext context;
+    std::string asked, settings;
+    context.readFolder = [&](std::string_view folder) {
+        asked = folder;
+        std::vector<DecompileContext::File> files;
+        if (!settings.empty())
+            files.push_back({"BlurAddOns.ini", ByteBuffer(reinterpret_cast<const std::byte*>(settings.data()), reinterpret_cast<const std::byte*>(settings.data()) + settings.size())});
+        return files;
+    };
+    const auto textOf = [](const std::vector<UseLine>& uses, std::size_t number) { return uses.at(number).text; };
+
+    auto uses = decoder.uses("BLUR_1_2/addons/chiron/animations/soft/roof.cycle", context);
+    REQUIRE(uses.size() == 5);
+    CHECK(asked == "addons/chiron");
+    CHECK(textOf(uses, 0) == "Clip=soft/roof.cycle");
+    CHECK(textOf(uses, 1) == "car.animate(\"soft/roof.cycle\")");
+    CHECK(textOf(uses, 2) == "Clip=chiron/soft/roof.cycle");
+    CHECK(textOf(uses, 4) == "animations/chiron/soft/roof.cycle");
+
+    // A single file, with a name of its own in its settings.
+    settings = "; about it\r\n Id = gtr \r\n[Mirror Left]\r\nId=wrong\r\n";
+    uses = decoder.uses("BLUR_1_2/addons/Nissan GT-R (R35).pak/animations/roof.cycle", context);
+    REQUIRE(uses.size() == 5);
+    CHECK(asked.empty());
+    CHECK(textOf(uses, 2) == "Clip=gtr/roof.cycle");
+    settings = "Id=\n";
+    CHECK(textOf(decoder.uses("BLUR_1_2/addons/Nissan GT-R (R35).pak/animations/roof.cycle", context), 2) == "Clip=Nissan GT-R (R35)/roof.cycle");
+
+    // Only the add-on was opened.
+    settings.clear();
+    CHECK(textOf(decoder.uses("chiron/animations/roof.cycle", context), 2) == "Clip=chiron/roof.cycle");
+    // The player's own, and one of the game.
+    uses = decoder.uses("BLUR_1_2/scripts/BlurTriggers/door.cycle", context);
+    REQUIRE(uses.size() == 3);
+    CHECK(textOf(uses, 0) == "Clip=door.cycle");
+    uses = decoder.uses("BLUR_1_2/cache/root.pak/models/props/fan.cycle", context);
+    REQUIRE(uses.size() == 1);
+    CHECK(uses.front().text.empty());
 }
 
 TEST_CASE("Real Blur skeletons, cycles and skinned characters (set BLUR_DIR to enable)")

@@ -2,6 +2,7 @@
 
 #include "Icons.hpp"
 #include "QtConvert.hpp"
+#include "Steady.hpp"
 
 #include <QDialogButtonBox>
 #include <QDir>
@@ -92,6 +93,7 @@ GamePickerDialog::GamePickerDialog(const GameRegistry& games, QWidget* parent)
     form->addRow(tr("Install folder:"), pathRow);
     form->addRow(QString(), m_status);
     m_status->setWordWrap(true);
+    m_status->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     m_open = buttons->addButton(tr("Open"), QDialogButtonBox::AcceptRole);
@@ -173,14 +175,12 @@ void GamePickerDialog::validate()
     }
     const bool found = setFolder(*m_list->currentItem(), *game, text);
     const QString title = toQString(game->info().title);
-    if (text.isEmpty())
-        m_status->setText(tr("Choose the folder where %1 is installed.").arg(title));
-    else if (!exists)
-        m_status->setText(tr("⚠ That folder does not exist."));
-    else if (found)
-        m_status->setText(tr("✔ This is a %1 folder.").arg(title));
-    else
-        m_status->setText(tr("⚠ This doesn't look like a %1 install — loose files will still be shown.").arg(title));
+    const QString isGame = tr("✔ This is a %1 folder.").arg(title), isOther = tr("⚠ This doesn't look like a %1 install — loose files will still be shown.").arg(title);
+    makeRoomFor(m_status, {isGame, isOther}, 380); // (the fields above stay where they are)
+    m_status->setText(text.isEmpty() ? tr("Choose the folder where %1 is installed.").arg(title)
+                      : !exists      ? tr("⚠ That folder does not exist.")
+                      : found        ? isGame
+                                     : isOther);
 }
 
 void GamePickerDialog::browse()

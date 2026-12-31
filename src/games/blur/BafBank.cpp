@@ -27,7 +27,9 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <numeric>
+#include <optional>
 
 namespace viewer::games::blur {
 
@@ -349,65 +351,118 @@ std::optional<ByteBuffer> BafFormat::renamed(ByteSpan original, std::string_view
     return out;
 }
 
-Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& change) const
-{
-    if (original.size() < 0x34 || std::memcmp(original.data(), "BANK", 4) != 0)
-        return fail(ErrorCode::InvalidFormat, "not a Blur audio bank (no BANK header)");
-    const auto headerSize = loadScalar<std::uint32_t>(original, 4);
-    const auto count = loadScalar<std::uint32_t>(original, 12);
+namespace {
 
-    /// A sound as it is in the bank, and what becomes of it.
+/// Reads some bytes of a bank.
+using Reader = std::function<Result<ByteBuffer>(std::uint64_t at, std::size_t count)>;
+
+/// A bank with its records, and where the data of its sounds is.
+struct Records {
+    ByteBuffer head; ///< Up to the end of the records.
+    std::size_t headerSize = 0;
+    std::vector<std::size_t> starts, places, sizes;
+    std::uint64_t end = 0; ///< Of the bank.
+    bool isStream = false;
+
+    [[nodiscard]] ByteSpan recordOf(std::size_t i) const { return ByteSpan(head).subspan(starts[i], loadScalar<std::uint32_t>(head, starts[i] + 4)); }
+};
+
+Result<Records> recordsOf(const Reader& read, std::uint64_t size)
+{
+    const auto start = size < 0x34 ? fail(ErrorCode::InvalidFormat, "too short") : read(0, 0x34);
+    if (!start || std::memcmp(start->data(), "BANK", 4) != 0)
+        return fail(ErrorCode::InvalidFormat, "not a Blur audio bank (no BANK header)");
+    Records bank;
+    bank.end = size;
+    bank.headerSize = loadScalar<std::uint32_t>(*start, 4);
+    const auto count = loadScalar<std::uint32_t>(*start, 12);
+    if (bank.headerSize < 0x34 || bank.headerSize > size)
+        return fail(ErrorCode::InvalidFormat, "the header of this bank is damaged");
+    auto header = read(0, bank.headerSize);
+    if (!header)
+        return std::unexpected(header.error());
+    bank.head = std::move(*header);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::size_t p = bank.head.size();
+        const auto fixed = p + kRecordSize <= size ? read(p, kRecordSize) : fail(ErrorCode::InvalidFormat, "");
+        if (!fixed || std::memcmp(fixed->data(), "WAVE", 4) != 0)
+            return fail(ErrorCode::InvalidFormat, "WAVE record {} missing", i);
+        const auto recordSize = loadScalar<std::uint32_t>(*fixed, 4);
+        const std::uint64_t place = loadScalar<std::uint32_t>(*fixed, 44), length = loadScalar<std::uint32_t>(*fixed, 48);
+        if (recordSize < kRecordSize || p + recordSize > size || place + length > size)
+            return fail(ErrorCode::InvalidFormat, "sound {} has bad data bounds", i);
+        const auto record = read(p, recordSize);
+        if (!record)
+            return std::unexpected(record.error());
+        bank.starts.push_back(p);
+        bank.places.push_back(static_cast<std::size_t>(place));
+        bank.sizes.push_back(static_cast<std::size_t>(length));
+        bank.head.append_range(*record);
+    }
+    const std::size_t firstData = bank.places.empty() ? 0 : std::ranges::min(bank.places);
+    bank.isStream = !bank.places.empty() && firstData % kStreamUnit == 0 && firstData > bank.head.size() + 8;
+    return bank;
+}
+
+/// The sounds get the places that the game's own banks give them, whatever wrote this one. That is fine as long as there is
+/// nothing else in it that would get lost: before each sound "DATA" and its size, and zeros between them.
+Result<void> checkGaps(const Records& bank, const Reader& read)
+{
+    std::vector<std::size_t> order(bank.places.size());
+    std::ranges::iota(order, std::size_t{0});
+    std::ranges::sort(order, {}, [&bank](std::size_t i) { return bank.places[i]; });
+    std::uint64_t at = bank.head.size();
+    const auto isEmptyUpTo = [&](std::uint64_t end) {
+        constexpr std::uint64_t kAtOnce = 1u << 20;
+        for (; at < end; at += std::min(kAtOnce, end - at)) {
+            const auto bytes = read(at, static_cast<std::size_t>(std::min(kAtOnce, end - at)));
+            if (!bytes || !std::ranges::all_of(*bytes, [](std::byte b) { return b == std::byte{0}; }))
+                return false;
+        }
+        return true;
+    };
+    for (const std::size_t i : order) {
+        const auto name = [&] { return fixedString(bank.recordOf(i), 12, kNameSize); };
+        const auto tag = bank.places[i] >= at + 8 && isEmptyUpTo(bank.places[i] - 8) ? read(bank.places[i] - 8, 8) : fail(ErrorCode::Unsupported, "");
+        if (!tag || std::memcmp(tag->data(), kDataTag.data(), kDataTag.size()) != 0 || loadScalar<std::uint32_t>(*tag, 4) != bank.sizes[i] + 8)
+            return fail(ErrorCode::Unsupported, "{} lies in this bank in a way that isn't known: nothing was changed", name());
+        at = bank.places[i] + bank.sizes[i];
+    }
+    if (!isEmptyUpTo(bank.end))
+        return fail(ErrorCode::Unsupported, "there is something at the end of this bank that isn't known: nothing was changed");
+    return {};
+}
+
+/// A bank with a change in it: its new beginning, and which sound comes where.
+struct Arranged {
     struct Sound {
+        std::optional<std::size_t> old;      ///< Its number in the bank as it was.
+        const PackedSound* fresh = nullptr;  ///< Its new contents.
+        std::size_t size = 0;
+    };
+    std::vector<Sound> sounds;
+    Layout layout;
+    ByteBuffer head;
+};
+
+Result<Arranged> arrange(const Records& bank, const BankChange& change)
+{
+    /// A sound as it is in the bank, and what becomes of it.
+    struct Placed {
+        std::optional<std::size_t> old;
         ByteSpan record; ///< Empty for a new one.
         std::uint32_t type = kAdpcm;
         std::string name;
-        ByteSpan data;
         const PackedSound* fresh = nullptr;
         bool isNamed = false; ///< Its name is new, too.
     };
-    std::vector<Sound> sounds;
-    std::vector<std::size_t> places, sizes;
-    std::size_t p = headerSize;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        if (p + kRecordSize > original.size() || std::memcmp(original.data() + p, "WAVE", 4) != 0)
-            return fail(ErrorCode::InvalidFormat, "WAVE record {} missing", i);
-        const auto size = loadScalar<std::uint32_t>(original, p + 4);
-        const std::size_t place = loadScalar<std::uint32_t>(original, p + 44);
-        const std::size_t length = loadScalar<std::uint32_t>(original, p + 48);
-        if (size < kRecordSize || p + size > original.size() || place + length > original.size())
-            return fail(ErrorCode::InvalidFormat, "sound {} has bad data bounds", i);
-        sounds.push_back({original.subspan(p, size), loadScalar<std::uint32_t>(original, p + 8), fixedString(original, p + 12, kNameSize),
-                          original.subspan(place, length), nullptr, false});
-        places.push_back(place);
-        sizes.push_back(length);
-        p += size;
+    const std::size_t count = bank.starts.size();
+    std::vector<Placed> sounds;
+    for (std::size_t i = 0; i < count; ++i) {
+        const ByteSpan record = bank.recordOf(i);
+        sounds.push_back({i, record, loadScalar<std::uint32_t>(record, 8), fixedString(record, 12, kNameSize), nullptr, false});
     }
-    const std::size_t recordsEnd = p;
-    const std::size_t firstData = places.empty() ? 0 : std::ranges::min(places);
-    const bool isStream = !places.empty() && firstData % kStreamUnit == 0 && firstData > recordsEnd + 8;
-    if (change.empty())
-        return ByteBuffer(original.begin(), original.end());
 
-    // The sounds get the places that the game's own banks give them, whatever wrote this one. That is fine as long as there is
-    // nothing else in it that would get lost: before each sound "DATA" and its size, and zeros between them.
-    std::vector<std::size_t> order(places.size());
-    std::ranges::iota(order, std::size_t{0});
-    std::ranges::sort(order, {}, [&places](std::size_t i) { return places[i]; });
-    std::size_t at = recordsEnd;
-    const auto isEmptyUpTo = [&](std::size_t end) {
-        return std::ranges::all_of(original.subspan(at, end - at), [](std::byte b) { return b == std::byte{0}; });
-    };
-    for (const std::size_t i : order) {
-        const std::size_t tag = places[i] - 8;
-        if (places[i] < at + 8 || !isEmptyUpTo(tag) || std::memcmp(original.data() + tag, kDataTag.data(), kDataTag.size()) != 0
-            || loadScalar<std::uint32_t>(original, tag + 4) != sizes[i] + 8)
-            return fail(ErrorCode::Unsupported, "{} lies in this bank in a way that isn't known: nothing was changed", sounds[i].name);
-        at = places[i] + sizes[i];
-    }
-    if (!isEmptyUpTo(original.size()))
-        return fail(ErrorCode::Unsupported, "there is something at the end of this bank that isn't known: nothing was changed");
-
-    // What changes.
     const auto isUsable = [](const PackedSound& sound) { return sound.channels > 0 && sound.channels <= 8 && sound.sampleRate > 0 && !sound.data.empty(); };
     for (const auto& [index, sound] : change.replacements) {
         if (index >= count)
@@ -423,7 +478,7 @@ Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& chang
         sounds[index].isNamed = true;
     }
     // (Of the settings, only the volume of the last one that is there is worth taking over.)
-    const auto like = std::ranges::find_last(sounds, kAdpcm, &Sound::type);
+    const auto like = std::ranges::find_last(sounds, kAdpcm, &Placed::type);
     const ByteSpan model = like.empty() ? ByteSpan() : like.begin()->record;
     for (std::size_t i = count; i-- > 0;)
         if (change.removed.contains(i))
@@ -431,59 +486,55 @@ Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& chang
     for (const NewSound& addition : change.additions) {
         if (!isUsable(addition.sound))
             return fail(ErrorCode::InvalidFormat, "'{}' has no usable audio", addition.name);
-        sounds.push_back({ByteSpan(), kAdpcm, addition.name, ByteSpan(), &addition.sound, true});
+        sounds.push_back({std::nullopt, ByteSpan(), kAdpcm, addition.name, &addition.sound, true});
     }
     if (sounds.empty() && count > 0)
         return fail(ErrorCode::Unsupported, "a bank needs at least one sound");
-    for (const Sound& sound : sounds) {
+    for (const Placed& sound : sounds) {
         if (!sound.isNamed)
             continue;
         if (sound.name.empty() || sound.name.size() >= kNameSize)
             return fail(ErrorCode::Unsupported, "'{}' is no name for a sound: 1 to 31 characters fit in", sound.name);
-        if (std::ranges::count(sounds, toLower(sound.name), [](const Sound& other) { return toLower(other.name); }) > 1)
+        if (std::ranges::count(sounds, toLower(sound.name), [](const Placed& other) { return toLower(other.name); }) > 1)
             return fail(ErrorCode::InvalidFormat, "there is a sound called {} already", sound.name);
     }
 
-    std::size_t end = headerSize;
-    sizes.clear();
-    for (const Sound& sound : sounds) {
+    Arranged out;
+    std::size_t end = bank.headerSize;
+    std::vector<std::size_t> sizes;
+    for (const Placed& sound : sounds) {
         end += sound.record.empty() ? kRecordSize : sound.record.size();
-        sizes.push_back(sound.fresh ? sound.fresh->data.size() : sound.data.size());
+        sizes.push_back(sound.fresh ? sound.fresh->data.size() : bank.sizes[*sound.old]);
+        out.sounds.push_back({sound.old, sound.fresh, sizes.back()});
     }
-    const Layout layout = layOut(end, sizes, isStream || places.empty());
-    if (layout.end > UINT32_MAX)
+    out.layout = layOut(end, sizes, bank.isStream || bank.places.empty());
+    if (out.layout.end > UINT32_MAX)
         return fail(ErrorCode::Unsupported, "the bank would get larger than the 4 GiB there can be in one");
-    ByteBuffer out(original.begin(), original.begin() + headerSize);
-    out.resize(layout.end);
-    const auto put = [&out](std::size_t place, const auto& value) { std::memcpy(out.data() + place, &value, sizeof value); };
+    out.head.assign(bank.head.begin(), bank.head.begin() + static_cast<std::ptrdiff_t>(bank.headerSize));
+    out.head.resize(end);
+    const auto put = [&out](std::size_t place, const auto& value) { std::memcpy(out.head.data() + place, &value, sizeof value); };
     put(12, static_cast<std::uint32_t>(sounds.size()));
 
-    std::size_t record = headerSize;
+    std::size_t record = bank.headerSize;
     for (std::size_t i = 0; i < sounds.size(); ++i) {
-        const Sound& sound = sounds[i];
+        const Placed& sound = sounds[i];
         const std::size_t recordSize = sound.record.empty() ? kRecordSize : sound.record.size();
         const ByteSpan from = sound.record.empty() ? model : sound.record;
         if (!from.empty()) {
-            std::ranges::copy(from, out.begin() + static_cast<std::ptrdiff_t>(record));
+            std::ranges::copy(from.first(std::min(from.size(), recordSize)), out.head.begin() + static_cast<std::ptrdiff_t>(record));
         } else {
-            std::memcpy(out.data() + record, "WAVE", 4);
+            std::memcpy(out.head.data() + record, "WAVE", 4);
             put(record + 8, kAdpcm);
             put(record + 52, 1.0f);
             put(record + 56, std::uint32_t{25});
         }
         put(record + 4, static_cast<std::uint32_t>(recordSize));
         if (sound.isNamed) {
-            std::memset(out.data() + record + 12, 0, kNameSize);
-            std::memcpy(out.data() + record + 12, sound.name.data(), sound.name.size());
+            std::memset(out.head.data() + record + 12, 0, kNameSize);
+            std::memcpy(out.head.data() + record + 12, sound.name.data(), sound.name.size());
         }
-
-        const ByteSpan data = sound.fresh ? ByteSpan(sound.fresh->data) : sound.data;
-        const std::size_t place = layout.places[i];
-        std::memcpy(out.data() + place - 8, kDataTag.data(), kDataTag.size());
-        put(place - 4, static_cast<std::uint32_t>(data.size() + 8));
-        std::ranges::copy(data, out.begin() + static_cast<std::ptrdiff_t>(place));
-        put(record + 44, static_cast<std::uint32_t>(place));
-        put(record + 48, static_cast<std::uint32_t>(data.size()));
+        put(record + 44, static_cast<std::uint32_t>(out.layout.places[i]));
+        put(record + 48, static_cast<std::uint32_t>(sizes[i]));
         if (sound.record.empty() && !sound.fresh->isLooped)
             put(record + 72, std::uint16_t{0}); // plays once, whatever the one it is like does
         if (const PackedSound* fresh = sound.fresh) {
@@ -496,8 +547,8 @@ Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& chang
             } else {
                 put(record + 64, fresh->sampleRate);
                 put(record + 68, static_cast<std::uint32_t>(fresh->frames));
-                out[record + 74] = std::byte{4};
-                out[record + 75] = static_cast<std::byte>(fresh->channels);
+                out.head[record + 74] = std::byte{4};
+                out.head[record + 75] = static_cast<std::byte>(fresh->channels);
                 if (fresh->isLooped)
                     put(record + 72, static_cast<std::uint16_t>(*fresh->isLooped ? 1 : 0));
             }
@@ -505,6 +556,90 @@ Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& chang
         record += recordSize;
     }
     return out;
+}
+
+/// "DATA" and the size, as they stand before a sound.
+void putTag(std::span<std::byte, 8> at, std::size_t size)
+{
+    std::memcpy(at.data(), kDataTag.data(), kDataTag.size());
+    const auto whole = static_cast<std::uint32_t>(size + 8);
+    std::memcpy(at.data() + 4, &whole, sizeof whole);
+}
+
+} // namespace
+
+Result<ByteBuffer> BafFormat::rebuild(ByteSpan original, const BankChange& change) const
+{
+    const Reader read = [original](std::uint64_t at, std::size_t count) -> Result<ByteBuffer> {
+        if (at > original.size() || count > original.size() - at)
+            return fail(ErrorCode::InvalidFormat, "the bank ends too early");
+        const ByteSpan bytes = original.subspan(static_cast<std::size_t>(at), count);
+        return ByteBuffer(bytes.begin(), bytes.end());
+    };
+    const auto bank = recordsOf(read, original.size());
+    if (!bank)
+        return std::unexpected(bank.error());
+    if (change.empty())
+        return ByteBuffer(original.begin(), original.end());
+    if (auto ok = checkGaps(*bank, read); !ok)
+        return std::unexpected(ok.error());
+    const auto arranged = arrange(*bank, change);
+    if (!arranged)
+        return std::unexpected(arranged.error());
+    ByteBuffer out = arranged->head;
+    out.resize(arranged->layout.end);
+    for (std::size_t i = 0; i < arranged->sounds.size(); ++i) {
+        const Arranged::Sound& sound = arranged->sounds[i];
+        const std::size_t place = arranged->layout.places[i];
+        putTag(std::span(out).subspan(place - 8).first<8>(), sound.size);
+        std::ranges::copy(sound.fresh ? ByteSpan(sound.fresh->data) : original.subspan(bank->places[*sound.old], sound.size), out.begin() + static_cast<std::ptrdiff_t>(place));
+    }
+    return out;
+}
+
+Result<std::optional<FilePatch>> BafFormat::patch(const ByteSource& original, const BankChange& change) const
+{
+    const Reader read = [&original](std::uint64_t at, std::size_t count) { return original.read(at, count); };
+    const auto bank = recordsOf(read, original.size());
+    if (!bank)
+        return std::unexpected(bank.error());
+    if (auto ok = checkGaps(*bank, read); !ok)
+        return std::unexpected(ok.error());
+    auto arranged = arrange(*bank, change);
+    if (!arranged)
+        return std::unexpected(arranged.error());
+    // Every sound that stays has to stay where it is.
+    std::uint64_t kept = bank->head.size();
+    for (std::size_t i = 0; i < arranged->sounds.size(); ++i) {
+        const Arranged::Sound& sound = arranged->sounds[i];
+        if (!sound.old)
+            continue;
+        if (sound.fresh || bank->places[*sound.old] != arranged->layout.places[i])
+            return std::nullopt;
+        kept = std::max<std::uint64_t>(kept, arranged->layout.places[i] + sound.size);
+    }
+    FilePatch patch{.size = arranged->layout.end, .pieces = {}};
+    // (Where there were more records there are zeros now, and behind the last sound that is left as well.)
+    const std::uint64_t oldEnd = bank->head.size();
+    ByteBuffer head = std::move(arranged->head);
+    head.resize(std::max<std::size_t>(head.size(), static_cast<std::size_t>(std::min(oldEnd, patch.size))));
+    const std::uint64_t headEnd = head.size();
+    patch.pieces.push_back({0, std::move(head)});
+    ByteBuffer rest(static_cast<std::size_t>(patch.size - std::max(kept, headEnd)));
+    const std::uint64_t from = std::max(kept, headEnd);
+    for (std::size_t i = 0; i < arranged->sounds.size(); ++i) {
+        const Arranged::Sound& sound = arranged->sounds[i];
+        if (sound.old)
+            continue;
+        const std::uint64_t place = arranged->layout.places[i];
+        if (place < from + 8)
+            return std::nullopt;
+        putTag(std::span(rest).subspan(static_cast<std::size_t>(place - 8 - from)).first<8>(), sound.size);
+        std::ranges::copy(sound.fresh->data, rest.begin() + static_cast<std::ptrdiff_t>(place - from));
+    }
+    if (!rest.empty())
+        patch.pieces.push_back({from, std::move(rest)});
+    return patch;
 }
 
 } // namespace viewer::games::blur

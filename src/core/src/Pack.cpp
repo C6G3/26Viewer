@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
 #include <random>
 
 namespace viewer::pack {
@@ -68,6 +69,19 @@ Result<std::unique_ptr<Archive>> openArchive(const fs::path& file, const Content
     return format->open(file);
 }
 
+/// What is in the file `path` of a folder on the disk (then `archive` is null) or of an archive now; nothing when there is no such file.
+std::optional<Result<ByteBuffer>> contentsNow(const fs::path& place, const Archive* archive, const std::string& path)
+{
+    if (!archive) {
+        std::error_code ec;
+        const fs::path file = place / sanitizeRelativePath(path);
+        return fs::is_regular_file(file, ec) ? std::optional(readFile(file)) : std::nullopt;
+    }
+    const auto entries = archive->entries();
+    const auto found = std::ranges::find(entries, toLower(path), [](const ArchiveEntry& entry) { return toLower(entry.path); });
+    return found != entries.end() ? std::optional(archive->read(static_cast<std::size_t>(found - entries.begin()))) : std::nullopt;
+}
+
 /// The changes that take these back again.
 Result<PlaceChange> inverse(const PlaceChange& change, const ContentRegistry& content)
 {
@@ -80,16 +94,7 @@ Result<PlaceChange> inverse(const PlaceChange& change, const ContentRegistry& co
             return std::unexpected(opened.error());
         archive = std::move(*opened);
     }
-    /// What is there now; nothing when there is no such file.
-    const auto read = [&](const std::string& path) -> std::optional<Result<ByteBuffer>> {
-        if (isFolder) {
-            const fs::path file = change.place / sanitizeRelativePath(path);
-            return fs::is_regular_file(file, ec) ? std::optional(readFile(file)) : std::nullopt;
-        }
-        const auto entries = archive->entries();
-        const auto found = std::ranges::find(entries, toLower(path), [](const ArchiveEntry& entry) { return toLower(entry.path); });
-        return found != entries.end() ? std::optional(archive->read(static_cast<std::size_t>(found - entries.begin()))) : std::nullopt;
-    };
+    const auto read = [&](const std::string& path) { return contentsNow(change.place, archive.get(), path); };
     PlaceChange back{change.place, {}};
     using Kind = ArchiveChange::Kind;
     for (const ArchiveChange& one : change.changes) {
@@ -111,6 +116,29 @@ Result<PlaceChange> inverse(const PlaceChange& change, const ContentRegistry& co
     return back;
 }
 
+/// The same changes for those who can't change single places of a file: they get the whole of it.
+Result<PlaceChange> withoutPatches(const PlaceChange& change, const Archive* archive)
+{
+    PlaceChange out{change.place, {}};
+    for (const ArchiveChange& one : change.changes) {
+        if (one.kind != ArchiveChange::Kind::Patch) {
+            out.changes.push_back(one);
+            continue;
+        }
+        auto data = contentsNow(change.place, archive, one.path);
+        if (!data)
+            return fail(ErrorCode::NotFound, "'{}' isn't there any more", one.path);
+        if (!*data)
+            return std::unexpected(data->error());
+        out.changes.push_back({.kind = ArchiveChange::Kind::Write, .path = one.path, .name = {}, .data = one.patch.appliedTo(std::move(**data))});
+    }
+    return out;
+}
+bool hasPatches(const PlaceChange& change)
+{
+    return std::ranges::contains(change.changes, ArchiveChange::Kind::Patch, &ArchiveChange::kind);
+}
+
 /// Changes in a folder on the disk.
 Result<void> changeFolder(const PlaceChange& change, std::vector<fs::path>& touched)
 {
@@ -119,15 +147,23 @@ Result<void> changeFolder(const PlaceChange& change, std::vector<fs::path>& touc
         const fs::path path = change.place / sanitizeRelativePath(one.path);
         std::error_code ec;
         switch (one.kind) {
-        case Kind::Write:
-            if (auto written = fs::exists(path, ec) ? replaceFile(path, one.data) : writeFile(path, one.data); !written)
+        case Kind::Write: {
+            const bool isThere = fs::exists(path, ec);
+            std::optional<ScopedWritable> writable; // (game files are often read-only)
+            if (isThere)
+                writable.emplace(path);
+            if (writable && !writable->status())
+                return writable->status();
+            if (auto written = isThere ? replaceFile(path, one.data) : writeFile(path, one.data); !written)
                 return written;
             break;
+        }
         case Kind::AddFolder: fs::create_directories(path, ec); break;
         case Kind::Remove: fs::remove_all(path, ec); break;
+        case Kind::Patch: return fail(ErrorCode::Unsupported, "'{}' can only be written as a whole", one.path);
         case Kind::Rename:
             touched.push_back(path.parent_path() / sanitizeRelativePath(one.name));
-            fs::rename(path, touched.back(), ec);
+            ec = moveTo(path, touched.back());
             break;
         }
         if (ec)
@@ -149,7 +185,14 @@ Result<ReplaceReport> change(const PlaceChange& change, const ContentRegistry& c
         const auto archive = openArchive(change.place, content);
         if (!archive)
             return std::unexpected(archive.error());
-        return (*archive)->change(change.changes);
+        if (!hasPatches(change) || (*archive)->canPatch())
+            return (*archive)->change(change.changes);
+        const auto whole = withoutPatches(change, archive->get());
+        return whole ? (*archive)->change(whole->changes) : std::unexpected(whole.error());
+    }
+    if (hasPatches(change)) {
+        const auto whole = withoutPatches(change, nullptr);
+        return whole ? pack::change(*whole, content) : std::unexpected(whole.error());
     }
     ReplaceReport report;
     std::vector<fs::path> touched;

@@ -2,6 +2,7 @@
 
 #include "Background.hpp"
 #include "Icons.hpp"
+#include "Media.hpp"
 #include "PicturePanel.hpp"
 #include "QtConvert.hpp"
 #include "preview/SoundBankView.hpp"
@@ -170,7 +171,7 @@ SoundPanel::SoundPanel(QWidget* parent)
     m_state->setWordWrap(true);
     auto* row = new QHBoxLayout;
     row->addWidget(m_state, 1);
-    row->addWidget(m_replace);
+    row->addWidget(m_replace, 0, Qt::AlignBottom); // (there it stays when the text beside it has more lines)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(sectionTitle(tr("Sound"), this));
@@ -200,6 +201,7 @@ void SoundPanel::open(const AddOnTools* tools, const std::filesystem::path& inst
     loadSources();
     m_isBusy = true;
     say(tr("Opening it…"));
+    static_cast<void>(QtConcurrent::run(media::load));
     inBackground(this, [tools, install, place] { return tools->rev(install, place); },
                  [this, round = m_round](Result<std::unique_ptr<AddOnRev>> opened) {
                      if (round != m_round)

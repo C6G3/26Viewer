@@ -3,6 +3,8 @@
 
 #include "McpServer.hpp"
 #include "games/GameModules.hpp"
+#include "viewer/core/Export.hpp"
+#include "viewer/core/FontImport.hpp"
 #include "viewer/core/GameRegistry.hpp"
 #include "viewer/core/Mesh.hpp"
 #include "viewer/core/Pack.hpp"
@@ -17,6 +19,7 @@
 #include <ranges>
 #include <iostream>
 #include <filesystem>
+#include <map>
 #include <print>
 #include <string>
 #include <vector>
@@ -80,6 +83,11 @@ Usage:
   26viewer-cli replace <archive> <entry path> <new file>
                                                   Replace one file inside an archive (keeps its name);
                                                   a .txt from `decompile` (edited) is compiled back first
+  26viewer-cli font    <archive> <path> [<font file> [name]]
+                                                  Give one of the game's fonts the letters of a .ttf, .otf…
+                                                  (Blur: a .pf, or ui_font_eur.dat with its sheets: all fonts
+                                                  in that, or the one with this name). Without a font file it
+                                                  lists what there is
   26viewer-cli add     <archive> <file or folder> [folder in the archive]
                                                   Put files into an archive (replacing those with the
                                                   same name); archives inside it are part of the path
@@ -104,6 +112,10 @@ Usage:
   26viewer-cli media   <archive|game dir> [filter] [out]
                                                   Decode every audio bank and model (sanity check);
                                                   with <out>, also write sounds as .wav and models as .obj
+  26viewer-cli export <archive|game dir> <out> [filter] [--as glb|obj|png|dds|jpg|bmp|svg]...
+                                                  Convert files for other programs, as Export in the app
+                                                  does: models, textures, texture packs, drawings, fonts,
+                                                  sounds and data. The rest is copied as it is
   26viewer-cli decompile <archive|game dir> [filter] [out]
                                                   Turn binary data files into readable text:
                                                   printed, or written as .txt files under <out>
@@ -416,6 +428,52 @@ int reportChange(const Result<ReplaceReport>& report, std::string_view done)
     return 0;
 }
 
+/// Puts the letters of a font that people have into one of the game's. Without a file, says which fonts there are.
+int cmdFont(const fs::path& archive, const std::string& path, const fs::path& file, const std::string& name)
+{
+    Session s;
+    const auto top = mount(s, archive);
+    const VfsNode* node = top ? nodeAt(**top, pathInside(**top, path)) : nullptr;
+    if (!node) {
+        std::println(stderr, "error: {}", top ? std::format("'{}' isn't in the archive", path) : top.error().message);
+        return 1;
+    }
+    const auto target = fonts::importTarget(s.vfs, s.content, *node);
+    if (!target) {
+        std::println(stderr, "error: a font can't go into {}", node->name());
+        return 1;
+    }
+    if (file.empty()) {
+        std::println("{}{}", target->file->virtualPath(), target->sheets ? std::format(", with its sheets in {}", target->sheets->name()) : "");
+        for (const auto& font : target->fonts)
+            std::println("  {:<24} {}", font.name, font.about);
+        return 0;
+    }
+    std::vector<std::size_t> which;
+    for (std::size_t i = 0; i < target->fonts.size(); ++i)
+        if (name.empty() || toLower(target->fonts[i].name) == toLower(name))
+            which.push_back(i);
+    auto made = fonts::importFont(s.vfs, s.content, *target, file, which);
+    if (!made) {
+        std::println(stderr, "error: {}", made.error().message);
+        return 1;
+    }
+    for (const std::string& note : made->notes)
+        std::println("note: {}", note);
+    std::vector<ArchiveChange> changes;
+    for (auto& [changed, data] : made->files) {
+        if (!changed->container()) { // on the disk itself
+            if (const int code = reportChange(s.vfs.replace(*changed, data), std::format("wrote {}", changed->name())))
+                return code;
+            continue;
+        }
+        changes.push_back({.kind = ArchiveChange::Kind::Write, .path = changed->name(), .name = {}, .data = std::move(data)});
+    }
+    if (changes.empty())
+        return 0;
+    return reportChange(s.vfs.change(*target->file->parent(), std::move(changes)), std::format("{} has the letters of {}", target->file->name(), toUtf8(file.filename())));
+}
+
 /// add, remove, rename, mkdir, create (inside an archive): one change to an archive.
 int cmdChange(const std::string& command, const std::vector<std::string>& args, bool anyway)
 {
@@ -683,12 +741,11 @@ int cmdAddOn(std::vector<std::string> args)
             std::println("made {}", args[3]);
             return 0;
         }
-        const auto kept = (*portrait)->save(picture);
-        if (!kept) {
-            std::println(stderr, "error: {}", kept.error().message);
+        if (const auto done = (*portrait)->save(picture); !done) {
+            std::println(stderr, "error: {}", done.error().message);
             return 1;
         }
-        std::println("{} has a new picture{}", toUtf8(place), kept->empty() ? "" : "; the file with the old one is kept: " + toUtf8(*kept));
+        std::println("{} has a new picture", toUtf8(place));
         return 0;
     }
     const auto tell = [](const AddOnResult& made) {
@@ -931,6 +988,59 @@ int cmdMcp(const fs::path& target, bool allowEdits, const fs::path& guides)
     return 0;
 }
 
+/// Converts files for other programs, as the Export button of the app does. `wanted`: "obj", "dds"..., for the kinds that have it.
+int cmdExport(const fs::path& target, const fs::path& outDir, const std::string& filter, const std::vector<std::string>& wanted)
+{
+    using exporting::Kind;
+    Session s;
+    auto root = mount(s, target);
+    if (!root) {
+        std::println(stderr, "error: {}", root.error().message);
+        return 1;
+    }
+    exporting::Formats formats;
+    for (const std::string& key : wanted) {
+        bool isKnown = false;
+        for (const Kind kind : exporting::kKinds)
+            if (std::ranges::contains(exporting::formatsOf(kind), key, &exporting::Format::key)) {
+                formats.set(kind, key);
+                isKnown = true;
+            }
+        if (!isKnown) {
+            std::println(stderr, "error: nothing can be exported as .{}", key);
+            return 2;
+        }
+    }
+    std::vector<exporting::Item> items;
+    for (const VfsNode* node : Vfs::collectReadable(**root))
+        if (matches(*node, filter))
+            items.push_back({node, node->virtualPath(), exporting::look(s.vfs, s.content, *node), {}});
+    exporting::leaveOutDoubles(items);
+    exporting::setTargets(items, formats);
+    struct Sum {
+        int converted = 0, copied = 0, failed = 0;
+    };
+    std::map<std::string, Sum> sums; // by extension
+    for (const exporting::Item& item : items) {
+        Sum& sum = sums[extensionOf(item.node->name())];
+        const auto written = exporting::write(s.vfs, s.content, item, outDir, formats);
+        if (!written) {
+            ++sum.failed;
+            std::println(stderr, "FAIL {}: {}", item.node->virtualPath(), written.error().message);
+            continue;
+        }
+        ++(written->isConverted ? sum.converted : sum.copied);
+        for (const std::string& problem : written->problems)
+            std::println(stderr, "note {}: {}", item.node->virtualPath(), problem);
+    }
+    int failed = 0;
+    for (const auto& [extension, sum] : sums) {
+        std::println(".{:<14} {:>5} converted {:>5} copied as they are {:>5} failed", extension, sum.converted, sum.copied, sum.failed);
+        failed += sum.failed;
+    }
+    return failed ? 1 : 0;
+}
+
 int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& outDir)
 {
     Session s;
@@ -969,6 +1079,7 @@ int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& 
             }
             ++banks;
             const auto infos = (*bank)->sounds();
+            const auto names = audio::soundFileNames(infos);
             for (std::size_t i = 0; i < infos.size(); ++i) {
                 auto clip = (*bank)->decode(i);
                 if (!clip) {
@@ -981,7 +1092,7 @@ int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& 
                 ++sounds;
                 seconds += clip->seconds();
                 if (!outDir.empty()) {
-                    const fs::path dest = outDir / sanitizeRelativePath(node->virtualPath()) / (infos[i].name + ".wav");
+                    const fs::path dest = outDir / sanitizeRelativePath(node->virtualPath()) / toPath(names[i] + ".wav");
                     if (auto ok = writeFile(dest, audio::encodeWav(*clip)); !ok)
                         report(ok.error().message);
                 }
@@ -999,12 +1110,9 @@ int cmdMedia(const fs::path& target, const std::string& filter, const fs::path& 
             if (mesh->emptyBuffers)
                 report(std::format("{} vertex or index buffer(s) with nothing in them, which the game can't load",
                                    mesh->emptyBuffers));
-            if (!outDir.empty()) {
-                const fs::path dest = mesh::objPath(outDir / sanitizeRelativePath(node->virtualPath()));
-                const std::string obj = mesh::toObj(*mesh);
-                if (auto ok = writeFile(dest, asBytes(obj)); !ok)
+            if (!outDir.empty())
+                if (const auto ok = exporting::writeModel(*mesh, mesh::objPath(outDir / sanitizeRelativePath(node->virtualPath())), "obj"); !ok)
                     report(ok.error().message);
-            }
         }
     }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
@@ -1066,6 +1174,16 @@ int main(int argc, char** argv)
         return cmdTextures(toPath(plain[0]), toPath(plain[1]));
     if (cmd == "decompile")
         return cmdDecompile(toPath(args[2]), arg(3), args.size() >= 5 ? toPath(args[4]) : fs::path{});
+    if (cmd == "export" && plain.size() >= 2) {
+        std::vector<std::string> wanted;
+        for (auto as = std::ranges::find(plain, "--as"); as != plain.end(); as = std::ranges::find(plain, "--as")) {
+            if (as + 1 == plain.end())
+                return usage();
+            wanted.push_back(toLower(as[1]));
+            plain.erase(as, as + 2);
+        }
+        return plain.size() < 2 ? usage() : cmdExport(toPath(plain[0]), toPath(plain[1]), plain.size() > 2 ? plain[2] : std::string{}, wanted);
+    }
     if (cmd == "media")
         return cmdMedia(toPath(args[2]), arg(3), args.size() >= 5 ? toPath(args[4]) : fs::path{});
     if (cmd == "mcp") {
@@ -1083,6 +1201,8 @@ int main(int argc, char** argv)
     }
     if (cmd == "hash" && args.size() >= 4)
         return cmdHash(toPath(args[2]), args[3]);
+    if (cmd == "font" && args.size() >= 4)
+        return cmdFont(toPath(args[2]), args[3], args.size() >= 5 ? toPath(args[4]) : fs::path{}, arg(5));
     if (cmd == "replace" && args.size() >= 5)
         return cmdReplace(toPath(args[2]), args[3], toPath(args[4]), std::ranges::contains(args, "--anyway"));
     return usage();

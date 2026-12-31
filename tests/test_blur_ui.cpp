@@ -1,11 +1,9 @@
-// Blur's UI files: fonts (.pf), texture packs (.bpr), font tables (.dat) and vector layouts (.ipf). A small font is built here; with BLUR_DIR set,
-// every font in the game is read too.
+// Blur's UI files: texture packs (.bpr) and vector layouts (.ipf). Small ones are built here; with BLUR_DIR set, those of the game are read
+// too. (Its fonts: test_blur_fonts.cpp.)
 
 #include "TestUtil.hpp"
 
-#include "FontFile.hpp"
 #include "PakArchive.hpp"
-#include "UiFontTable.hpp"
 #include "UiLayout.hpp"
 #include "UiPack.hpp"
 
@@ -13,12 +11,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <bit>
-#include <tuple>
 #include <cstdlib>
 #include <filesystem>
-#include <format>
-#include <sstream>
+#include <tuple>
 
 using namespace viewer;
 using namespace viewer::games::blur;
@@ -26,112 +21,11 @@ using Catch::Approx;
 
 namespace {
 
-struct FontWriter : test::Writer {
-    void f(float v) { put(std::bit_cast<std::uint32_t>(v)); }
-    void point(float x, float y, std::uint8_t kind)
-    {
-        f(x);
-        f(y);
-        put(kind);
-    }
+struct FloatWriter : test::Writer {
+    void f(float v) { put(v); }
 };
 
 } // namespace
-
-TEST_CASE("Blur fonts: outlines with lines and curves, spacing and kerning")
-{
-    FontWriter w;
-    w.put("Tiny", true);
-    while (w.bytes.size() < 0x100)
-        w.put<std::uint8_t>(0xCD);
-    w.put<std::uint32_t>(2); // glyphs
-    // 'H': a square from (0, 90) to (100, 190), lines only.
-    w.put<std::uint16_t>('H');
-    w.f(10);
-    w.f(100);
-    w.f(12);
-    w.put<std::uint32_t>(1);
-    w.put<std::uint32_t>(4);
-    w.point(0, 90, 0);
-    w.point(100, 90, 0);
-    w.point(100, 190, 0);
-    w.point(0, 190, 0);
-    // 'o': a cubic curve and a quadratic one.
-    w.put<std::uint16_t>('o');
-    w.f(5);
-    w.f(80);
-    w.f(5);
-    w.put<std::uint32_t>(1);
-    w.put<std::uint32_t>(6);
-    w.point(0, 130, 0);
-    w.point(0, 90, 3);
-    w.point(80, 90, 0);
-    w.point(80, 130, 0);
-    w.point(40, 170, 2);
-    w.point(0, 130, 0);
-    w.put<std::uint32_t>(1); // kerning pairs
-    w.put<std::uint16_t>('H');
-    w.put<std::uint16_t>('o');
-    w.f(-7.5f);
-
-    const PfFontDecoder decoder;
-    REQUIRE(decoder.canDecode("pf", w.bytes));
-    auto font = decoder.decode(w.bytes);
-    REQUIRE(font);
-    CHECK(font->name == "Tiny");
-    REQUIRE(font->glyphs.size() == 2);
-    const Font::Glyph* h = font->find(U'H');
-    REQUIRE(h);
-    CHECK(h->advance() == Approx(122));
-    REQUIRE(h->contours.size() == 1);
-    CHECK(h->contours[0].size() == 4);
-    const Font::Glyph* o = font->find(U'o');
-    REQUIRE(o);
-    CHECK(o->contours[0][1].kind == Font::Point::Kind::Cubic);
-    CHECK(o->contours[0][4].kind == Font::Point::Kind::Quadratic);
-    CHECK(o->contours[0][2].kind == Font::Point::Kind::On);
-    CHECK(font->kern(U'H', U'o') == Approx(-7.5f));
-    CHECK(font->kern(U'o', U'H') == 0.0f);
-    CHECK(font->baseline == Approx(90)); // the bottom of the 'H'
-    CHECK(font->notes.empty());
-
-    // Cut short: an error, not a crash.
-    w.bytes.resize(0x130);
-    CHECK_FALSE(decoder.decode(w.bytes));
-}
-
-TEST_CASE("Real Blur fonts (set BLUR_DIR to enable)")
-{
-    const char* dir = std::getenv("BLUR_DIR");
-    if (!dir) {
-        SUCCEED("BLUR_DIR not set; skipping");
-        return;
-    }
-    auto pak = PakArchive::open(std::filesystem::path(dir) / "cache" / "root.pak");
-    REQUIRE(pak);
-    const auto entries = (*pak)->entries();
-    std::size_t fonts = 0;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (!entries[i].path.ends_with(".pf"))
-            continue;
-        INFO(entries[i].path);
-        ++fonts;
-        auto font = PfFontDecoder().decode((*pak)->read(i).value());
-        REQUIRE(font);
-        CHECK(font->notes.empty()); // read to the last byte
-        CHECK(font->glyphs.size() >= 75);
-        CHECK(font->baseline > 40);
-        CHECK(font->lineHeight > 400);
-        if (entries[i].path.ends_with("myerssansboldslant.pf")) {
-            CHECK(font->name == "MyersSansBoldSlant");
-            CHECK(font->glyphs.size() == 291);
-            CHECK(font->kerning.size() == 282);
-            REQUIRE(font->find(U'g'));
-            CHECK(font->find(U'g')->contours.size() == 2);
-        }
-    }
-    CHECK(fonts == 5);
-}
 
 TEST_CASE("Blur UI packs: textures listed, read and replaced in place")
 {
@@ -171,6 +65,44 @@ TEST_CASE("Blur UI packs: textures listed, read and replaced in place")
     CHECK_FALSE(pack.replace(file, 1, changed));
 }
 
+TEST_CASE("Blur UI packs: written anew, with pictures of any size, new ones and other names")
+{
+    ByteBuffer pixels(8 * 8 / 2, std::byte{0x11});
+    const ByteBuffer file = test::uiPack({{"first", 1, 1, 8, 8, pixels}, {"second", 1, 1, 8, 8, pixels}});
+    const UiPackTextures pack;
+    REQUIRE(pack.canRebuild(file));
+    std::vector<NamedTexture> textures;
+    for (auto& surfaces : pack.allSurfaces(file))
+        textures.push_back({textures.empty() ? "first" : "second", *surfaces});
+    CHECK((pack.rebuild(file, textures).value() == file));
+
+    Image picture;
+    picture.width = 16;
+    picture.height = 4;
+    picture.rgba.assign(16 * 4 * 4, 90);
+    textures[0].surfaces = image::encodeSurfaces(picture, image::PixelFormat::A8R8G8B8, 1).value();
+    textures[1].name = "other";
+    textures.push_back({"third", textures[0].surfaces});
+    const auto changed = pack.rebuild(file, textures);
+    REQUIRE(changed);
+    const auto list = pack.list(*changed);
+    REQUIRE(list);
+    REQUIRE(list->size() == 3);
+    CHECK((*list)[0].width == 16);
+    CHECK((*list)[0].format == image::PixelFormat::A8R8G8B8);
+    CHECK((*list)[1].name == "other");
+    CHECK((pack.surfaces(*changed, 1)->data == pixels));
+    CHECK((pack.surfaces(*changed, 2)->data == textures[0].surfaces.data));
+
+    // A kind of pixels that the game doesn't know becomes one that it does.
+    textures[2].surfaces = image::encodeSurfaces(picture, image::PixelFormat::BC2, 1).value();
+    const auto other = pack.rebuild(file, textures);
+    REQUIRE(other);
+    CHECK((*pack.list(*other))[2].format == image::PixelFormat::BC3);
+    textures.clear();
+    CHECK_FALSE(pack.rebuild(file, textures));
+}
+
 TEST_CASE("Real Blur UI packs (set BLUR_DIR to enable)")
 {
     const char* dir = std::getenv("BLUR_DIR");
@@ -200,62 +132,53 @@ TEST_CASE("Real Blur UI packs (set BLUR_DIR to enable)")
             if (t == 0)
                 CHECK(format.replace(data, t, *s).value() == data);
         }
+        // Written anew with the same textures, it is the same file.
+        std::vector<NamedTexture> same;
+        for (auto& surfaces : format.allSurfaces(data)) {
+            REQUIRE(surfaces);
+            same.push_back({(*list)[same.size()].name, std::move(*surfaces)});
+        }
+        REQUIRE(format.canRebuild(data));
+        const auto again = format.rebuild(data, same);
+        REQUIRE(again);
+        CHECK((*again == data));
         if (entries[i].path.ends_with("ui_common.bpr")) {
             CHECK(list->size() == 63);
             CHECK((*list)[1].name == "biz_tile");
+            // One of another size and format, a new one, and one less: the others stay as they are.
+            Image picture;
+            picture.width = 64;
+            picture.height = 32;
+            picture.rgba.assign(64 * 32 * 4, 200);
+            const auto large = image::encodeSurfaces(picture, image::PixelFormat::BC3, image::fullMipCount(64, 32));
+            REQUIRE(large);
+            same[1].surfaces = *large;
+            same.push_back({"brand_new", *large});
+            same.erase(same.begin() + 5);
+            const auto changed = format.rebuild(data, same);
+            REQUIRE(changed);
+            const auto now = format.list(*changed);
+            REQUIRE(now);
+            REQUIRE(now->size() == 63);
+            CHECK((*now)[1].width == 64);
+            CHECK((*now)[1].format == image::PixelFormat::BC3);
+            CHECK(now->back().name == "brand_new");
+            for (std::size_t t = 0; t < now->size(); ++t) { // (with as many levels as the one before had)
+                INFO((*now)[t].name);
+                const ByteBuffer stored = format.surfaces(*changed, t)->data;
+                CHECK(std::ranges::equal(stored, ByteSpan(same[t].surfaces.data).first(std::min(stored.size(), same[t].surfaces.data.size()))));
+            }
+            CHECK((*now)[1].mipCount == 1);
+            CHECK(now->back().mipCount == 2);
         }
     }
     CHECK(packs == 4);
     CHECK(textures > 290);
-
-    // The font table for the atlas in ui_font_eur.bpr: three fonts, read to the end.
-    const auto table = std::ranges::find_if(entries, [](const auto& e) { return e.path.ends_with("ui_font_eur.dat"); });
-    REQUIRE(table != entries.end());
-    const ByteBuffer bytes = (*pak)->read(static_cast<std::size_t>(table - entries.begin())).value();
-    const UiFontTableDecompiler decompiler;
-    REQUIRE(decompiler.canDecompile("dat", bytes));
-    auto text = decompiler.decompile(bytes);
-    REQUIRE(text);
-    CHECK(text->contains("font \"E_Swis712\""));
-    CHECK(text->contains("font \"E_myerSansBoldSlant\""));
-    CHECK(text->contains("char 'A'"));
-    CHECK_FALSE(text->contains("not read"));
-
-    // Edited and written back: the line height, a character's spacing and its atlas place.
-    REQUIRE(decompiler.canRecompile());
-    auto same = decompiler.recompile(bytes, *text, {});
-    REQUIRE(same);
-    CHECK(*same == bytes);
-    std::string edited = *text;
-    const std::size_t a = edited.find("char 'A'");
-    const std::size_t lineEnd = edited.find('\n', a);
-    std::string line = edited.substr(a, lineEnd - a);
-    // "char 'A'     at    x    y    w   h     x_offset  width  advance"
-    std::istringstream fields(line.substr(line.find(" at ") + 4));
-    long x = 0, y = 0, w = 0, h = 0, offset = 0, width = 0, advance = 0;
-    fields >> x >> y >> w >> h >> offset >> width >> advance;
-    const std::string changed = std::format("char 'A'     at {} {} {} {}   {}      {}   {}", x + 2, y, w + 1, h, offset,
-                                            width, advance + 3);
-    edited.replace(a, lineEnd - a, changed);
-    auto rebuilt = decompiler.recompile(bytes, edited, {});
-    REQUIRE(rebuilt);
-    CHECK(rebuilt->size() == bytes.size());
-    auto again = decompiler.decompile(*rebuilt);
-    REQUIRE(again);
-    const std::size_t a2 = again->find("char 'A'");
-    std::istringstream after(again->substr(a2 + line.find(" at ") + 4, again->find('\n', a2) - a2));
-    long x2 = 0, y2 = 0, w2 = 0, h2 = 0, offset2 = 0, width2 = 0, advance2 = 0;
-    after >> x2 >> y2 >> w2 >> h2 >> offset2 >> width2 >> advance2;
-    CHECK(x2 == x + 2);
-    CHECK(y2 == y);
-    CHECK(w2 == w + 1);
-    CHECK(h2 == h);
-    CHECK(advance2 == advance + 3);
 }
 
 TEST_CASE("Blur UI layouts: filled and outlined shapes as triangles, items side by side")
 {
-    FontWriter w; // little-endian writer with floats
+    FloatWriter w;
     const auto text = [&](std::string_view s) {
         w.put<std::uint32_t>(static_cast<std::uint32_t>(s.size()));
         w.put(s);

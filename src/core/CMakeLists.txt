@@ -14,9 +14,11 @@ add_library(viewer_core STATIC
     include/viewer/core/Drawing.hpp
     include/viewer/core/Environment.hpp
     include/viewer/core/Error.hpp
+    include/viewer/core/Export.hpp
     include/viewer/core/FileContext.hpp
     include/viewer/core/FileTypes.hpp
     include/viewer/core/Font.hpp
+    include/viewer/core/FontImport.hpp
     include/viewer/core/Game.hpp
     include/viewer/core/GameRegistry.hpp
     include/viewer/core/Gltf.hpp
@@ -32,9 +34,11 @@ add_library(viewer_core STATIC
     include/viewer/core/TextEdit.hpp
     include/viewer/core/Trash.hpp
     include/viewer/core/Vfs.hpp
+    include/viewer/core/WriteProgress.hpp
     include/viewer/core/Zip.hpp
     src/AddOns.cpp
     src/Animation.cpp
+    src/AnimationMotion.cpp
     src/Archive.cpp
     src/Audio.cpp
     src/Bc7.cpp
@@ -44,8 +48,14 @@ add_library(viewer_core STATIC
     src/Compression.cpp
     src/Environment.cpp
     src/ContentRegistry.cpp
+    src/Drawing.cpp
+    src/Export.cpp
     src/FileTypes.cpp
     src/Font.cpp
+    src/FontDraw.cpp
+    src/FontImport.cpp
+    src/FontRead.cpp
+    src/FontWrite.cpp
     src/GameRegistry.cpp
     src/Gltf.cpp
     src/GltfRead.cpp
@@ -55,6 +65,7 @@ add_library(viewer_core STATIC
     src/Jpeg.cpp
     src/Json.cpp
     src/Mesh.cpp
+    src/Obj.cpp
     src/Pack.cpp
     src/Png.cpp
     src/RandomAccessFile.cpp
@@ -81,4 +92,4 @@ endforeach()
 target_include_directories(viewer_core PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(viewer_core
     PUBLIC  viewer::options
-    PRIVATE ZLIB::ZLIB JPEG::JPEG)
+    PRIVATE ZLIB::ZLIB JPEG::JPEG Freetype::Freetype harfbuzz::harfbuzz)

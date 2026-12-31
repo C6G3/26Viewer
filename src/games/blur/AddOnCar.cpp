@@ -213,7 +213,7 @@ private:
                 car.badge = std::move(*image);
                 return;
             }
-            car.facts.notes.push_back("Its logo can't be read, so it has the one of the game's car");
+            car.facts.notes.push_back("The program cannot read the logo of this car. The car has the logo of the base model");
         }
         if (known)
             if (const auto values = m_game.values(*known))
@@ -302,11 +302,11 @@ private:
         const auto homeless = model->takeWheels(*lender);
         const bool isWhole = homeless && std::ranges::none_of(*homeless, [](const std::string& name) { return PartName::of(name).kind == "tyre"; });
         if (!isWhole) {
-            car.facts.notes.push_back(std::format("It has wheels of its own: those of the {} don't fit it", nameOf(from)));
+            car.facts.notes.push_back(std::format("This car has wheels of its own, because the wheels of the {} do not fit", nameOf(from)));
             return {};
         }
         for (const std::string& name : *homeless)
-            car.facts.notes.push_back(std::format("{} of the {} is missing: this car has no place for it", name, nameOf(from)));
+            car.facts.notes.push_back(std::format("{} of the {} is not in this car, because the 3D model has no position for it", name, nameOf(from)));
         auto saved = model->save();
         if (!saved)
             return std::unexpected(saved.error());
@@ -350,7 +350,7 @@ private:
                 recordings.clips.emplace(kind, std::move(*clip));
                 files.emplace(kind, file);
             } else {
-                car.facts.notes.push_back(std::format("{} can't be used: {}", file, clip.error().message));
+                car.facts.notes.push_back(std::format("The program cannot use {}: {}", file, clip.error().message));
             }
         };
         add("engine", m_from["sound_own"].asString());
@@ -365,7 +365,7 @@ private:
         }
         auto own = ownSounds(m_game, car.car, recordings, car.key);
         if (!own) {
-            car.facts.notes.push_back(std::format("In a race it sounds like the game's engine, because its own sounds can't be made: {}", own.error().message));
+            car.facts.notes.push_back(std::format("In a race, this car has the engine sound of the game. The program cannot make its own sounds: {}", own.error().message));
             return;
         }
         std::string used, unused;
@@ -376,9 +376,9 @@ private:
         if (own->used.contains("engine"))
             car.facts.engine.clear();
         if (!used.empty())
-            car.facts.notes.push_back(std::format("Its own sounds are made of these recordings in the folder audio: {}. The game doesn't need the recordings themselves", used));
+            car.facts.notes.push_back(std::format("The engine sounds were made from these recordings in the folder audio: {}. The game does not use the recordings", used));
         if (!unused.empty())
-            car.facts.notes.push_back(std::format("The engine it has in the game makes no such sound: {}", unused));
+            car.facts.notes.push_back(std::format("The engine in the game has no sound of this type: {}", unused));
         car.own = std::move(*own);
     }
 
@@ -441,8 +441,8 @@ private:
         const double seat = numberAt(*containerCar, "DriverOffset.vy"), eyes = 0.9 * made->glassTop - 0.9;
         setValueAt(car.car, "DriverOffset.vy", seat - kDriverDown);
         car.facts.interior = std::format("0 {:.2f} 0", eyes - (seat - kDriverDown));
-        car.facts.notes.push_back("The driver is under the road, because the body has no seat for him: DriverOffset in " + car.key
-                                  + ".bin. Interior in BlurAdvancedCamera.ini lifts his eyes again");
+        car.facts.notes.push_back("The body has no seat for the driver, thus the driver is below the road: DriverOffset in " + car.key
+                                  + ".bin. The line Interior in BlurAdvancedCamera.ini moves the eyes to the correct height");
         if (m_from["clear_glass"].asBool(true))
             for (NewCar::Material& material : car.materials) {
                 if (material.type != "VEH_MaterialGlass")

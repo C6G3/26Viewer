@@ -4,6 +4,9 @@
 // An archive can have hundreds of megabytes, so it isn't written anew for a change. What is new goes into the gaps that
 // earlier changes left, or to the end. The names and the table of files are written last: until then everything that the
 // old table lists stays where it is, and an interrupted change leaves the archive as it was.
+//
+// A bank with all the music has hundreds of megabytes by itself. When it only gets longer (FilePatch), it stays where it is, and the new songs are
+// written behind it, as long as nothing else begins there.
 
 #include "PakArchive.hpp"
 #include "PakWriter.hpp"
@@ -12,6 +15,7 @@
 #include "viewer/core/Compression.hpp"
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Hash.hpp"
+#include "viewer/core/WriteProgress.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,7 +57,11 @@ void put(ByteBuffer& out, T value)
 bool writeAt(std::ostream& out, std::uint64_t offset, ByteSpan data)
 {
     out.seekp(static_cast<std::streamoff>(offset));
-    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    for (std::size_t at = 0; at < data.size() && out; at += kStep) { // (in pieces, so that one sees how far it is)
+        const ByteSpan piece = data.subspan(at, std::min(kStep, data.size() - at));
+        out.write(reinterpret_cast<const char*>(piece.data()), static_cast<std::streamsize>(piece.size()));
+        CountedWriting::wrote(piece.size());
+    }
     return static_cast<bool>(out);
 }
 
@@ -208,9 +216,30 @@ void PakArchive::warnOfSignature(ReplaceReport& report) const
                                               u8name(path()), u8name(signature)));
 }
 
+Result<hash::Sha1Digest> PakArchive::digestOfHead(const RandomAccessFile& file) const
+{
+    const auto head = file.read(0, static_cast<std::size_t>(headSize()));
+    if (!head)
+        return std::unexpected(head.error());
+    return hash::sha1(*head);
+}
+
+Result<void> PakArchive::checkUnchanged() const
+{
+    const auto now = RandomAccessFile::open(path()); // (m_file can still be the file that lay here before)
+    if (!now)
+        return std::unexpected(now.error());
+    if ((*now)->size() == m_file->size())
+        if (const auto head = digestOfHead(**now); head && *head == m_head)
+            return {};
+    return fail(ErrorCode::Io, "'{}' has changed on the disk since it was read, so nothing was written. Try it again", u8name(path()));
+}
+
 /// Opens the archive for changing, runs `job` and closes it. Without success the file gets its old length back.
 Result<void> PakArchive::write(const std::function<Result<void>(std::fstream&)>& job) const
 {
+    if (auto ok = checkUnchanged(); !ok)
+        return ok;
     std::fstream file(path(), std::ios::in | std::ios::out | std::ios::binary);
     if (!file)
         return fail(ErrorCode::Io, "cannot open '{}' for writing (read-only, or in use by the game?)", u8name(path()));
@@ -234,6 +263,7 @@ struct PakArchive::Contents {
     struct Item {
         std::size_t index = 0;            ///< The entry it is…
         const ByteBuffer* data = nullptr; ///< …unless it is new.
+        const FilePatch* patch = nullptr; ///< What is different in the entry.
     };
     std::map<std::string, Item> files;
     std::map<std::string, std::uint64_t> folders{{"\\", 0}}; ///< With the date in their record, see m_folders.
@@ -387,6 +417,13 @@ Result<void> PakArchive::apply(Contents& contents, const ArchiveChange& change) 
         (void)contents.takeOut(path);
         return {};
     }
+    if (change.kind == Kind::Patch) {
+        const auto file = contents.files.find(path);
+        if (file == contents.files.end() || file->second.data || file->second.patch)
+            return fail(ErrorCode::Unsupported, "'{}' can only be changed as a whole", change.path);
+        file->second.patch = &change.patch;
+        return {};
+    }
     if (change.name.empty() || change.name.find_first_of("/\\:*?\"<>|") != std::string::npos)
         return fail(ErrorCode::InvalidFormat, "'{}' can't be a file name", change.name);
     const std::string folder = pakFolderOf(path);
@@ -485,8 +522,16 @@ Result<ReplaceReport> PakArchive::change(std::span<const ArchiveChange> changes)
     report.storage = storageName();
     for (const auto& [path, list] : lists)
         report.along.push_back(normalizeArchivePath(path));
+    for (const Row& row : rows) {
+        if (row.item && row.item->data)
+            CountedWriting::expect(row.item->data->size());
+        else if (row.item && row.item->patch)
+            for (const FilePatch::Piece& piece : row.item->patch->pieces)
+                CountedWriting::expect(piece.data.size());
+    }
     const auto done = write([&](std::fstream& file) -> Result<void> {
         const auto failed = [this] { return fail(ErrorCode::Io, "write failed in '{}' (disk full?)", u8name(this->path())); };
+        std::vector<FilePatch::Piece> last; // changes in the middle of data that the old table still lists
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const Row& row = rows[i];
             std::array<std::byte, kLongestRecord> bytes{};
@@ -504,7 +549,29 @@ Result<ReplaceReport> PakArchive::change(std::span<const ArchiveChange> changes)
                 if (auto ok = m_file->readAt(slot.entryOffset, record); !ok)
                     return ok;
                 const std::uint64_t size = m_entries[row.item->index].packedSize;
-                if (slot.dataOffset < head->size() && size > 0) { // the longer table needs the place
+                bool isPatched = false;
+                if (const FilePatch* patch = row.item->patch) {
+                    if (slot.dataOffset >= head->size()) {
+                        const auto stays = patchInPlace(file, room, row.item->index, *patch, record, last);
+                        if (!stays)
+                            return std::unexpected(stays.error());
+                        isPatched = *stays;
+                    }
+                    if (!isPatched) { // it goes to where there is room for all of it
+                        auto whole = read(row.item->index);
+                        if (!whole)
+                            return std::unexpected(whole.error());
+                        const ByteBuffer changed = patch->appliedTo(std::move(*whole));
+                        CountedWriting::expect(changed.size());
+                        const auto stored = store(file, room, changed, record);
+                        if (!stored)
+                            return std::unexpected(stored.error());
+                        isPatched = true;
+                    }
+                    for (const FilePatch::Piece& piece : patch->pieces)
+                        report.storedSize += piece.data.size();
+                }
+                if (!isPatched && slot.dataOffset < head->size() && size > 0) { // the longer table needs the place
                     const std::uint64_t place = room.find(size);
                     if (auto ok = copyData(file, slot.dataOffset, place, size); !ok)
                         return ok;
@@ -517,14 +584,123 @@ Result<ReplaceReport> PakArchive::change(std::span<const ArchiveChange> changes)
             std::ranges::copy(record, head->begin() + static_cast<std::ptrdiff_t>(table + 8 + i * m_entryStride));
         }
         file.flush();
-        if (!file || !writeAt(file, 0, ByteSpan(*head)))
+        if (!file)
             return failed();
-        return {};
+        std::vector<FilePatch::Piece> before; // to put it back when the disk lets us down in the middle of it
+        for (const FilePatch::Piece& piece : last) {
+            auto old = m_file->read(piece.at, piece.data.size());
+            if (!old)
+                return std::unexpected(old.error());
+            before.push_back({piece.at, std::move(*old)});
+        }
+        bool fine = std::ranges::all_of(last, [&file](const FilePatch::Piece& piece) { return writeAt(file, piece.at, piece.data); });
+        if (fine && writeAt(file, 0, ByteSpan(*head)))
+            return {};
+        file.clear();
+        for (const FilePatch::Piece& piece : before)
+            writeAt(file, piece.at, piece.data);
+        return failed();
     });
     if (!done)
         return std::unexpected(done.error());
     warnOfSignature(report);
     return report;
+}
+
+std::optional<std::uint64_t> PakArchive::roomBehind(std::size_t index) const
+{
+    const std::uint64_t place = m_slots[index].dataOffset;
+    std::uint64_t next = UINT64_MAX;
+    for (std::size_t i = 0; i < m_slots.size(); ++i) {
+        if (i == index || m_entries[i].packedSize == 0)
+            continue;
+        const std::uint64_t other = m_slots[i].dataOffset;
+        if (other == place || (other < place && other + m_entries[i].packedSize > place))
+            return std::nullopt;
+        if (other > place)
+            next = std::min(next, other);
+    }
+    return next;
+}
+
+Result<std::uint32_t> PakArchive::patchedHash(std::size_t index, const FilePatch& patch) const
+{
+    constexpr std::uint64_t kBlock = 32 * 1024; // see contentHash()
+    const std::uint64_t old = m_entries[index].size;
+    std::uint32_t sum = m_slots[index].hash;
+    const auto touched = [&](std::uint64_t from, std::uint64_t to) {
+        return to > std::min(old, patch.size) || std::ranges::any_of(patch.pieces, [&](const FilePatch::Piece& piece) { return piece.at < to && piece.at + piece.data.size() > from; });
+    };
+    for (std::uint64_t from = 0; from < std::max(old, patch.size); from += kBlock) {
+        const std::uint64_t to = std::min(from + kBlock, std::max(old, patch.size));
+        if (!touched(from, to))
+            continue;
+        ByteBuffer block;
+        if (from < old) {
+            auto before = m_file->read(m_slots[index].dataOffset + from, static_cast<std::size_t>(std::min(old, from + kBlock) - from));
+            if (!before)
+                return std::unexpected(before.error());
+            block = std::move(*before);
+            sum -= contentHash(block);
+        }
+        if (from >= patch.size)
+            continue;
+        block.resize(static_cast<std::size_t>(std::min(patch.size, from + kBlock) - from));
+        for (const FilePatch::Piece& piece : patch.pieces) {
+            const std::uint64_t first = std::max(from, piece.at), last = std::min(from + block.size(), piece.at + piece.data.size());
+            if (first < last)
+                std::ranges::copy(ByteSpan(piece.data).subspan(static_cast<std::size_t>(first - piece.at), static_cast<std::size_t>(last - first)),
+                                  block.begin() + static_cast<std::ptrdiff_t>(first - from));
+        }
+        sum += contentHash(block);
+    }
+    return sum;
+}
+
+Result<bool> PakArchive::patchInPlace(std::ostream& out, Room& room, std::size_t index, const FilePatch& patch, std::span<std::byte> record,
+                                      std::vector<FilePatch::Piece>& last) const
+{
+    const Slot& slot = m_slots[index];
+    const std::uint64_t old = m_entries[index].size;
+    const auto behind = roomBehind(index);
+    // (Records with 64 bytes hold a number that is worked out from the whole file.)
+    if (m_storage != Storage::Stored || m_entryStride == 64 || patch.size > UINT32_MAX || !behind || slot.dataOffset + room.whole(patch.size) > *behind)
+        return false;
+    const auto hash = patchedHash(index, patch);
+    if (!hash)
+        return std::unexpected(hash.error());
+    room.take(slot.dataOffset, patch.size);
+
+    // Behind the old end lies nothing that anybody reads, but maybe something old: zeros go there as well.
+    const auto put = [&](std::uint64_t at, ByteSpan data) { return writeAt(out, slot.dataOffset + at, data); };
+    const std::uint64_t end = room.whole(patch.size);
+    std::uint64_t at = old;
+    const auto zerosUpTo = [&](std::uint64_t to) {
+        const bool fine = at >= to || put(at, ByteBuffer(static_cast<std::size_t>(to - at)));
+        at = std::max(at, to);
+        return fine;
+    };
+    bool fine = true;
+    for (const FilePatch::Piece& piece : patch.pieces) {
+        const std::uint64_t inside = piece.at < old ? std::min<std::uint64_t>(old - piece.at, piece.data.size()) : 0;
+        if (inside > 0)
+            last.push_back({slot.dataOffset + piece.at, ByteBuffer(piece.data.begin(), piece.data.begin() + static_cast<std::ptrdiff_t>(inside))});
+        if (inside == piece.data.size())
+            continue;
+        const std::uint64_t from = piece.at + inside;
+        const ByteSpan rest = ByteSpan(piece.data).subspan(static_cast<std::size_t>(inside));
+        fine = fine && zerosUpTo(from) && put(from, rest);
+        at = from + rest.size();
+    }
+    if (patch.size > old)
+        fine = fine && zerosUpTo(end);
+    if (!fine)
+        return fail(ErrorCode::Io, "write failed in '{}' (disk full?)", u8name(path()));
+    storeScalar(record, 12, static_cast<std::uint32_t>(patch.size));
+    storeScalar(record, 16, pakTimeNow());
+    storeScalar(record, 32, *hash);
+    storeScalar(record, 36, static_cast<std::uint32_t>(patch.size));
+    return true;
 }
 
 /// Copies a file's data to another place, with zeros up to the end of its last unit.
@@ -550,10 +726,13 @@ Result<ReplaceReport> PakArchive::compact() const
 {
     if (!m_lock.empty())
         return fail(ErrorCode::Unsupported, "{}", m_lock);
+    if (auto ok = checkUnchanged(); !ok)
+        return std::unexpected(ok.error());
     const std::uint64_t used = usedRoom().total();
     std::error_code ec;
     if (const auto space = std::filesystem::space(path().parent_path(), ec); !ec && space.available < used + (64u << 20))
         return fail(ErrorCode::Io, "tidying up needs {} of free space on the disk", formatSize(used));
+    CountedWriting::expect(used);
 
     auto head = m_file->read(0, static_cast<std::size_t>(headSize()));
     if (!head)
@@ -593,6 +772,10 @@ Result<ReplaceReport> PakArchive::compact() const
         return std::unexpected(ok.error());
     }
     const std::uint64_t now = std::filesystem::file_size(fresh, ec);
+    if (auto ok = checkUnchanged(); !ok) { // (writing it took a while)
+        std::filesystem::remove(fresh, ec);
+        return std::unexpected(ok.error());
+    }
     if (auto ok = takePlace(fresh, path()); !ok)
         return std::unexpected(ok.error());
     ReplaceReport report;

@@ -79,9 +79,8 @@ public:
     [[nodiscard]] virtual AddOnPaint ownPaint() const noexcept = 0;
     /// A new picture. This takes a moment, and the add-on stays as it is.
     [[nodiscard]] virtual Image take(const PortraitStyle& style) const = 0;
-    /// Puts a picture into the add-on, in the place of the one it has. The file with that one is kept in the folder "backup"
-    /// of the game, or next to the add-on. Returns where.
-    [[nodiscard]] virtual Result<std::filesystem::path> save(const Image& picture) = 0;
+    /// Puts a picture into the add-on, in the place of the one it has.
+    [[nodiscard]] virtual Result<void> save(const Image& picture) = 0;
 };
 
 /// How a car revs in the showroom of the game, when somebody chooses it there.
@@ -100,7 +99,7 @@ public:
     [[nodiscard]] virtual const AudioClip& now() const noexcept = 0;
     /// What the add-on itself has that a sound can be made of: its engine, and recordings. For AddOnTools::revOf().
     [[nodiscard]] virtual const std::vector<AddOnStart>& own() const noexcept = 0;
-    /// Puts a sound into the add-on, in the place of the one it has. That one isn't kept: it can be made again.
+    /// Puts a sound into the add-on, in the place of the one it has.
     [[nodiscard]] virtual Result<void> save(const AudioClip& sound) = 0;
 };
 

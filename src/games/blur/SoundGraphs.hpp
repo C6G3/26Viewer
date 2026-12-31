@@ -40,6 +40,8 @@ Result<std::vector<SoundPlayer>> playersOf(ByteSpan graph);
 
 /// The graph with other names at some places (SoundPlayer::bankAt and soundAt).
 Result<ByteBuffer> withNames(ByteSpan graph, const std::map<std::size_t, std::string>& names);
+/// The graph without the texts that nothing in it names any more. (Those of the game name all of theirs.)
+[[nodiscard]] ByteBuffer withoutUnusedNames(ByteSpan graph);
 
 /// The list: "x.dat", in small letters -> the banks this graph needs, without ".baf".
 [[nodiscard]] std::map<std::string, std::vector<std::string>> readBankList(ByteSpan list);

@@ -270,6 +270,7 @@ public:
             std::erase_if(m_items, [&](const Item& i) { return i.isAtOrIn(path); });
             return {};
         case ArchiveChange::Kind::Rename: return rename(path, change.name);
+        case ArchiveChange::Kind::Patch: return fail(ErrorCode::Unsupported, "'{}' can only be written as a whole", path);
         }
         return {};
     }

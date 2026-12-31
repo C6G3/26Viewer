@@ -7,14 +7,18 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QPlainTextDocumentLayout>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTextBlock>
+#include <QTextDocument>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -24,7 +28,7 @@ namespace viewer::app {
 
 namespace {
 
-/// Above this size colour coding is switched off (QSyntaxHighlighter works line by line on the GUI thread).
+/// Above this size there are no colours: they take several times the memory of the text, and are made anew with every other theme.
 constexpr qsizetype kHighlightLimit = 2 << 20;
 
 class Gutter : public QWidget {
@@ -63,6 +67,13 @@ CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent), m_gutter(new G
     connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateGutter);
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::highlightCurrentLine);
     setViewportMargins(gutterWidth(), 0, 0, 0);
+}
+
+void CodeEditor::show(QTextDocument* document)
+{
+    setDocument(document);
+    setViewportMargins(gutterWidth(), 0, 0, 0);
+    highlightCurrentLine();
 }
 
 int CodeEditor::gutterWidth() const
@@ -146,12 +157,15 @@ FindBar::FindBar(CodeEditor* editor, QWidget* parent)
     m_find->setPlaceholderText(tr("Find"));
     m_find->setClearButtonEnabled(true);
     m_replace->setPlaceholderText(tr("Replace with"));
+    // Under the box, in a line of its own that is always there: whatever it says, the buttons stay where they are.
     m_status->setForegroundRole(QPalette::PlaceholderText);
+    m_status->setFixedHeight(m_status->fontMetrics().height());
+    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     auto* previous = barButton(icons::theme(TI::GoUp, QStyle::SP_ArrowUp), QString(), this);
-    previous->setToolTip(tr("Previous match (Shift+Enter)"));
+    previous->setToolTip(tr("Previous match (Shift+Enter, Shift+F3)"));
     auto* next = barButton(icons::theme(TI::GoDown, QStyle::SP_ArrowDown), QString(), this);
-    next->setToolTip(tr("Next match (Enter)"));
+    next->setToolTip(tr("Next match (Enter, F3)"));
     auto* close = barButton(icons::theme(TI::WindowClose, QStyle::SP_DialogCloseButton), QString(), this);
     close->setToolTip(tr("Close (Esc)"));
     auto* replaceOne = new QToolButton(this);
@@ -165,13 +179,9 @@ FindBar::FindBar(CodeEditor* editor, QWidget* parent)
         hide();
         m_editor->setFocus();
     });
-    connect(m_find, &QLineEdit::textChanged, this, [this] {
-        // Search as you type, from where the current match starts.
-        QTextCursor c = m_editor->textCursor();
-        c.setPosition(c.selectionStart());
-        m_editor->setTextCursor(c);
-        findNext(false);
-    });
+    connect(m_find, &QLineEdit::textChanged, this, &FindBar::searchAgain);
+    for (QCheckBox* box : {m_matchCase, m_wholeWords}) // the match that is shown may be none any more
+        connect(box, &QCheckBox::toggled, this, &FindBar::searchAgain);
     connect(replaceOne, &QToolButton::clicked, this, &FindBar::replaceOne);
     connect(replaceAll, &QToolButton::clicked, this, &FindBar::replaceAll);
     m_find->installEventFilter(this);
@@ -183,8 +193,6 @@ FindBar::FindBar(CodeEditor* editor, QWidget* parent)
     findRow->addWidget(next);
     findRow->addWidget(m_matchCase);
     findRow->addWidget(m_wholeWords);
-    findRow->addWidget(m_status);
-    findRow->addStretch();
     findRow->addWidget(close);
 
     auto* replaceRow = new QHBoxLayout(m_replaceRow);
@@ -198,8 +206,17 @@ FindBar::FindBar(CodeEditor* editor, QWidget* parent)
     layout->setContentsMargins(8, 4, 8, 4);
     layout->setSpacing(4);
     layout->addLayout(findRow);
+    layout->addWidget(m_status);
     layout->addWidget(m_replaceRow);
     hide();
+}
+
+void FindBar::searchAgain()
+{
+    QTextCursor c = m_editor->textCursor();
+    c.setPosition(c.selectionStart());
+    m_editor->setTextCursor(c);
+    findNext(false);
 }
 
 void FindBar::open(bool replace)
@@ -212,6 +229,11 @@ void FindBar::open(bool replace)
     show();
     m_find->setFocus();
     m_find->selectAll();
+}
+
+bool FindBar::isEmpty() const
+{
+    return m_find->text().isEmpty();
 }
 
 QTextDocument::FindFlags FindBar::flags(bool backwards) const
@@ -234,16 +256,15 @@ bool FindBar::findNext(bool backwards)
         return false;
     if (m_editor->find(needle, flags(backwards)))
         return true;
-    // Wrap around once.
-    QTextCursor c = m_editor->textCursor();
-    c.movePosition(backwards ? QTextCursor::End : QTextCursor::Start);
-    m_editor->setTextCursor(c);
-    if (m_editor->find(needle, flags(backwards))) {
-        m_status->setText(tr("Wrapped around"));
-        return true;
+    // Wrap around once. (In the document, so that a text without a match stays where it is.)
+    const QTextCursor found = m_editor->document()->find(needle, backwards ? m_editor->document()->characterCount() - 1 : 0, flags(backwards));
+    if (found.isNull()) {
+        m_status->setText(tr("Not found"));
+        return false;
     }
-    m_status->setText(tr("Not found"));
-    return false;
+    m_editor->setTextCursor(found);
+    m_status->setText(backwards ? tr("Wrapped around: this is the last one") : tr("Wrapped around: this is the first one"));
+    return true;
 }
 
 void FindBar::replaceOne()
@@ -301,8 +322,7 @@ bool FindBar::eventFilter(QObject* watched, QEvent* event)
 // ---- TextView -------------------------------------------------------------------------------
 
 TextView::TextView(QWidget* parent)
-    : QWidget(parent), m_editor(new CodeEditor(this)), m_highlighter(new SyntaxHighlighter(m_editor->document())),
-      m_findBar(new FindBar(m_editor, this)), m_syntax(new QComboBox(this)), m_wrap(new QToolButton(this)),
+    : QWidget(parent), m_editor(new CodeEditor(this)), m_findBar(new FindBar(m_editor, this)), m_syntax(new QComboBox(this)), m_wrap(new QToolButton(this)),
       m_info(new QLabel(this)), m_edit(new QToolButton(this))
 {
     using TI = QIcon::ThemeIcon;
@@ -311,7 +331,7 @@ TextView::TextView(QWidget* parent)
         m_syntax->addItem(toQString(syntaxName(s)), static_cast<int>(s));
     m_syntax->setToolTip(tr("Colour coding"));
     connect(m_syntax, &QComboBox::activated, this,
-            [this] { m_highlighter->setSyntax(static_cast<TextSyntax>(m_syntax->currentData().toInt())); });
+            [this] { setSyntax(static_cast<TextSyntax>(m_syntax->currentData().toInt())); });
 
     m_wrap->setText(tr("Wrap"));
     m_wrap->setCheckable(true);
@@ -350,8 +370,13 @@ TextView::TextView(QWidget* parent)
     auto* nextShortcut = new QAction(this);
     nextShortcut->setShortcuts({QKeySequence(Qt::Key_F3)});
     nextShortcut->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    connect(nextShortcut, &QAction::triggered, this, [this] { m_findBar->findNext(false); });
+    connect(nextShortcut, &QAction::triggered, this, [this] { findNext(false); });
     addAction(nextShortcut);
+    auto* previousShortcut = new QAction(this);
+    previousShortcut->setShortcuts({QKeySequence(Qt::SHIFT | Qt::Key_F3)});
+    previousShortcut->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(previousShortcut, &QAction::triggered, this, [this] { findNext(true); });
+    addAction(previousShortcut);
 
     auto* bar = new QHBoxLayout;
     bar->setContentsMargins(8, 4, 8, 4);
@@ -370,31 +395,55 @@ TextView::TextView(QWidget* parent)
     setReadOnly(true);
 }
 
-void TextView::setText(const QString& text, TextSyntax syntax, const QString& info, bool keepView)
+TextView::Look TextView::look()
 {
-    // Large files: no colour coding (it would freeze the window).
-    const bool tooBig = text.size() > kHighlightLimit;
+    return {monospaceFont(), QGuiApplication::palette().color(QPalette::Base).lightness() < 128};
+}
+
+std::shared_ptr<QTextDocument> TextView::prepare(const QString& text, TextSyntax syntax, const Look& look)
+{
+    // (It is let go in the thread of the windows, wherever the last one who has it is.)
+    std::shared_ptr<QTextDocument> document(new QTextDocument, [](QTextDocument* one) { one->deleteLater(); });
+    document->setDefaultFont(look.font);
+    document->setPlainText(text);
+    document->setDocumentLayout(new QPlainTextDocumentLayout(document.get()));
+    if (syntax != TextSyntax::Plain && text.size() <= kHighlightLimit)
+        new SyntaxHighlighter(document.get(), syntax, look.isDark);
+    document->setModified(false);
+    document->moveToThread(QCoreApplication::instance()->thread());
+    return document;
+}
+
+void TextView::setText(std::shared_ptr<QTextDocument> text, TextSyntax syntax, const QString& info, bool keepView)
+{
     const int place = m_editor->textCursor().position();
     const int down = m_editor->verticalScrollBar()->value(), right = m_editor->horizontalScrollBar()->value();
-    m_highlighter->setSyntax(TextSyntax::Plain); // don't highlight while the text goes in
-    m_editor->setPlainText(text);
+    m_editor->show(text.get());
+    m_document = std::move(text);
+    m_highlighter = m_document->findChild<SyntaxHighlighter*>();
+    if (m_highlighter)
+        m_highlighter->setDark(look().isDark); // (the theme can have changed since)
     if (keepView) {
         QTextCursor cursor = m_editor->textCursor();
-        cursor.setPosition(std::min(place, m_editor->document()->characterCount() - 1));
+        cursor.setPosition(std::min(place, m_document->characterCount() - 1));
         m_editor->setTextCursor(cursor);
-        m_editor->verticalScrollBar()->setValue(down);
-        m_editor->horizontalScrollBar()->setValue(right);
     }
-    m_syntax->setEnabled(!tooBig);
-    setSyntax(tooBig ? TextSyntax::Plain : syntax);
-    setInfo(tooBig ? info + tr("  ·  colour coding off (large file)") : info);
+    m_editor->verticalScrollBar()->setValue(keepView ? down : 0);
+    m_editor->horizontalScrollBar()->setValue(keepView ? right : 0);
+    const bool isTooBig = m_document->characterCount() - 1 > kHighlightLimit;
+    m_syntax->setEnabled(!isTooBig);
+    m_syntax->setCurrentIndex(m_syntax->findData(static_cast<int>(isTooBig ? TextSyntax::Plain : syntax)));
+    setInfo(isTooBig ? info + tr("  ·  colour coding off (large file)") : info);
+}
+
+void TextView::setText(const QString& text, TextSyntax syntax, const QString& info, bool keepView)
+{
+    setText(prepare(text, syntax, look()), syntax, info, keepView);
 }
 
 void TextView::clear()
 {
-    m_highlighter->setSyntax(TextSyntax::Plain);
-    m_editor->clear();
-    m_info->clear();
+    setText(QString(), TextSyntax::Plain, {});
     m_findBar->hide();
 }
 
@@ -424,12 +473,15 @@ void TextView::setInfo(const QString& info)
 void TextView::setSyntax(TextSyntax syntax)
 {
     m_syntax->setCurrentIndex(m_syntax->findData(static_cast<int>(syntax)));
-    m_highlighter->setSyntax(syntax);
+    if (m_highlighter)
+        m_highlighter->setSyntax(syntax);
+    else if (syntax != TextSyntax::Plain)
+        m_highlighter = new SyntaxHighlighter(m_editor->document(), syntax, look().isDark);
 }
 
 TextSyntax TextView::syntax() const
 {
-    return m_highlighter->syntax();
+    return m_highlighter ? m_highlighter->syntax() : TextSyntax::Plain;
 }
 
 void TextView::openFind(bool replace)
@@ -437,11 +489,19 @@ void TextView::openFind(bool replace)
     m_findBar->open(replace);
 }
 
+void TextView::findNext(bool backwards)
+{
+    if (m_findBar->isEmpty())
+        m_findBar->open(/*replace=*/false);
+    else if (!m_findBar->findNext(backwards))
+        m_findBar->show(); // it says that there is none
+}
+
 void TextView::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::PaletteChange) // light/dark switch: new colour set
-        m_highlighter->refreshColours();
+    if (event->type() == QEvent::PaletteChange && m_highlighter) // light/dark switch: new colour set
+        m_highlighter->setDark(look().isDark);
 }
 
 void TextView::applyWrap(bool wrap)

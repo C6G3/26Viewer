@@ -38,6 +38,7 @@ struct AudioEntity {
         std::size_t bankName = 0;  ///< Of the field that names a bank; 0 for a component that plays nothing.
         std::vector<std::size_t> soundNames; ///< Of those that name a sound in it.
         std::vector<std::size_t> links;      ///< Of the u16 numbers of components that feed it (0xFFFF: none).
+        std::vector<std::size_t> uses;       ///< Of the u32 numbers of components that it works on.
         std::vector<List> lists;
     };
     std::string name;

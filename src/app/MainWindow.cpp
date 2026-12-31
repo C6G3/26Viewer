@@ -2,29 +2,34 @@
 
 #include "AddOnWindow.hpp"
 #include "BackupBanner.hpp"
+#include "Background.hpp"
 #include "BusyOverlay.hpp"
-#include "Exporter.hpp"
 #include "FolderView.hpp"
 #include "GamePickerDialog.hpp"
+#include "HashWindow.hpp"
 #include "Icons.hpp"
 #include "ImportExportDialogs.hpp"
-#include "MediaFiles.hpp"
-#include "QtConvert.hpp"
-#include "SettingsDialog.hpp"
-#include "Theme.hpp"
-#include "VfsModel.hpp"
-#include "HashWindow.hpp"
 #include "McpWindow.hpp"
+#include "MediaFiles.hpp"
 #include "MenuBar.hpp"
 #include "PreviewWindow.hpp"
-#include "TextureBrowser.hpp"
+#include "QtConvert.hpp"
+#include "SettingsDialog.hpp"
+#include "SideButtons.hpp"
 #include "TextEditorWindow.hpp"
+#include "TextureBrowser.hpp"
+#include "Theme.hpp"
+#include "UpdateWindow.hpp"
+#include "VfsModel.hpp"
+#include "Windows.hpp"
+#include "preview/BackgroundGraphics.hpp"
 #include "preview/PreviewPane.hpp"
 
 #include "viewer/core/ContentRegistry.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QCompleter>
@@ -49,6 +54,7 @@
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -56,11 +62,13 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <ranges>
 #include <utility>
 
 namespace viewer::app {
@@ -116,12 +124,12 @@ const VfsNode* walk(const VfsNode* start, const QString& path)
 } // namespace
 
 MainWindow::MainWindow(const GameRegistry& games, ThemeManager& theme, QWidget* parent)
-    : QMainWindow(parent), m_games(games), m_theme(theme), m_loadWatcher(new QFutureWatcher<LoadResult>(this)),
-      m_extractWatcher(new QFutureWatcher<ExtractSummary>(this)),
-      m_editWatcher(new QFutureWatcher<EditResult>(this)), m_model(new VfsModel(this)),
+    : QMainWindow(parent), m_games(games), m_theme(theme), m_loadWatcher(new JobWatcher<LoadResult>(this)),
+      m_extractWatcher(new JobWatcher<ExtractSummary>(this)),
+      m_editWatcher(new JobWatcher<EditResult>(this)), m_model(new VfsModel(this)),
       m_treeFilter(new VfsFilterModel(this)), m_leftStack(nullptr), m_tree(nullptr), m_placeholder(nullptr),
       m_folderView(nullptr), m_search(nullptr), m_statusLabel(new QLabel(this)), m_progress(new QProgressBar(this)),
-      m_cancel(new QToolButton(this)), m_mountWatcher(new QFutureWatcher<MountResult>(this))
+      m_cancel(new QToolButton(this)), m_mountWatcher(new JobWatcher<MountResult>(this))
 {
     setWindowTitle(appName());
     setWindowIcon(icons::appIcon());
@@ -141,10 +149,18 @@ MainWindow::MainWindow(const GameRegistry& games, ThemeManager& theme, QWidget* 
     connect(m_extractWatcher, &QFutureWatcher<ExtractSummary>::progressTextChanged, this,
             [this](const QString& text) {
                 m_statusLabel->setText((m_exporting ? tr("Exporting %1…") : tr("Extracting %1…")).arg(text));
+                if (const int all = m_extractWatcher->progressMaximum(); m_extractParent && all > 1)
+                    BusyOverlay::of(m_extractParent->window())
+                        .start((m_exporting ? tr("Exporting: %1 of %2 files are done") : tr("Extracting: %1 of %2 files are done"))
+                                   .arg(QLocale().toString(m_extractWatcher->progressValue()), QLocale().toString(all)));
             });
     connect(m_editWatcher, &QFutureWatcher<EditResult>::finished, this, &MainWindow::onEditFinished);
+    m_editPace.setInterval(100);
+    connect(&m_editPace, &QTimer::timeout, this, &MainWindow::showEditPace);
     // Which pane has focus decides what "selected" means (see selectedNodes).
     connect(qApp, &QApplication::focusChanged, this, &MainWindow::updateActions);
+    connect(new SideButtons(this), &SideButtons::pressed, this,
+            [this](Qt::MouseButton button) { (button == Qt::BackButton ? m_backAction : m_forwardAction)->trigger(); });
 
     QSettings settings;
     if (!restoreGeometry(settings.value("window/geometry").toByteArray()))
@@ -182,7 +198,7 @@ void MainWindow::buildActions()
     m_openArchiveAction =
         new QAction(icons::theme(TI::DocumentOpen, QStyle::SP_DialogOpenButton), tr("Open &Archive…"), this);
     m_openArchiveAction->setShortcut(QKeySequence::Open);
-    m_openArchiveAction->setStatusTip(tr("Open an archive (added alongside the open game)"));
+    m_openArchiveAction->setStatusTip(tr("Open an archive, or any other file to look at it (added alongside the open game)"));
     connect(m_openArchiveAction, &QAction::triggered, this, &MainWindow::openArchiveDialog);
 
     m_openFolderAction = new QAction(icons::theme(TI::FolderOpen, QStyle::SP_DirOpenIcon), tr("Open &Folder…"), this);
@@ -190,36 +206,36 @@ void MainWindow::buildActions()
     m_openFolderAction->setStatusTip(tr("Open any folder — a mod workspace, say — alongside the open game"));
     connect(m_openFolderAction, &QAction::triggered, this, &MainWindow::openFolderDialog);
 
-    m_extractAction =
-        new QAction(icons::theme(TI::DocumentSaveAs, QStyle::SP_DialogSaveButton), tr("&Extract Selected…"), this);
-    m_extractAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
-    connect(m_extractAction, &QAction::triggered, this, [this] { extract(false); });
-
-    m_extractAllAction = new QAction(icons::theme(TI::DocumentSave, QStyle::SP_DialogSaveButton), tr("Extract A&ll…"), this);
-    m_extractAllAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
-    connect(m_extractAllAction, &QAction::triggered, this, [this] { extract(true); });
-
     m_exportAction = new QAction(icons::theme(TI::DocumentSend, QStyle::SP_DialogSaveButton), tr("E&xport…"), this);
-    m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_E));
-    m_exportAction->setStatusTip(tr("Save the selection converted for other programs: sound banks → folders of "
-                                    ".wav, models → .obj, textures → .png / .dds / .jpg / .bmp"));
+    m_exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    m_exportAction->setStatusTip(tr("Save the selection as it is in the game, or converted for other programs: models as .glb or .obj with "
+                                    "their textures, textures as .png or .dds, drawings as .svg, fonts as .ttf, sounds as .wav"));
     connect(m_exportAction, &QAction::triggered, this, [this] { exportNodes(selectedNodes()); });
+
+    m_exportAllAction = new QAction(icons::theme(TI::DocumentSave, QStyle::SP_DialogSaveButton), tr("Export A&ll…"), this);
+    m_exportAllAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
+    m_exportAllAction->setStatusTip(tr("Save every file of the open game or archive"));
+    connect(m_exportAllAction, &QAction::triggered, this, [this] {
+        if (m_session)
+            exportNodes({&m_session->vfs.root()});
+    });
 
     m_copyPathAction = new QAction(icons::theme(TI::EditCopy, QStyle::SP_FileIcon), tr("&Copy Path"), this);
     m_copyPathAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C));
     connect(m_copyPathAction, &QAction::triggered, this, [this] {
         QStringList paths;
         for (const VfsNode* n : selectedNodes())
-            paths << toQString(n->virtualPath());
+            paths << pathOf(n);
         QGuiApplication::clipboard()->setText(paths.join('\n'));
+        statusBar()->showMessage(tr("Copied: %1").arg(paths.join(QStringLiteral(", "))), 5000);
     });
 
     m_revealAction = new QAction(icons::theme(TI::FolderNew, QStyle::SP_DirIcon), tr("Show in E&xplorer"), this);
     connect(m_revealAction, &QAction::triggered, this, [this] {
         const auto nodes = selectedNodes();
-        if (nodes.empty() || nodes.front()->diskPath().empty())
+        if (nodes.size() != 1 || placeOnDisk(*nodes.front()).empty())
             return;
-        const QString native = QDir::toNativeSeparators(toQString(nodes.front()->diskPath()));
+        const QString native = QDir::toNativeSeparators(toQString(placeOnDisk(*nodes.front())));
 #ifdef Q_OS_WIN
         QProcess::startDetached(QStringLiteral("explorer.exe"), {QStringLiteral("/select,"), native});
 #else
@@ -234,14 +250,6 @@ void MainWindow::buildActions()
                                      "You can also drag a file from Explorer onto an item. Needs Edit Mode."));
     connect(m_replaceAction, &QAction::triggered, this, &MainWindow::replaceSelected);
 
-    m_replaceFolderAction = new QAction(icons::theme(TI::FolderOpen, QStyle::SP_DirOpenIcon),
-                                        tr("Replace from &Folder…"), this);
-    m_replaceFolderAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
-    m_replaceFolderAction->setStatusTip(
-        tr("Replace many files at once from a folder laid out like the selected folder or archive "
-           "(e.g. an extracted copy you edited). Needs Edit Mode."));
-    connect(m_replaceFolderAction, &QAction::triggered, this, &MainWindow::replaceFromFolder);
-
     m_restoreAction = new QAction(icons::theme(TI::EditUndo, QStyle::SP_ArrowBack), tr("Restore &Original…"), this);
     m_restoreAction->setStatusTip(
         tr("Put back the original from the backup: one file inside an archive, or a whole archive / loose file"));
@@ -249,10 +257,9 @@ void MainWindow::buildActions()
     buildArchiveActions();
     buildImportActions();
 
-    m_editTextAction = new QAction(icons::theme(TI::DocumentProperties, QStyle::SP_FileDialogDetailedView),
-                                   tr("&Edit Text…"), this);
+    m_editTextAction = new QAction(tr("&Edit Text…"), this); // (in no menu: Open does the same. The key is for those who are used to it)
     m_editTextAction->setShortcut(QKeySequence(Qt::Key_F4));
-    m_editTextAction->setStatusTip(tr("Open the selected text file in the text editor (saving needs Edit Mode)"));
+    addAction(m_editTextAction);
     connect(m_editTextAction, &QAction::triggered, this, [this] {
         if (const auto nodes = selectedNodes(); nodes.size() == 1)
             openTextEditor(nodes.front());
@@ -286,19 +293,23 @@ void MainWindow::buildActions()
             openPreview(nodes.front(), /*properties=*/true);
     });
 
-    // Backspace / Alt+Left: preview → folder list → parent folder. Scoped to
-    // the right-hand pane so Backspace still edits the search box.
+    // Through the folders, as in Explorer. The keys Back and Forward are those of a keyboard with keys for a browser, which is
+    // also what the software of many mice sends; the buttons of the mouse itself: SideButtons.
     m_backAction = new QAction(icons::theme(TI::GoPrevious, QStyle::SP_ArrowBack), tr("&Back"), this);
-    m_backAction->setShortcuts({QKeySequence(Qt::Key_Backspace), QKeySequence(QKeySequence::Back)});
-    m_backAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    connect(m_backAction, &QAction::triggered, this, &MainWindow::goBack);
+    m_backAction->setShortcuts({QKeySequence(Qt::ALT | Qt::Key_Left), QKeySequence(Qt::Key_Back)});
+    m_backAction->setStatusTip(tr("Go to the folder that was open before (also with the back button of the mouse)"));
+    connect(m_backAction, &QAction::triggered, this, [this] { goInHistory(History::Way::Back); });
+    m_forwardAction = new QAction(icons::theme(TI::GoNext, QStyle::SP_ArrowForward), tr("For&ward"), this);
+    m_forwardAction->setShortcuts({QKeySequence(Qt::ALT | Qt::Key_Right), QKeySequence(Qt::Key_Forward)});
+    m_forwardAction->setStatusTip(tr("Go to the folder that you came back from (also with the forward button of the mouse)"));
+    connect(m_forwardAction, &QAction::triggered, this, [this] { goInHistory(History::Way::Forward); });
+    // Only in the two lists, so that Backspace still edits the search box.
+    m_upAction = new QAction(icons::theme(TI::GoUp, QStyle::SP_FileDialogToParent), tr("&Up"), this);
+    m_upAction->setShortcuts({QKeySequence(Qt::Key_Backspace), QKeySequence(Qt::ALT | Qt::Key_Up)});
+    m_upAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_upAction->setStatusTip(tr("Go to the folder around this one"));
+    connect(m_upAction, &QAction::triggered, this, &MainWindow::goUp);
     buildRefresh();
-
-    m_reopenAction = new QAction(tr("Reopen Last Game at &Startup"), this);
-    m_reopenAction->setCheckable(true);
-    m_reopenAction->setChecked(QSettings().value("session/reopenOnStartup", true).toBool());
-    connect(m_reopenAction, &QAction::toggled, this,
-            [](bool on) { QSettings().setValue("session/reopenOnStartup", on); });
 
     // Menus
     auto* bar = new MenuBar(this);
@@ -310,11 +321,8 @@ void MainWindow::buildActions()
     m_recentMenu = file->addMenu(icons::theme(TI::DocumentOpenRecent, QStyle::SP_DirOpenIcon), tr("Open &Recent"));
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::populateRecentMenu);
     file->addSeparator();
-    file->addAction(m_extractAction);
-    file->addAction(m_extractAllAction);
     file->addAction(m_exportAction);
-    file->addSeparator();
-    file->addAction(m_reopenAction);
+    file->addAction(m_exportAllAction);
     file->addSeparator();
     QAction* quit = file->addAction(icons::theme(TI::ApplicationExit, QStyle::SP_DialogCloseButton), tr("E&xit"));
     quit->setShortcut(QKeySequence::Quit);
@@ -324,9 +332,7 @@ void MainWindow::buildActions()
     edit->addAction(m_editModeAction);
     edit->addSeparator();
     edit->addAction(m_replaceAction);
-    edit->addAction(m_replaceFolderAction);
     edit->addMenu(m_import.menu);
-    edit->addAction(m_editTextAction);
     edit->addAction(m_restoreAction);
     addArchiveActions(edit, /*onlyEnabled=*/false);
     edit->addSeparator();
@@ -348,8 +354,8 @@ void MainWindow::buildActions()
 
     auto* showFiles = new QAction(tr("Show &Files in Tree"), this);
     showFiles->setCheckable(true);
-    showFiles->setChecked(QSettings().value("view/treeShowsFiles", true).toBool());
-    showFiles->setStatusTip(tr("Off: the tree lists only folders and archives"));
+    showFiles->setChecked(QSettings().value("view/treeShowsFiles", false).toBool());
+    showFiles->setStatusTip(tr("The tree on the left also lists the files, not only folders and archives"));
     m_treeFilter->setContainersOnly(!showFiles->isChecked());
     connect(showFiles, &QAction::toggled, this, [this](bool on) {
         QSettings().setValue("view/treeShowsFiles", on);
@@ -366,6 +372,9 @@ void MainWindow::buildActions()
     view->addSeparator();
     view->addAction(goTo);
     view->addAction(m_backAction);
+    view->addAction(m_forwardAction);
+    view->addAction(m_upAction);
+    view->addSeparator();
     view->addAction(m_finishedAction);
     view->addAction(m_propertiesAction);
     view->addSeparator();
@@ -376,8 +385,6 @@ void MainWindow::buildActions()
     connect(expand, &QAction::triggered, this, [this] { m_tree->expandAll(); });
     QAction* collapse = view->addAction(tr("&Collapse All"));
     connect(collapse, &QAction::triggered, this, [this] { m_tree->collapseAll(); });
-    view->addSeparator();
-    m_theme.populateMenu(view->addMenu(tr("&Theme")));
 
     QMenu* tools = menuBar()->addMenu(tr("&Tools"));
     m_hashesAction = tools->addAction(icons::theme(TI::EditFind, QStyle::SP_FileDialogContentsView), tr("&Hashes…"));
@@ -399,6 +406,10 @@ void MainWindow::buildActions()
     QAction* mcp = tools->addAction(icons::theme(TI::NetworkWired, QStyle::SP_DriveNetIcon), tr("&AI Assistant (MCP)…"));
     mcp->setStatusTip(tr("Connect Claude, VS Code's Copilot or another AI assistant to this game"));
     connect(mcp, &QAction::triggered, this, &MainWindow::showMcp);
+
+    QMenu* windows = menuBar()->addMenu(tr("&Window"));
+    connect(windows, &QMenu::aboutToShow, this, [this, windows] { fillWindowMenu(windows); });
+    fillWindowMenu(windows);
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     QAction* about = help->addAction(icons::theme(TI::HelpAbout, QStyle::SP_MessageBoxInformation),
@@ -432,7 +443,7 @@ QWidget* MainWindow::buildPlaceholder()
     f.setPointSizeF(f.pointSizeF() * 1.6);
     f.setWeight(QFont::DemiBold);
     title->setFont(f);
-    auto* text = new QLabel(tr("Choose a game to browse its archives, or drop an archive file here."), page);
+    auto* text = new QLabel(tr("Choose a game to browse its archives, or drop an archive or any other file here."), page);
     text->setForegroundRole(QPalette::PlaceholderText);
     text->setWordWrap(true);
     text->setAlignment(Qt::AlignCenter);
@@ -470,13 +481,8 @@ void MainWindow::buildUi()
     toolbar->addAction(m_openArchiveAction);
     toolbar->addAction(m_openFolderAction);
     toolbar->addSeparator();
-    toolbar->addAction(m_extractAction);
-    toolbar->addAction(m_extractAllAction);
     toolbar->addAction(m_exportAction);
-    toolbar->addSeparator();
-    toolbar->addAction(m_replaceAction);
     toolbar->addWidget(m_import.button);
-    toolbar->addWidget(m_import.add);
     auto* spacer = new QWidget(toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(spacer);
@@ -490,7 +496,7 @@ void MainWindow::buildUi()
     m_search = new QLineEdit(toolbar);
     m_search->setPlaceholderText(tr("Search this folder  (Ctrl+F)"));
     m_search->setClearButtonEnabled(true);
-    m_search->setMinimumWidth(260);
+    m_search->setFixedWidth(280); // (left to itself, it grows with the x that comes with the first letter)
     m_search->addAction(icons::theme(QIcon::ThemeIcon::SystemSearch, QStyle::SP_FileDialogContentsView),
                         QLineEdit::LeadingPosition);
     toolbar->addWidget(m_search);
@@ -507,6 +513,7 @@ void MainWindow::buildUi()
 
     // Navigation tree (optionally folders and archives only: View ▸ Show Files in Tree).
     m_tree = new QTreeView(this);
+    m_tree->setObjectName("folderTree");
     m_tree->setModel(m_treeFilter);
     m_tree->setHeaderHidden(true);
     for (int column = VfsModel::Type; column < VfsModel::ColumnCount; ++column)
@@ -524,7 +531,7 @@ void MainWindow::buildUi()
         const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index));
         const VfsNode* folder = node && node->isFile() ? node->parent() : node;
         if (folder != m_folderView->folder())
-            m_folderView->setFolder(folder);
+            showFolder(folder);
         if (node && node->isFile())
             m_folderView->selectNode(node);
         updateBackupBanner();
@@ -532,7 +539,7 @@ void MainWindow::buildUi()
     });
     connect(m_tree, &QTreeView::activated, this, [this](const QModelIndex& index) {
         if (const VfsNode* node = VfsModel::nodeFromIndex(m_treeFilter->mapToSource(index)); node && node->isReadable() && !node->isBundle())
-            openPreview(node); // folders just expand on double-click
+            activateNode(node); // folders just expand on double-click
     });
     // Files dragged from Explorer onto a file in the tree replace it too.
     m_tree->setAcceptDrops(true);
@@ -560,7 +567,9 @@ void MainWindow::buildUi()
     connect(m_folderView, &FolderView::contextMenuRequested, this, &MainWindow::showListContextMenu);
     connect(m_folderView->banner(), &BackupBanner::backupRequested, this,
             [this] { backupNode(m_folderView->folder()); });
-    m_folderView->addAction(m_backAction);
+    m_folderView->addAction(m_upAction);
+    m_tree->addAction(m_upAction);
+    m_folderView->addNavigation({m_backAction, m_forwardAction, m_upAction});
     m_folderView->addHeaderButton(m_addOnAction, /*withText=*/true);
     m_folderView->addHeaderButton(m_finishedAction, /*withText=*/true);
     m_folderView->addHeaderButton(m_refreshAction);
@@ -574,8 +583,12 @@ void MainWindow::buildUi()
     splitter->setChildrenCollapsible(false);
     if (!splitter->restoreState(QSettings().value("window/browserSplitter").toByteArray()))
         splitter->setSizes({340, 1060});
-    setCentralWidget(splitter);
-    m_busy = new BusyOverlay(splitter);
+    auto* central = new QWidget(this); // (a splitter would take the popup for a third part of it, and press the others aside)
+    auto* around = new QVBoxLayout(central);
+    around->setContentsMargins(0, 0, 0, 0);
+    around->addWidget(splitter);
+    setCentralWidget(central);
+    m_busy = new BusyOverlay(central);
 
     // Status bar
     m_progress->setMaximumWidth(220);
@@ -603,16 +616,8 @@ void MainWindow::buildUi()
     m_unreadable->setAutoRaise(true);
     m_unreadable->hide();
     connect(m_unreadable, &QToolButton::clicked, this, &MainWindow::showUnreadable);
-    statusBar()->addPermanentWidget(m_unreadable);
 
-    // Always-visible reminder while files can be modified.
-    m_editModeBadge = new QLabel(tr("EDIT MODE"), this);
-    m_editModeBadge->setStyleSheet(QStringLiteral(
-        "QLabel { background: #C42B1C; color: white; font-weight: 700; border-radius: 4px; padding: 2px 8px; }"));
-    m_editModeBadge->setToolTip(tr("Game files can be modified. Turn off with Edit ▸ Edit Mode (Ctrl+M)."));
-    m_editModeBadge->hide();
-    statusBar()->addPermanentWidget(m_editModeBadge);
-
+    statusBar()->addPermanentWidget(m_unreadable); // (at the end, where nothing moves it)
 }
 
 // ---- Opening -------------------------------------------------------------------------------
@@ -777,13 +782,35 @@ void MainWindow::showNewPackage()
             top = extra->top;
     if (!top && std::filesystem::equivalent(m_session->source, file, ec))
         top = &m_session->top();
-    if (!top || !top->isBundle())
+    if (!top)
+        top = openFile(file);
+    else if (!top->archive() && top->children().size() == 1 && top->children().front()->diskPath() == file)
+        top = top->children().front().get(); // a single file
+    if (!top || !top->isReadable())
         return;
     addRecent("archive", {}, file);
+    if (top->isFile()) {
+        navigateTo(top->parent());
+        m_folderView->selectNode(top);
+        openPreview(top);
+        return;
+    }
     navigateTo(top);
     m_tree->expandRecursively(m_treeFilter->mapFromSource(m_model->indexForNode(top)));
     if (finished)
         openPreview(top);
+}
+
+const VfsNode* MainWindow::openFile(const std::filesystem::path& file) const
+{
+    const auto in = [&file](const Vfs& vfs) {
+        const VfsNode* node = vfs.directory().empty() ? nullptr : vfs.closestOnDisk(file);
+        return node && node->diskPath() == file ? node : nullptr;
+    };
+    const VfsNode* node = in(m_session->vfs);
+    for (const auto& extra : m_session->extras)
+        node = node ? node : in(*extra->vfs);
+    return node;
 }
 
 const VfsNode* MainWindow::currentPackage() const
@@ -851,6 +878,12 @@ void MainWindow::addMount(const std::filesystem::path& source)
         showNewPackage();
         return;
     }
+    if (const VfsNode* known = openFile(source)) { // in a folder that is open
+        if (!known->isReadable())
+            navigateTo(known);
+        showNewPackage();
+        return;
+    }
 
     m_statusLabel->setText(tr("Opening %1…").arg(toQString(source.filename())));
     m_progress->setRange(0, 0);
@@ -875,7 +908,7 @@ void MainWindow::onMountFinished()
     m_busy->stop();
     QApplication::restoreOverrideCursor();
     m_progress->hide();
-    MountResult result = m_mountWatcher->result();
+    MountResult result = m_mountWatcher->future().takeResult(); // (the future would keep it open after it is closed)
     if (!result.extra) {
         m_statusLabel->setText(tr("Open failed"));
         QMessageBox::warning(this, appName(), tr("Could not open:\n%1").arg(result.error));
@@ -899,7 +932,7 @@ void MainWindow::onMountFinished()
 
 void MainWindow::closeMount(const VfsNode* top)
 {
-    if (!m_session || m_editWatcher->isRunning() || m_extractWatcher->isRunning())
+    if (!m_session || isChanging() || m_extractWatcher->isRunning())
         return;
     const auto it = std::ranges::find_if(m_session->extras, [top](const auto& e) { return e->top == top; });
     if (it == m_session->extras.end())
@@ -1006,6 +1039,10 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         w->rebind(nullptr, nullptr);
     m_model->setRoots({}, nullptr);
     m_session = std::move(session);
+    if (m_session && m_historySource != m_session->source)
+        m_history.clear();
+    if (m_session)
+        m_historySource = m_session->source;
     forgetRefresh();
     watchFolders();
     if (m_hashWindow)
@@ -1041,6 +1078,7 @@ void MainWindow::setSession(std::shared_ptr<Session> session)
         setWindowTitle(QStringLiteral("%1 — %2").arg(m_session->title(), appName()));
         showSummary();
         rememberSession();
+        BackgroundGraphics::warmUp(); // most people come for the models
         if (!m_pendingSelect.isEmpty()) {
             selectPath(m_pendingSelect, /*openFile=*/false);
             m_pendingSelect.clear();
@@ -1080,6 +1118,18 @@ QString MainWindow::locationOf(const VfsNode* node) const
     return toQString(node->virtualPath());
 }
 
+QString MainWindow::pathOf(const VfsNode* node) const
+{
+    const QString path = toQString(node->virtualPath());
+    const VfsNode* top = m_model->topOf(node);
+    for (const auto& extra : m_session->extras)
+        if (extra->top == top && !top->archive()) { // (an archive has its name in the path already)
+            const QString folder = m_model->data(m_model->indexForNode(top)).toString();
+            return path.isEmpty() ? folder : folder + QLatin1Char('/') + path;
+        }
+    return path;
+}
+
 const VfsNode* MainWindow::findLocation(const QString& location) const
 {
     if (!m_session)
@@ -1098,6 +1148,8 @@ void MainWindow::showForScreenshot(const QString& name)
 {
     if (name == "goto") {
         goToPath();
+    } else if (name == "export") {
+        exportNodes(selectedNodes());
     } else if (name == "finished") {
         showFinished(currentPackage());
     } else if (name == "recent") {
@@ -1198,19 +1250,18 @@ void MainWindow::showAddOnTools()
     if (!AddOnWindow::gameOf(m_games, m_session.get()))
         return;
     if (!m_addOnWindow) {
-        m_addOnWindow = new AddOnWindow(m_games, this);
-        connect(m_addOnWindow, &AddOnWindow::changed, this, [this](const std::filesystem::path& path, const std::filesystem::path& from) {
+        m_addOnWindow = std::make_unique<AddOnWindow>(m_games);
+        connect(m_addOnWindow.get(), &AddOnWindow::changed, this, [this](const std::filesystem::path& path, const std::filesystem::path& from) {
             refreshAfterEdit(from.empty() ? std::vector{path} : std::vector{path, from}, {}, nullptr);
         });
-        connect(m_addOnWindow, &AddOnWindow::showRequested, this, [this](const std::filesystem::path& path) {
+        connect(m_addOnWindow.get(), &AddOnWindow::backedUp, this, &MainWindow::updateBackupBanner);
+        connect(m_addOnWindow.get(), &AddOnWindow::showRequested, this, [this](const std::filesystem::path& path) {
             showAddOn(path);
-            activateWindow();
+            bringUp(this);
         });
         m_addOnWindow->setSession(m_session);
     }
-    m_addOnWindow->show();
-    m_addOnWindow->raise();
-    m_addOnWindow->activateWindow();
+    showTools(m_addOnWindow.get());
 }
 
 void MainWindow::showAddOn(const std::filesystem::path& path)
@@ -1237,58 +1288,114 @@ void MainWindow::showAddOn(const std::filesystem::path& path)
 void MainWindow::showHashes()
 {
     if (!m_hashWindow) {
-        m_hashWindow = new HashWindow(this);
+        m_hashWindow = std::make_unique<HashWindow>();
         m_hashWindow->setSession(m_session);
     }
-    m_hashWindow->show();
-    m_hashWindow->raise();
-    m_hashWindow->activateWindow();
+    showTools(m_hashWindow.get());
 }
 
 void MainWindow::showMcp()
 {
     if (!m_mcpWindow) {
-        m_mcpWindow = new McpWindow(this);
+        m_mcpWindow = std::make_unique<McpWindow>();
         m_mcpWindow->setSession(m_session);
     }
-    m_mcpWindow->show();
-    m_mcpWindow->raise();
-    m_mcpWindow->activateWindow();
+    showTools(m_mcpWindow.get());
+}
+
+// ---- The other windows ------------------------------------------------------------------------
+
+void MainWindow::showTools(QWidget* window)
+{
+    if (!window->testAttribute(Qt::WA_Moved)) // it has never been shown
+        placeOver(window, this);
+    if (m_offscreen)
+        window->setAttribute(Qt::WA_DontShowOnScreen);
+    bringUp(window);
+}
+
+std::vector<QWidget*> MainWindow::otherWindows() const
+{
+    std::vector<QWidget*> windows;
+    for (PreviewWindow* preview : previewWindows()) {
+        windows.push_back(preview);
+        if (TextureBrowser* textures = preview->textureBrowser(); textures && textures->isWindow())
+            windows.push_back(textures);
+    }
+    for (TextEditorWindow* editor : editorWindows())
+        windows.push_back(editor);
+    for (QWidget* tools : std::initializer_list<QWidget*>{m_addOnWindow.get(), m_hashWindow.get(), m_mcpWindow.get(), m_updateWindow.get()})
+        if (tools)
+            windows.push_back(tools);
+    std::erase_if(windows, [](const QWidget* window) { return window->isHidden(); });
+    return windows;
+}
+
+void MainWindow::fillWindowMenu(QMenu* menu)
+{
+    menu->clear();
+    const auto windows = otherWindows();
+    if (windows.empty()) {
+        menu->addAction(tr("No other window is open"))->setEnabled(false);
+        return;
+    }
+    const QString ending = QStringLiteral(" — ") + appName();
+    for (QWidget* window : windows) {
+        QString title = window->windowTitle().remove(QStringLiteral("[*]"));
+        if (title.endsWith(ending))
+            title.chop(ending.size());
+        connect(menu->addAction(title.replace(QLatin1Char('&'), QStringLiteral("&&"))), &QAction::triggered, window, [window] { bringUp(window); });
+    }
+    menu->addSeparator();
+    connect(menu->addAction(tr("&Close All")), &QAction::triggered, this, &MainWindow::closeOthers);
+}
+
+void MainWindow::closeOthers()
+{
+    const auto open = otherWindows();
+    for (const QPointer<QWidget>& window : std::vector<QPointer<QWidget>>(open.begin(), open.end())) // (a preview takes its textures along)
+        if (window)
+            window->close();
 }
 
 void MainWindow::showSettings()
 {
-    SettingsDialog dialog(m_theme, this);
-    if (dialog.exec() == QDialog::Accepted)
-        m_reopenAction->setChecked(QSettings().value("session/reopenOnStartup", true).toBool());
+    SettingsDialog(m_theme, this).exec();
 }
 
 void MainWindow::goToPath()
 {
     if (!m_session)
         return;
-    // Every path, as typed: the main mount's virtual paths, then the extra
-    // mounts' under their own names ("mymod.pak/models/…").
+    // Every path as Copy Path gives it: the game's own, then those of what was opened alongside, under its name ("mymod.pak/models/…").
     QStringList paths;
     QHash<QString, QString> locations; // lower-case path as shown → location for selectPath
-    const auto collect = [&](const VfsNode& root, const QString& prefix, const QString& source) {
+    const auto collect = [&](const VfsNode& root, const QString& before, const QString& source) {
         std::vector<const VfsNode*> stack{&root};
         while (!stack.empty()) {
             const VfsNode* node = stack.back();
             stack.pop_back();
             for (const auto& child : node->children())
                 stack.push_back(child.get());
-            if (node == &root)
-                continue;
             const QString path = toQString(node->virtualPath());
-            const QString shown = prefix.isEmpty() ? path : prefix + QLatin1Char('/') + path;
+            if (path.isEmpty())
+                continue;
+            const QString shown = before + path, key = shown.toLower();
+            if (locations.contains(key))
+                continue;
             paths << shown;
-            locations.insert(shown.toLower(), source.isEmpty() ? path : source + QLatin1Char('|') + path);
+            locations.insert(key, source + path);
         }
     };
     collect(m_session->vfs.root(), {}, {});
-    for (const auto& extra : m_session->extras)
-        collect(extra->vfs->root(), toQString(extra->source.filename()), toQString(extra->source));
+    for (const auto& extra : m_session->extras) {
+        const QString name = pathOf(extra->top); // (of an archive, it is in the paths already)
+        collect(extra->vfs->root(), extra->top->archive() ? QString() : name + QLatin1Char('/'), toQString(extra->source) + QLatin1Char('|'));
+        if (!extra->top->archive() && !locations.contains(name.toLower())) {
+            paths << name;
+            locations.insert(name.toLower(), toQString(extra->source) + QLatin1Char('|'));
+        }
+    }
     paths.sort(Qt::CaseInsensitive);
 
     QDialog dialog(this);
@@ -1302,16 +1409,18 @@ void MainWindow::goToPath()
     line->setClearButtonEnabled(true);
     line->setMinimumWidth(520);
     if (const VfsNode* here = m_folderView->folder())
-        line->setText(toQString(here->virtualPath()));
+        line->setText(pathOf(here));
     line->selectAll();
     auto* completer = new QCompleter(paths, line);
     completer->setCaseSensitivity(Qt::CaseInsensitive);
     completer->setFilterMode(Qt::MatchContains);
     completer->setMaxVisibleItems(14);
     line->setCompleter(completer);
-    auto* problem = new QLabel(&dialog);
+    auto* problem = new QLabel(&dialog); // (its place is there from the start, so that the buttons under it don't move)
     problem->setStyleSheet(QStringLiteral("color: palette(link)"));
-    problem->hide();
+    problem->setFixedHeight(problem->fontMetrics().height());
+    problem->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    connect(line, &QLineEdit::textEdited, problem, &QLabel::clear);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Go"));
     layout->addWidget(hint);
@@ -1332,13 +1441,22 @@ void MainWindow::goToPath()
             path.chop(1);
         while (path.startsWith(QLatin1Char('/')))
             path.remove(0, 1);
-        const QString location = locations.value(path.toLower(), path);
-        if (selectPath(location)) {
+        QString location = locations.value(path.toLower(), path);
+        for (const auto& extra : m_session->extras) { // a place on the disk in one of those
+            const QString place = QDir::fromNativeSeparators(toQString(extra->source));
+            if (path.compare(place, Qt::CaseInsensitive) != 0 && !path.startsWith(place + QLatin1Char('/'), Qt::CaseInsensitive))
+                continue;
+            const QString inside = path.mid(place.size() + 1);
+            const QString archive = extra->top->archive() ? toQString(extra->top->name()) : QString();
+            location = toQString(extra->source) + QLatin1Char('|') + (archive.isEmpty() || inside.isEmpty() ? archive + inside : archive + QLatin1Char('/') + inside);
+        }
+        if (selectPath(location, /*openFile=*/false)) {
             dialog.accept();
+            if (const VfsNode* node = findLocation(location); node && node->isReadable() && !node->isBundle())
+                activateNode(node);
             return;
         }
         problem->setText(tr("Nothing is at “%1”.").arg(path));
-        problem->show();
     });
     dialog.exec();
 }
@@ -1385,10 +1503,10 @@ void MainWindow::activateNode(const VfsNode* node)
 {
     if (!node)
         return;
-    if (node->isReadable() && !node->isBundle())
-        openPreview(node);
-    else
+    if (!node->isReadable() || node->isBundle())
         navigateTo(node);
+    else if (!isEditableText(node, /*sniff=*/true) || !openTextEditor(node, /*isQuiet=*/true)) // (too large for that, or damaged)
+        openPreview(node);
 }
 
 std::vector<PreviewWindow*> MainWindow::previewWindows() const
@@ -1410,10 +1528,7 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
         if (w->node() == node) {
             if (properties)
                 w->showNode(node, true);
-            if (w->isMinimized())
-                w->showNormal();
-            w->raise();
-            w->activateWindow();
+            bringUp(w);
             return w;
         }
     }
@@ -1430,7 +1545,6 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
     w->setSession(m_session);
     w->setImportCheck(
         [this](const VfsNode* n) { return m_session && n && importKind(*m_session, *n) != ImportKind::None; });
-    w->setEditMode(m_editMode);
     w->showNode(node, properties);
     w->setLocation(locationOf(node));
     w->setDropCheck([this, w](const QStringList& files) -> DropAnswer {
@@ -1440,15 +1554,9 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
     });
     connect(w, &PreviewWindow::filesDropped, this, [this, w](const QStringList& files) { finishDrop(dropOn(w->node(), nullptr, files), files, w); });
     connect(w, &PreviewWindow::replaceRequested, this, [this, w] { replaceWithDialog(w->node(), w); });
-    connect(w, &PreviewWindow::extractRequested, this, [this, w] {
-        if (const VfsNode* n = w->node())
-            extractNodes({n});
-    });
     connect(w, &PreviewWindow::revealRequested, this, [this, w] {
-        if (selectPath(w->location(), /*openFile=*/false)) {
-            raise();
-            activateWindow();
-        }
+        if (selectPath(w->location(), /*openFile=*/false))
+            bringUp(this);
     });
     connect(w, &PreviewWindow::backupRequested, this, [this, w] { backupNode(w->node()); });
     connect(w, &PreviewWindow::editRequested, this, [this, w] { openTextEditor(w->node()); });
@@ -1457,7 +1565,6 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
             exportNodes({n}, w);
     });
     connect(w, &PreviewWindow::importRequested, this, [this, w](bool folder) { chooseImport(w->node(), folder, w); });
-    connect(w, &PreviewWindow::hashesRequested, this, &MainWindow::showHashes);
     connect(w, &PreviewWindow::fileRequested, this, [this](const VfsNode* n) { openPreview(n); });
     connect(w, &PreviewWindow::refreshRequested, this, [this, w] { refresh(w->node() ? w->node() : m_folderView->folder()); });
     connect(w, &PreviewWindow::soundsRequested, this, [this, w](SoundAction action, const QList<int>& sounds) { changeSounds(w, action, sounds); });
@@ -1474,13 +1581,15 @@ PreviewWindow* MainWindow::openPreview(const VfsNode* node, bool properties)
         changeTextures(w, tr("A texture gets the name %1").arg(name),
                        [index, name = name.toStdString()](const Session& session, const VfsNode& file) {
                            return planDictionaryRename(session, file, static_cast<std::size_t>(index), name);
-                       });
+                       },
+                       Decided::Yes);
     });
     connect(w, &PreviewWindow::removeTexturesRequested, this, [this, w](const QList<int>& indices) {
-        changeTextures(w, {}, [indices = std::vector<int>(indices.begin(), indices.end())](const Session& session,
-                                                                                           const VfsNode& file) {
-            return planDictionaryRemove(session, file, indices);
-        });
+        changeTextures(w, {},
+                       [indices = std::vector<int>(indices.begin(), indices.end())](const Session& session, const VfsNode& file) {
+                           return planDictionaryRemove(session, file, indices);
+                       },
+                       Decided::No);
     });
 
     updateBackupBanner();
@@ -1510,7 +1619,7 @@ bool MainWindow::isEditableText(const VfsNode* node, bool sniff) const
     if ((category != FileCategory::Unknown && category != FileCategory::Data) || node->size() > (16u << 20))
         return false;
     // Binary data a decompiler can compile back (game tables) is edited as its text.
-    const auto head = m_session->vfs.read(*node, 4096);
+    const auto head = m_session->vfs.readStart(*node);
     if (!head || head->empty())
         return false;
     if (const TextDecompiler* d = m_session->content.findDecompiler(extensionOf(node->name()), *head))
@@ -1519,27 +1628,31 @@ bool MainWindow::isEditableText(const VfsNode* node, bool sniff) const
     return sniff && looksLikeText(*head);
 }
 
-void MainWindow::openTextEditor(const VfsNode* node)
+bool MainWindow::openTextEditor(const VfsNode* node, bool isQuiet)
 {
     if (!node || !m_session)
-        return;
+        return false;
     const QString location = locationOf(node);
     for (TextEditorWindow* w : editorWindows()) {
         if (w->location() == location) {
-            if (w->isMinimized())
-                w->showNormal();
-            w->raise();
-            w->activateWindow();
-            return;
+            bringUp(w);
+            return true;
         }
     }
 
-    auto* w = new TextEditorWindow();
-    if (const QString error = w->open(m_session, node, location); !error.isEmpty()) {
-        delete w;
-        QMessageBox::information(QApplication::activeWindow(), tr("Edit Text"), error);
-        return;
+    QWidget* asked = QApplication::activeWindow();
+    const auto session = m_session;
+    auto contents = runBusy<TextEditorWindow::Contents>(asked ? asked : this, tr("Loading %1…").arg(toQString(node->name())),
+                                                        [session, reading = session->reading, node, look = TextView::look()] { return TextEditorWindow::read(*session, *node, look); });
+    if (session != m_session)
+        return true;
+    if (!contents.error.isEmpty()) {
+        if (!isQuiet)
+            QMessageBox::information(QApplication::activeWindow(), tr("Edit Text"), contents.error);
+        return false;
     }
+    auto* w = new TextEditorWindow();
+    w->open(std::move(contents), m_session, node, location);
     std::erase_if(m_editors, [](const QPointer<TextEditorWindow>& p) { return p.isNull(); });
     m_editors.emplace_back(w);
     if (m_offscreen)
@@ -1547,19 +1660,45 @@ void MainWindow::openTextEditor(const VfsNode* node)
     connect(w, &TextEditorWindow::saveRequested, this,
             [this, w](const QByteArray& bytes) { saveEditedText(w, bytes); });
     connect(w, &TextEditorWindow::revealRequested, this, [this, w] {
-        if (selectPath(w->location(), /*openFile=*/false)) {
-            raise();
-            activateWindow();
-        }
+        if (selectPath(w->location(), /*openFile=*/false))
+            bringUp(this);
     });
+    connect(w, &TextEditorWindow::exportRequested, this, [this, w] {
+        if (const VfsNode* n = w->node())
+            exportNodes({n}, w);
+    });
+    connect(w, &TextEditorWindow::detailsRequested, this, [this, w] {
+        if (const VfsNode* n = w->node())
+            openPreview(n, /*properties=*/true);
+    });
+    connect(w, &TextEditorWindow::backupRequested, this, [this, w] { backupNode(w->node()); });
+    updateBackupBanner();
     w->show();
     emit editorOpened(w);
+    return true;
 }
 
 void MainWindow::saveEditedText(TextEditorWindow* editor, const QByteArray& bytes)
 {
     const VfsNode* node = editor->node();
-    if (!m_session || !node || m_editWatcher->isRunning() || m_loadWatcher->isRunning()) {
+    if (m_session && node && isChanging() && !m_loadWatcher->isRunning()) { // saved again right after the last time: this comes next
+        struct Turn {
+            QPointer<TextEditorWindow> editor;
+            bool hasCome = false;
+            ~Turn()
+            {
+                if (editor && !hasCome) // the game was closed meanwhile
+                    editor->saveFinished(false);
+            }
+        };
+        whenFree([this, bytes, turn = std::make_shared<Turn>(editor)] {
+            turn->hasCome = true;
+            if (turn->editor)
+                saveEditedText(turn->editor, bytes);
+        });
+        return;
+    }
+    if (!m_session || !node || isChanging() || m_loadWatcher->isRunning()) {
         QMessageBox::information(editor, tr("Save"), tr("26Viewer is busy — try saving again in a moment."));
         editor->saveFinished(false);
         return;
@@ -1580,17 +1719,63 @@ void MainWindow::saveEditedText(TextEditorWindow* editor, const QByteArray& byte
         editor->saveFinished(false);
         return;
     }
-    if (!confirmAndReplace(std::move(*plan), /*edited=*/true, editor)) {
+    if (!confirmAndReplace(std::move(*plan), /*edited=*/true, editor, Decided::Yes)) {
         editor->saveFinished(false);
         return;
     }
     m_savingEditor = editor;
 }
 
-void MainWindow::goBack()
+void MainWindow::showFolder(const VfsNode* folder)
+{
+    if (const auto selected = m_folderView->selectedNodes(); selected.size() == 1)
+        m_history.setSelected(locationOf(selected.front())); // of the folder that is left
+    m_folderView->setFolder(folder);
+    if (folder && !m_isInHistory)
+        m_history.enter(locationOf(folder));
+}
+
+void MainWindow::goUp()
 {
     if (const VfsNode* folder = m_folderView->folder(); folder && !m_model->isRoot(folder))
         navigateTo(folder->parent(), folder);
+}
+
+void MainWindow::goInHistory(History::Way way)
+{
+    if (!m_session)
+        return;
+    const auto selected = m_folderView->selectedNodes();
+    m_history.setSelected(selected.size() == 1 ? locationOf(selected.front()) : QString());
+    const auto place = m_history.go(way, [this](const QString& folder) { return findLocation(folder) != nullptr; });
+    if (!place)
+        return;
+    const QScopedValueRollback isInHistory(m_isInHistory, true);
+    const VfsNode* folder = findLocation(place->folder);
+    navigateTo(folder);
+    if (place->selected.isEmpty())
+        return;
+    if (const VfsNode* node = findLocation(place->selected); node && node->parent() == folder)
+        m_folderView->selectNode(node);
+}
+
+void MainWindow::updateNavigation()
+{
+    const VfsNode* folder = m_session ? m_folderView->folder() : nullptr;
+    const VfsNode* around = folder && !m_model->isRoot(folder) ? folder->parent() : nullptr;
+    const auto nameOf = [this](const VfsNode* node) { return m_model->data(m_model->indexForNode(node)).toString(); };
+    const auto next = [&](History::Way way) -> const VfsNode* {
+        const auto place = m_session ? m_history.next(way, [this](const QString& at) { return findLocation(at) != nullptr; }) : std::nullopt;
+        return place ? findLocation(place->folder) : nullptr;
+    };
+    const auto update = [&](QAction* action, const VfsNode* to, const QString& text, const QString& toText) {
+        action->setEnabled(to != nullptr);
+        const QString keys = action->shortcuts().front().toString(QKeySequence::NativeText);
+        action->setToolTip(QStringLiteral("%1  (%2)").arg(to ? toText.arg(nameOf(to)) : text, keys));
+    };
+    update(m_backAction, next(History::Way::Back), tr("Back"), tr("Back to %1"));
+    update(m_forwardAction, next(History::Way::Forward), tr("Forward"), tr("Forward to %1"));
+    update(m_upAction, around, tr("Up one level"), tr("Up to %1"));
 }
 
 // ---- Remembering the last session -------------------------------------------------------------
@@ -1718,7 +1903,7 @@ bool MainWindow::reopenLastSession()
 
 void MainWindow::setEditMode(bool on, bool confirm)
 {
-    if (on && !m_editMode && confirm) {
+    if (AppSettings settings = AppSettings::load(); on && !m_editMode && confirm && settings.editModeQuestion) {
         QMessageBox box(QMessageBox::Warning, tr("Enable Edit Mode?"),
                         tr("<b>Edit Mode lets 26Viewer change your game files on disk.</b><br><br>"
                            "Replacing a file rewrites the archive it lives in. A broken or incompatible "
@@ -1729,50 +1914,89 @@ void MainWindow::setEditMode(bool on, bool confirm)
                         QMessageBox::Cancel, this);
         QPushButton* enable = box.addButton(tr("Enable Edit Mode"), QMessageBox::AcceptRole);
         box.setDefaultButton(QMessageBox::Cancel);
+        auto* quiet = new QCheckBox(tr("Do not show this question again"), &box);
+        box.setCheckBox(quiet);
         box.exec();
         on = box.clickedButton() == enable;
+        if (on && quiet->isChecked()) { // (after Cancel it would turn on without a word the next time)
+            settings.editModeQuestion = false;
+            settings.save();
+        }
     }
     m_editMode = on;
     m_editModeAction->setChecked(on); // keeps the toggle in sync if the user cancelled
-    m_editModeBadge->setVisible(on);
-    if (isVisible()) // the status bar can't overlay messages before the window is shown
-        statusBar()->showMessage(on ? tr("Edit Mode on — game files can be modified")
-                                    : tr("Edit Mode off — game files are read-only"),
-                                 5000);
-    for (PreviewWindow* w : previewWindows())
-        w->setEditMode(on);
     updateBackupBanner();
     updateActions();
+}
+
+bool MainWindow::isChanging() const
+{
+    return m_editWatcher->isRunning() || m_isSettling;
+}
+
+void MainWindow::settled()
+{
+    if (!std::exchange(m_isSettling, false))
+        return;
+    if (QWidget* asked = m_editAsked)
+        BusyOverlay::of(asked).stop();
+    updateActions();
+}
+
+void MainWindow::sayWait(QWidget* asked) const
+{
+    QToolTip::showText(QCursor::pos(), tr("One moment: the last change isn't finished yet."), asked, {}, 3000);
+}
+
+bool MainWindow::isBusy() const
+{
+    return m_loadWatcher->isRunning() || m_mountWatcher->isRunning() || isChanging() || m_extractWatcher->isRunning() || m_waiting > 0;
 }
 
 void MainWindow::updateBackupBanner()
 {
     // Only in Edit Mode, and only for things that can actually be backed up.
     const auto noticeFor = [this](const VfsNode* node) -> EditNotice {
-        const auto target = node && m_session && m_editMode ? backupTarget(*node) : std::filesystem::path{};
-        if (target.empty())
+        const BackupUnit unit = node && m_session && m_editMode ? backupUnit(*m_session, *node) : BackupUnit{};
+        if (unit.files.empty())
             return {};
         if (const QString lock = toQString(Vfs::lockReason(*node)); !lock.isEmpty())
-            return {.notBackedUp = {}, .locked = lock};
-        return {.notBackedUp = hasBackup(*m_session, *node) ? QString() : toQString(target.filename()), .locked = {}};
+            return {.notBackedUp = {}, .locked = lock, .fine = {}};
+        // Over a file it is about that file, over a folder about everything in it.
+        const bool isSafe = node->isFile() ? hasBackup(*m_session, *node) : unit.isBackedUp();
+        return {.notBackedUp = isSafe ? QString() : unit.name, .locked = {}, .fine = {}};
     };
-    m_folderView->banner()->setNotice(noticeFor(m_folderView->folder()));
+    // Over the list there is always something, so that it doesn't jump on the way through folders with and without a backup.
+    EditNotice notice = noticeFor(m_folderView->folder());
+    if (m_editMode && m_folderView->folder()) {
+        const BackupUnit unit = backupUnit(*m_session, *m_folderView->folder());
+        notice.fine = unit.files.empty() ? QString(QChar::Nbsp) // (nothing to say, but the list below stays where it is)
+                                         : tr("%1 is backed up. Restore Original puts back what it was.").arg(unit.name);
+    }
+    m_folderView->banner()->setNotice(notice);
     for (PreviewWindow* w : previewWindows())
+        w->setEditNotice(noticeFor(w->node()));
+    for (TextEditorWindow* w : editorWindows())
         w->setEditNotice(noticeFor(w->node()));
 }
 
 void MainWindow::backupNode(const VfsNode* node)
 {
-    if (!node || !m_session || m_editWatcher->isRunning())
+    if (!node || !m_session)
         return;
-    const auto target = backupTarget(*node);
-    if (target.empty() || hasBackup(*m_session, *node))
+    if (isChanging()) {
+        sayWait(this);
+        return;
+    }
+    BackupUnit unit = backupUnit(*m_session, *node);
+    if (unit.isBackedUp())
         return;
     m_folderView->banner()->setInProgress(true);
     for (PreviewWindow* w : previewWindows())
         w->setBackupInProgress(true);
-    startEdit(tr("Backing up %1…").arg(toQString(target.filename())), {},
-              startBackup(target, m_session->vfs.backupRoot()));
+    for (TextEditorWindow* w : editorWindows())
+        w->setBackupInProgress(true);
+    startEdit(tr("Backing up %1…").arg(unit.name), {}, startBackup(std::move(unit)));
 }
 
 // ---- Replacing assets -------------------------------------------------------------------------
@@ -1783,59 +2007,23 @@ void MainWindow::replaceSelected()
         replaceWithDialog(nodes.front(), this);
 }
 
-const VfsNode* MainWindow::batchTarget() const
+void MainWindow::replaceMatching(const VfsNode* target, const QString& folder, BatchReplace batch, QWidget* parent)
 {
-    if (!m_session)
-        return nullptr;
-    const auto nodes = selectedNodes();
-    if (nodes.size() == 1 && !nodes.front()->isFile())
-        return nodes.front();
-    return m_folderView->folder();
-}
-
-void MainWindow::replaceFromFolder()
-{
-    const VfsNode* target = batchTarget();
-    if (!target || !m_editMode || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
-        return;
-    const QString targetName = target == &m_session->vfs.root() ? m_session->title() : toQString(target->name());
-    QSettings settings;
-    const QString folder = QFileDialog::getExistingDirectory(
-        this, tr("Replace files in %1 from the folder").arg(targetName), settings.value("paths/lastReplaceDir").toString());
-    if (folder.isEmpty())
-        return;
-    settings.setValue("paths/lastReplaceDir", folder);
-
-    BatchReplace batch = planBatchReplace(*target, toPath(folder));
+    const QString targetName = m_model->isRoot(target) ? m_session->title() : toQString(target->name());
     const QString shownFolder = QDir::toNativeSeparators(folder).toHtmlEscaped();
     for (const auto& item : batch.items)
-        if (!settleOriginal(item.node, this)) // asked once per archive
+        if (!settleOriginal(item.node, parent)) // asked once per archive
             return;
-    if (batch.items.empty()) {
-        QMessageBox::information(
-            this, tr("Replace from Folder"),
-            tr("No file in <b>%1</b> matches a file in <b>%2</b>.<br><br>Lay the folder out like %2: "
-               "the same sub-folders and file names (e.g. extract the files, edit them, then pick the "
-               "folder they were extracted to).")
-                .arg(shownFolder, targetName.toHtmlEscaped()));
-        return;
-    }
 
-    // Which archives / loose files change, and whether they are backed up.
-    QStringList changed;
-    QStringList notBackedUp;
-    for (const auto& file : batch.targets) {
-        const QString name = toQString(file.filename()).toHtmlEscaped();
-        changed << name;
-        if (findBackup(file, m_session->vfs.backupRoot()).empty())
-            notBackedUp << name;
-    }
+    QStringList changed; // archives / loose files
+    for (const auto& file : batch.targets)
+        changed << toQString(file.filename()).toHtmlEscaped();
     QString text = tr("Replace <b>%n file(s)</b> in <b>%1</b> with the files from <b>%2</b>?", nullptr,
                       static_cast<int>(batch.items.size()))
                        .arg(targetName.toHtmlEscaped(), shownFolder);
     text += tr("<br><br>Changes: %1").arg(changed.join(QStringLiteral(", ")));
     if (!batch.unmatched.isEmpty())
-        text += tr("<br>%n file(s) in the folder match nothing and are ignored.", nullptr,
+        text += tr("<br>%n file(s) in the folder have another name than all files here. See the details.", nullptr,
                    static_cast<int>(batch.unmatched.size()));
     text += tr("<br>Files that are already the same are left alone.");
 
@@ -1843,40 +2031,30 @@ void MainWindow::replaceFromFolder()
     for (const auto& item : batch.items)
         details += QStringLiteral("  ") + toQString(item.node->virtualPath()) + QLatin1Char('\n');
     if (!batch.unmatched.isEmpty()) {
-        details += QLatin1Char('\n') + tr("Ignored (no file at that path):") + QLatin1Char('\n');
+        details += QLatin1Char('\n') + tr("No file at that path:") + QLatin1Char('\n');
         for (const QString& path : batch.unmatched)
             details += QStringLiteral("  ") + path + QLatin1Char('\n');
     }
 
-    QMessageBox box(QMessageBox::Question, tr("Replace from Folder"), QString(), QMessageBox::Cancel, this);
-    QPushButton* replace = nullptr;
-    QPushButton* backupAndReplace = nullptr;
-    if (notBackedUp.isEmpty()) {
-        text += tr("<br><br>The originals are backed up.");
-        replace = box.addButton(tr("Replace"), QMessageBox::AcceptRole);
-    } else {
-        box.setIcon(QMessageBox::Warning);
-        text += tr("<br><br><b style='color:#C42B1C'>%1 not backed up — this change can't be undone.</b>")
-                    .arg(notBackedUp.join(QStringLiteral(", ")) + (notBackedUp.size() == 1 ? tr(" is") : tr(" are")));
-        backupAndReplace = box.addButton(tr("Back Up && Replace"), QMessageBox::AcceptRole);
-        replace = box.addButton(tr("Replace Without Backup"), QMessageBox::DestructiveRole);
-    }
-    box.setText(text);
+    QMessageBox box(QMessageBox::Question, tr("Import Folder"), QString(), QMessageBox::Cancel, parent);
     box.setDetailedText(details);
-    box.setDefaultButton(backupAndReplace ? backupAndReplace : replace);
-    box.exec();
-    if (box.clickedButton() == backupAndReplace && backupAndReplace)
-        batch.backupFirst = true;
-    else if (box.clickedButton() != replace)
+    if (!askToChange(box, text, tr("Replace"), batch.targets))
         return;
 
+    // Pictures and fonts among the others can still take the place of a texture or a font.
+    const QString location = locationOf(target);
+    if (std::ranges::any_of(batch.unmatched, [](const QString& path) { return mediaKindOf(path) == MediaKind::Picture || mediaKindOf(path) == MediaKind::Font; }))
+        m_afterEdit = [this, location, folder] {
+            if (const VfsNode* again = findLocation(location))
+                convertIntoFolder(again, {folder}, this, /*isRest=*/true);
+        };
     const QString message = tr("Replacing %n file(s)…", nullptr, static_cast<int>(batch.items.size()));
-    startEdit(message, locationOf(target), startBatchReplace(m_session, std::move(batch)));
+    startEdit(message, location, startBatchReplace(m_session, std::move(batch)), parent);
 }
 
 void MainWindow::replaceWithDialog(const VfsNode* node, QWidget* dialogParent)
 {
-    if (!node || !m_editMode || !Vfs::canReplace(*node))
+    if (!node || !Vfs::canReplace(*node) || !ensureEditMode())
         return;
     const QString ext = toQString(extensionOf(node->name()));
     QSettings settings;
@@ -1891,11 +2069,19 @@ void MainWindow::replaceWithDialog(const VfsNode* node, QWidget* dialogParent)
 
 void MainWindow::replaceNode(const VfsNode* node, const QString& file, QWidget* dialogParent)
 {
-    if (!m_session || !node || !m_editMode || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
+    if (!m_session || !node || !m_editMode || m_loadWatcher->isRunning())
         return;
     QWidget* parent = dialogParent ? dialogParent : this; // dialogs appear over the window that asked
+    if (isChanging()) {
+        sayWait(parent);
+        return;
+    }
 
-    auto plan = planReplace(*m_session, *node, file);
+    const auto session = m_session;
+    auto plan = runBusy<Result<ReplacePlan>>(parent, tr("Reading %1…").arg(QFileInfo(file).fileName()),
+                                             [session, reading = session->reading, node, file] { return planReplace(*session, *node, file); });
+    if (session != m_session)
+        return;
     if (!plan) {
         QMessageBox::warning(parent, tr("Replace"), toQString(plan.error().message));
         return;
@@ -1903,7 +2089,7 @@ void MainWindow::replaceNode(const VfsNode* node, const QString& file, QWidget* 
     confirmAndReplace(std::move(*plan), /*edited=*/false, parent);
 }
 
-bool MainWindow::confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent)
+bool MainWindow::confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent, Decided decided)
 {
     const VfsNode* node = plan.node;
     QWidget* parent = dialogParent ? dialogParent : this;
@@ -1928,39 +2114,15 @@ bool MainWindow::confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialo
     if (!plan.warning.isEmpty())
         text += QStringLiteral("<br><br>⚠ ") + plan.warning.toHtmlEscaped();
 
-    // No automatic backups: if there isn't one, say so and offer to make it.
-    const auto target = Vfs::editTarget(*node);
-    const auto backup = backupOf(*m_session, *node);
-    const bool backedUp = !backup.empty();
     QMessageBox box(QMessageBox::Question, title, QString(), QMessageBox::Cancel, parent);
-    QPushButton* replace = nullptr;
-    QPushButton* backupAndReplace = nullptr;
-    if (backedUp) {
-        text += tr("<br><br>The original is backed up in %1.").arg(backupDisplayName(*m_session, backup).toHtmlEscaped());
-        replace = box.addButton(title, QMessageBox::AcceptRole);
-    } else {
-        box.setIcon(QMessageBox::Warning);
-        text += tr("<br><br><b style='color:#C42B1C'>%1 is not backed up — this change can't be undone.</b>")
-                    .arg(toQString(target.filename()).toHtmlEscaped());
-        backupAndReplace = box.addButton(edited ? tr("Back Up && Save") : tr("Back Up && Replace"),
-                                         QMessageBox::AcceptRole);
-        replace = box.addButton(edited ? tr("Save Without Backup") : tr("Replace Without Backup"),
-                                QMessageBox::DestructiveRole);
-    }
-    box.setText(text);
     if (!plan.warning.isEmpty())
         box.setDefaultButton(QMessageBox::Cancel);
-    else
-        box.setDefaultButton(backupAndReplace ? backupAndReplace : replace);
-    box.exec();
-    if (box.clickedButton() == backupAndReplace && backupAndReplace)
-        plan.backupFirst = true;
-    else if (box.clickedButton() != replace)
+    if (!askToChange(box, text, title, {Vfs::editTarget(*node)}, plan.warning.isEmpty() ? decided : Decided::No))
         return false;
 
     // After the reload: select it again (open preview windows follow on their own).
     startEdit((edited ? tr("Saving %1…") : tr("Replacing %1…")).arg(toQString(node->name())), locationOf(node),
-              startReplace(m_session, std::move(plan)));
+              startReplace(m_session, std::move(plan)), parent);
     return true;
 }
 
@@ -1968,7 +2130,7 @@ void MainWindow::restoreOriginal()
 {
     const auto nodes = selectedNodes();
     if (!m_session || !m_editMode || nodes.size() != 1 || !hasBackup(*m_session, *nodes.front())
-        || m_editWatcher->isRunning() || m_loadWatcher->isRunning())
+        || isChanging() || m_loadWatcher->isRunning())
         return;
     const VfsNode* node = nodes.front();
     const auto target = backupTarget(*node);
@@ -1998,23 +2160,29 @@ void MainWindow::restoreOriginal()
     // Close the session first so no open handle blocks overwriting the file;
     // remember what to reopen once the restore finishes.
     m_reopen = {m_session->game, m_session->source, m_session->extraSources()};
-    const std::filesystem::path backupRoot = m_session->vfs.backupRoot();
+    const std::filesystem::path root = backupRoot(*m_session, *node);
     const QString reselect = locationOf(node);
+    const std::weak_ptr<const Session> opened = m_session;
     setSession(nullptr);
-    startEdit(tr("Restoring %1…").arg(name), reselect, startRestore(target, backupRoot));
+    startEdit(tr("Restoring %1…").arg(name), reselect, startRestore(target, root, opened));
 }
 
 void MainWindow::onEditFinished()
 {
-    QApplication::restoreOverrideCursor();
-    m_progress->hide();
+    m_editPace.stop();
+    if (QWidget* asked = m_editAsked)
+        BusyOverlay::of(asked).stop();
     const EditResult result = m_editWatcher->result();
+    const auto news = std::exchange(m_newsForAddOns, nullptr);
+    const auto next = std::exchange(m_afterEdit, nullptr);
     QTimer::singleShot(0, this, &MainWindow::startRefresh); // changes on the disk had to wait for the edit
 
     // Nothing changed in the archive: no reload.
     if (result.kind == EditResult::Kind::Backup || result.kind == EditResult::Kind::SaveCopy) {
         m_folderView->banner()->setInProgress(false);
         for (PreviewWindow* w : previewWindows())
+            w->setBackupInProgress(false);
+        for (TextEditorWindow* w : editorWindows())
             w->setBackupInProgress(false);
         m_statusLabel->setText(result.error.isEmpty() ? result.summary : tr("Failed"));
         if (!result.error.isEmpty())
@@ -2051,9 +2219,15 @@ void MainWindow::onEditFinished()
         openSource(game, source, extras, std::exchange(m_pendingSelect, QString()));
     } else { // show what is there now, also when only half of it worked
         refreshAfterEdit(result.files, std::exchange(m_pendingSelect, QString()), editor);
+        if (QWidget* asked = m_editAsked; asked && m_isSettling)
+            BusyOverlay::of(asked).start(tr("Reading what has changed…"));
     }
     if (result.error.isEmpty()) {
         statusBar()->showMessage(result.summary, 15000);
+        if (news)
+            whenFree([this, news] { offerAddOns(news); });
+        if (next)
+            whenFree(next);
         if (!result.warnings.isEmpty())
             QMessageBox::information(this, tr("Done — please note"), result.warnings.join(QStringLiteral("\n\n")));
     }
@@ -2121,13 +2295,23 @@ std::vector<const VfsNode*> MainWindow::selectedNodes() const
     return {};
 }
 
+std::filesystem::path MainWindow::placeOnDisk(const VfsNode& node) const
+{
+    if (!node.diskPath().empty())
+        return node.diskPath();
+    if (auto folder = diskFolderOf(*m_session, node); !folder.empty())
+        return folder;
+    const VfsNode* archive = archiveOf(node);
+    return archive ? archive->diskPath() : std::filesystem::path();
+}
+
 void MainWindow::updateActions()
 {
     if (m_changingTree)
         return;
     const bool loading = m_loadWatcher->isRunning();
     const bool extracting = m_extractWatcher->isRunning();
-    const bool editing = m_editWatcher->isRunning();
+    const bool editing = isChanging();
     const bool busy = loading || extracting || editing;
     const bool hasSession = static_cast<bool>(m_session);
     const auto nodes = hasSession ? selectedNodes() : std::vector<const VfsNode*>{};
@@ -2137,16 +2321,14 @@ void MainWindow::updateActions()
     m_openGameAction->setEnabled(!opening);
     m_openArchiveAction->setEnabled(!opening);
     m_openFolderAction->setEnabled(!opening);
-    m_extractAction->setEnabled(hasSession && !nodes.empty() && !extracting);
-    m_extractAllAction->setEnabled(hasSession && !extracting);
     m_exportAction->setEnabled(hasSession && !nodes.empty() && !extracting);
+    m_exportAllAction->setEnabled(hasSession && !extracting);
     m_editModeAction->setEnabled(!editing);
     m_replaceAction->setEnabled(m_editMode && !busy && single && Vfs::canReplace(*single));
-    m_replaceFolderAction->setEnabled(m_editMode && !busy && batchTarget());
     m_restoreAction->setEnabled(m_editMode && !busy && single && hasBackup(*m_session, *single));
     m_editTextAction->setEnabled(isEditableText(single, /*sniff=*/false));
     m_copyPathAction->setEnabled(!nodes.empty());
-    m_revealAction->setEnabled(single && !single->diskPath().empty());
+    m_revealAction->setEnabled(single && !placeOnDisk(*single).empty());
     m_openAction->setEnabled(single != nullptr);
     m_propertiesAction->setEnabled(single != nullptr);
     const VfsNode* package = loading ? nullptr : currentPackage();
@@ -2172,9 +2354,8 @@ void MainWindow::updateActions()
     }
     updateArchiveActions(busy, nodes);
     updateImportActions(busy, nodes);
-    const VfsNode* folder = m_folderView->folder();
-    m_backAction->setEnabled(folder && !m_model->isRoot(folder));
-    m_refreshAction->setEnabled(folder != nullptr);
+    m_refreshAction->setEnabled(m_folderView->folder() != nullptr);
+    updateNavigation();
 }
 
 void MainWindow::showTreeContextMenu(const QPoint& pos)
@@ -2190,17 +2371,15 @@ void MainWindow::showTreeContextMenu(const QPoint& pos)
         menu.addAction(m_addOnAction);
         menu.addSeparator();
     } else if (node && node->isReadable()) {
-        m_openAction->setText(tr("&Preview"));
         menu.addAction(m_openAction);
         menu.setDefaultAction(m_openAction);
         menu.addSeparator();
     }
     if (!node || !node->isBundle())
         menu.addAction(m_addOnAction); // (only there for an add-on)
-    menu.addAction(m_extractAction);
     menu.addAction(m_exportAction);
-    if (m_replaceFolderAction->isEnabled())
-        menu.addAction(m_replaceFolderAction);
+    if (m_import.files->isEnabled())
+        menu.addMenu(m_import.menu);
     if (m_restoreAction->isEnabled())
         menu.addAction(m_restoreAction);
     addArchiveActions(&menu, /*onlyEnabled=*/true);
@@ -2230,7 +2409,6 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
     const auto nodes = m_folderView->selectedNodes();
     if (nodes.size() == 1) {
         const VfsNode* node = nodes.front();
-        m_openAction->setText(node->isReadable() && !node->isBundle() ? tr("&Preview") : tr("&Open"));
         menu.addAction(m_openAction);
         menu.setDefaultAction(m_openAction);
         if (node->isBundle())
@@ -2238,16 +2416,9 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
         menu.addAction(m_addOnAction); // (only there for an add-on)
         menu.addSeparator();
     }
-    if (nodes.size() == 1 && isEditableText(nodes.front(), /*sniff=*/true)) {
-        m_editTextAction->setEnabled(true);
-        menu.addAction(m_editTextAction);
-    }
-    menu.addAction(m_extractAction);
     menu.addAction(m_exportAction);
     menu.addSeparator();
     menu.addAction(m_replaceAction);
-    if (m_replaceFolderAction->isEnabled() && (nodes.empty() || !nodes.front()->isFile()))
-        menu.addAction(m_replaceFolderAction);
     if (m_import.files->isEnabled())
         menu.addMenu(m_import.menu);
     if (m_restoreAction->isEnabled())
@@ -2263,46 +2434,66 @@ void MainWindow::showListContextMenu(const QPoint& globalPos)
     menu.exec(globalPos);
 }
 
-// ---- Extraction ------------------------------------------------------------------------------
+// ---- Taking files out -------------------------------------------------------------------------
 
-void MainWindow::extract(bool everything)
+void MainWindow::exportNodes(const std::vector<const VfsNode*>& nodes, QWidget* dialogParent)
 {
-    if (!m_session)
+    if (!m_session || nodes.empty() || m_extractWatcher->isRunning())
         return;
-    if (everything)
-        extractNodes({&m_session->vfs.root()});
-    else
-        extractNodes(selectedNodes());
+    QWidget* parent = dialogParent ? dialogParent : this;
+    if (isChanging()) {
+        sayWait(parent);
+        return;
+    }
+    const auto session = m_session;
+    const auto progress = std::make_shared<Progress>();
+    auto items = runBusy<std::vector<exporting::Item>>(
+        parent, tr("Looking at the files…"), [session, reading = session->reading, nodes, progress] { return planExport(*session, nodes, *progress); }, progress);
+    if (progress->isCancelled || session != m_session || m_extractWatcher->isRunning())
+        return;
+    if (items.empty()) {
+        QMessageBox::information(parent, tr("Export"), tr("There are no files in it."));
+        return;
+    }
+    const auto choice = askExport(parent, items);
+    if (!choice)
+        return;
+    if (choice->asTheyAre) {
+        writeItems(planExtraction(nodes), choice->folder, {}, /*isExport=*/false, parent);
+        return;
+    }
+    exporting::setTargets(items, choice->formats);
+    writeItems(std::move(items), choice->folder, choice->formats, /*isExport=*/true, parent);
 }
 
-void MainWindow::extractNodes(const std::vector<const VfsNode*>& nodes)
+void MainWindow::writeItems(std::vector<exporting::Item> items, const std::filesystem::path& folder, const exporting::Formats& formats, bool isExport,
+                            QWidget* parent)
 {
-    if (!m_session || m_extractWatcher->isRunning())
-        return;
-    std::vector<ExtractItem> items;
-    if (nodes.size() == 1 && nodes.front() == &m_session->vfs.root()) { // everything, laid out as in the game
-        for (const VfsNode* file : Vfs::collectFiles(m_session->vfs.root()))
-            items.push_back({file, file->virtualPath()});
-    } else {
-        items = planExtraction(nodes);
+    const auto session = m_session;
+    const auto there = alreadyThere(items, folder);
+    if (!there.empty()) {
+        QStringList names;
+        for (const std::size_t i : there)
+            names << toQString(items[i].target);
+        const int others = static_cast<int>(items.size() - there.size());
+        const Existing wanted = askAboutExisting(parent, isExport ? tr("Export") : tr("Extract"), folder, names, others);
+        if (wanted == Existing::Cancel)
+            return;
+        if (wanted == Existing::Skip)
+            for (const std::size_t i : there | std::views::reverse)
+                items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (items.empty())
+    if (session != m_session || m_extractWatcher->isRunning())
         return;
-
-    QSettings settings;
-    const QString dir = QFileDialog::getExistingDirectory(
-        this, tr("Extract %n file(s) to", nullptr, static_cast<int>(items.size())), AppSettings::startFolder());
-    if (dir.isEmpty())
-        return;
-    settings.setValue("paths/lastExtractDir", dir);
-
-    m_extractTarget = dir;
-    m_exporting = false;
+    m_extractTarget = toQString(folder);
+    m_exporting = isExport;
+    m_extractParent = parent;
+    BusyOverlay::of(parent->window()).start(isExport ? tr("Exporting…") : tr("Extracting…"));
     m_progress->setRange(0, static_cast<int>(items.size()));
     m_progress->setValue(0);
     m_progress->show();
     m_cancel->show();
-    m_extractWatcher->setFuture(startExtraction(m_session, std::move(items), toPath(dir)));
+    m_extractWatcher->setFuture(startWriting(m_session, std::move(items), folder, formats));
     updateActions();
 }
 
@@ -2310,69 +2501,52 @@ void MainWindow::onExtractFinished()
 {
     m_progress->hide();
     m_cancel->hide();
+    if (m_extractParent)
+        BusyOverlay::of(m_extractParent->window()).stop();
     updateActions();
     if (m_extractWatcher->future().resultCount() == 0) {
         m_statusLabel->setText(m_exporting ? tr("Export cancelled") : tr("Extraction cancelled"));
         return;
     }
     const ExtractSummary summary = m_extractWatcher->result();
-    const QString link = QUrl::fromLocalFile(m_extractTarget).toString();
     QString message;
-    if (m_exporting) {
-        message = summary.canceled ? tr("Export cancelled after %n file(s)", nullptr, summary.written)
-                                   : tr("Exported %n file(s)", nullptr, summary.written);
-        message += QStringLiteral(" (%1)").arg(tr("%n converted", nullptr, summary.converted));
+    if (summary.canceled) {
+        message = m_exporting ? tr("Export cancelled after %n file(s)", nullptr, summary.done) : tr("Extraction cancelled after %n file(s)", nullptr, summary.done);
+    } else if (summary.done == 1) {
+        // What it is called now: "car.glb", or the folder with what was in it.
+        const auto place = toPath(m_extractTarget);
+        const auto inside = summary.first.lexically_relative(place);
+        const QString name = summary.written > 1 && summary.first.parent_path() != place ? toQString(*inside.begin()) : toQString(summary.first.filename());
+        message = (m_exporting ? tr("Exported %1") : tr("Extracted %1")).arg(name.toHtmlEscaped());
+        if (m_exporting && summary.converted == 0)
+            message += tr(" (copied as it is)");
     } else {
-        message = summary.canceled ? tr("Extraction cancelled after %n file(s)", nullptr, summary.written)
-                                   : tr("Extracted %n file(s)", nullptr, summary.written);
-        message += QStringLiteral(" (%1)").arg(sizeText(summary.bytes));
+        message = m_exporting ? tr("Exported %n file(s)", nullptr, summary.done) : tr("Extracted %n file(s)", nullptr, summary.done);
+        message += QStringLiteral(" (%1)").arg(m_exporting ? tr("%1 converted, %2 copied as they are").arg(summary.converted).arg(summary.done - summary.converted)
+                                                           : sizeText(summary.bytes));
     }
-    message += QStringLiteral(" — <a href=\"%1\">%2</a>").arg(link, tr("Open folder"));
+    if (summary.done > 0)
+        message += QStringLiteral(" — <a href=\"%1\">%2</a>").arg(QUrl::fromLocalFile(m_extractTarget).toString(), tr("Open folder"));
+    if (summary.failed > 0)
+        message += tr("  ·  %n failed", nullptr, summary.failed);
     m_statusLabel->setText(message);
 
-    if (summary.failed > 0) {
-        QMessageBox box(QMessageBox::Warning, appName(),
-                        m_exporting ? tr("%n file(s) could not be exported.", nullptr, summary.failed)
-                                    : tr("%n file(s) could not be extracted.", nullptr, summary.failed),
-                        QMessageBox::Ok, this);
-        box.setDetailedText(summary.errors.join('\n'));
-        box.exec();
-    }
-}
-
-// ---- Export / Import --------------------------------------------------------------------------
-
-void MainWindow::exportNodes(const std::vector<const VfsNode*>& nodes, QWidget* dialogParent)
-{
-    if (!m_session || m_extractWatcher->isRunning())
+    if (summary.errors.isEmpty() && summary.problems.isEmpty())
         return;
-    QWidget* parent = dialogParent ? dialogParent : this;
-    std::vector<ExtractItem> items = planExport(*m_session, nodes);
-    if (items.empty())
-        return;
-
-    ExportOptions options;
-    if (hasTextures(*m_session, items)) {
-        const auto images = chooseImageExport(parent);
-        if (!images)
-            return;
-        options.images = *images;
-    }
-    QSettings settings;
-    const QString dir = QFileDialog::getExistingDirectory(
-        parent, tr("Export %n file(s) to", nullptr, static_cast<int>(items.size())), AppSettings::startFolder());
-    if (dir.isEmpty())
-        return;
-    settings.setValue("paths/lastExtractDir", dir);
-
-    m_extractTarget = dir;
-    m_exporting = true;
-    m_progress->setRange(0, static_cast<int>(items.size()));
-    m_progress->setValue(0);
-    m_progress->show();
-    m_cancel->show();
-    m_extractWatcher->setFuture(startExport(m_session, std::move(items), toPath(dir), options));
-    updateActions();
+    // One reason is told at once, several are a list to look at.
+    QStringList lines;
+    if (summary.failed > 0)
+        lines << (m_exporting ? tr("%n file(s) could not be exported.", nullptr, summary.failed) : tr("%n file(s) could not be extracted.", nullptr, summary.failed));
+    if (!summary.problems.isEmpty())
+        lines << tr("Something is missing in what was exported.");
+    const QStringList reasons = summary.errors + summary.problems;
+    if (reasons.size() == 1)
+        lines << reasons.front();
+    QMessageBox box(QMessageBox::Warning, m_exporting ? tr("Export") : tr("Extract"), lines.join(QStringLiteral("\n\n")), QMessageBox::Ok,
+                    m_extractParent ? m_extractParent.data() : this);
+    if (reasons.size() > 1)
+        box.setDetailedText(reasons.join(QLatin1Char('\n')));
+    box.exec();
 }
 
 // ---- Window events ----------------------------------------------------------------------------
@@ -2398,8 +2572,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         settings.setValue("session/selection", locationOf(current));
         settings.remove("session/previewOpen");
     }
-    for (PreviewWindow* w : previewWindows())
-        w->close();
+    closeOthers(); // (each of them would keep the program running)
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/state", saveState());
     settings.setValue("window/listHeader", m_folderView->saveHeaderState());

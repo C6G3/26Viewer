@@ -3,9 +3,6 @@
 #include <QFont>
 #include <QObject>
 
-class QActionGroup;
-class QMenu;
-
 namespace viewer::app {
 
 /// The font for code, hex and numbers in columns: the first of our favourites that is installed. (A font that is
@@ -31,9 +28,6 @@ public:
     void setMode(Mode mode, bool persist = true);
     [[nodiscard]] bool isDark() const;
 
-    /// Adds a checkable System/Light/Dark group to `menu`.
-    void populateMenu(QMenu* menu);
-
 signals:
     /// Emitted whenever the effective appearance changes (mode or OS switch).
     void appearanceChanged(bool dark);
@@ -42,7 +36,6 @@ private:
     void apply();
 
     Mode m_mode = Mode::System;
-    QActionGroup* m_group = nullptr;
 };
 
 } // namespace viewer::app

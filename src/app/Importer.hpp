@@ -1,52 +1,46 @@
 #pragma once
 
 #include "Background.hpp"
-#include "Extractor.hpp"
+#include "MediaFiles.hpp"
+#include "Session.hpp"
 
+#include "viewer/core/ContentRegistry.hpp"
 #include "viewer/core/Image.hpp"
 
+#include <QStringList>
+
+#include <filesystem>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace viewer::app {
 
-// Export / Import — the "converted" counterparts of Extract / Replace:
+// Putting files into a game. (The way out: Extractor.hpp.)
 //
-//   Extract  copies files out exactly as the game stores them.
-//   Export   converts what it can into files any program opens:
-//              audio banks → a folder of .wav files (one per sound)
-//              models      → .obj
-//              textures    → .png / .dds / .jpg / .bmp (the user's choice)
-//              decompilable data (Blur audio entities) → .txt
-//            Anything without a converter is written as is.
 //   Replace  puts a raw file back (same type as the original).
-//   Import   converts whatever the user has (see MediaFiles) into what the game
-//            needs: songs and sounds → the bank, a picture → the texture
-//            (compressed in the game's pixel format).
+//   Import   turns whatever the user has (see MediaFiles) into what the game needs: songs and sounds go into a bank
+//            (SoundBanks.hpp), a picture becomes a texture in the game's pixel format, a font one in the game's own format.
 //   Add      puts files into a folder or an archive as they are.
 
-/// The picture format textures are exported as.
-enum class ImageExport { Png, Dds, Jpg, Bmp };
-
-struct ExportOptions {
-    ImageExport images = ImageExport::Png;
+/// What Import does for a file of the game.
+enum class ImportKind {
+    None,
+    SoundBank,
+    Texture,
+    TextureDictionary,
+    Font,       ///< One of its own format.
+    SheetFonts, ///< Letters on sheets, for what fonts::importTarget() says.
 };
+/// Whether `node` can be rebuilt from the user's files (Import), and how. `files` are the ones it is about, if that is known: a pack
+/// of textures with the letters of fonts on them can take pictures and fonts.
+[[nodiscard]] ImportKind importKind(const Session& session, const VfsNode& node, const QStringList& files = {});
+/// What Import takes for `node`.
+[[nodiscard]] QList<MediaKind> importMedia(const Session& session, const VfsNode& node);
+/// What it takes for one of these.
+[[nodiscard]] MediaKind mediaFor(ImportKind kind);
 
-/// What Export does with `selection`: as planExtraction(), but a car or a track in one file stays one thing.
-std::vector<ExtractItem> planExport(const Session& session, const std::vector<const VfsNode*>& selection);
-
-/// Same progress / cancel behaviour as startExtraction.
-QFuture<ExtractSummary> startExport(std::shared_ptr<Session> session, std::vector<ExtractItem> items,
-                                    std::filesystem::path outputDir, ExportOptions options);
-
-/// Whether any of `items` is a texture that gets converted (Export then asks which picture format).
-[[nodiscard]] bool hasTextures(const Session& session, const std::vector<ExtractItem>& items);
-
-/// What Import does for `node`.
-enum class ImportKind { None, SoundBank, Texture, TextureDictionary };
-/// Whether `node` can be rebuilt from exported files (Import), and how.
-[[nodiscard]] ImportKind importKind(const Session& session, const VfsNode& node);
-
-// ---- Textures ---- (sounds: SoundBanks.hpp)
+// ---- Textures ---- (sounds: SoundBanks.hpp, fonts: viewer/core/FontImport.hpp)
 
 /// What a texture holds now and the pixel formats the game accepts for it.
 struct TextureTarget {
@@ -112,11 +106,11 @@ Result<DictionaryImport> planDictionaryRemove(const Session& session, const VfsN
 
 // ---- Folders ----
 
-/// Pictures that become textures in a folder.
+/// Pictures and fonts that become textures and fonts of the game in a folder.
 struct FolderImport {
     std::vector<ArchiveChange> changes; ///< Their paths start at the folder.
     QStringList replaced;   ///< "logo.png → logo.texture"
-    QStringList added;      ///< The same, for textures that weren't there.
+    QStringList added;      ///< The same, for files that weren't there.
     QStringList asTheyAre;  ///< Files the user picked that nothing here can be made of.
     int leftOut = 0;        ///< Files in the folders the user picked that have no counterpart here.
     QStringList failed;     ///< "name: reason"
@@ -124,8 +118,8 @@ struct FolderImport {
 };
 
 /// What `paths` (files, or folders laid out like this one) can be turned into in `folder`, which is one of an archive or on the
-/// disk: a picture takes the place of the texture of its name. One that has none becomes a new texture where others are, if the
-/// user picked it (and not a whole folder). Run it on a worker thread.
+/// disk: a picture takes the place of the texture of its name, and a font that of the font. One that has none becomes a new file
+/// where others of its kind are, if the user picked it (and not a whole folder). Run it on a worker thread.
 FolderImport planFolderImport(const Session& session, const VfsNode& folder, const QStringList& paths, Progress& progress);
 
 } // namespace viewer::app

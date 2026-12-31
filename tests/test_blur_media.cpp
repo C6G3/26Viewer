@@ -9,6 +9,7 @@
 #include "EngineSound.hpp"
 #include "ModelDecoder.hpp"
 #include "PakArchive.hpp"
+#include "ParticleMesh.hpp"
 #include "SceneStream.hpp"
 
 #include "viewer/core/FileTypes.hpp"
@@ -16,6 +17,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <utility>
+#include <filesystem>
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -185,6 +189,40 @@ TEST_CASE("Blur ADPCM encoding plays back close to the original")
     CHECK(baf::decodeAdpcm(silence, 1, 64) == std::vector<std::int16_t>(64, 0));
 }
 
+TEST_CASE("How long new songs take to get into all the music of the game", "[.measure]")
+{
+    const char* place = std::getenv("BLUR_MUSIC"); // a copy of root_streaming.pak, because it is changed
+    if (!place)
+        SKIP("BLUR_MUSIC isn't set");
+    const BafFormat format;
+    const auto since = [start = std::chrono::steady_clock::now()]() mutable { return std::chrono::duration<double>(std::chrono::steady_clock::now() - std::exchange(start, std::chrono::steady_clock::now())).count(); };
+    const auto open = [&](std::size_t& index) {
+        auto pak = PakArchive::open(place).value();
+        index = static_cast<std::size_t>(std::ranges::find(pak->entries(), "ingamemusic.baf", &ArchiveEntry::path) - pak->entries().begin());
+        return pak;
+    };
+    std::size_t index = 0;
+    const auto pak = open(index);
+    const ByteBuffer before = pak->read(index).value();
+    const auto old = std::filesystem::file_size(place);
+    BankChange change;
+    for (int i = 0; i < 4; ++i)
+        change.additions.push_back({std::format("Measured{}", i), {48'000, 2, 9'000'000 / 66 * 64, ByteBuffer(9'000'000 / 66 * 66, std::byte(i + 1))}});
+    auto took = since;
+    (void)took();
+    auto patch = format.patch(*pak->openEntry(index).value(), change).value();
+    const double planned = took();
+    REQUIRE(patch);
+    const ByteBuffer expected = format.rebuild(before, change).value();
+    CHECK((patch->appliedTo(before) == expected));
+    (void)took();
+    ArchiveChange one{.kind = ArchiveChange::Kind::Patch, .path = "ingamemusic.baf", .name = {}, .data = {}, .patch = std::move(*patch)};
+    REQUIRE(pak->change(std::span(&one, 1)));
+    WARN(std::format("planned in {:.2f} s, written in {:.2f} s, the archive has {} MB more", planned, took(), (std::filesystem::file_size(place) - old) / 1'000'000));
+    const auto now = open(index);
+    CHECK((now->read(index).value() == expected));
+}
+
 TEST_CASE("Blur audio banks rebuild unchanged, and with replaced sounds")
 {
     const ByteBuffer adpcm = baf::encodeAdpcm(tone(48000, 1, 640), 1);
@@ -268,6 +306,27 @@ TEST_CASE("Blur audio banks rebuild unchanged, and with replaced sounds")
     CHECK(five->sounds()[2].looped);
     CHECK_FALSE(five->sounds()[3].looped);
     CHECK(five->sounds()[4].looped);
+
+    // What needs no more than a few places of the bank is told that way, and comes to the same. (In a small bank everything moves when a record comes
+    // in front of it, in one that is streamed there is room for that.)
+    const auto patched = [&format](const ByteBuffer& from, const BankChange& change) -> std::optional<ByteBuffer> {
+        const auto patch = format.patch(*memorySource(from), change);
+        REQUIRE(patch);
+        return *patch ? std::optional((*patch)->appliedTo(from)) : std::nullopt;
+    };
+    CHECK_FALSE(patched(*longer, with({{"Third", loop}})));
+    const BankChange named{.replacements = {}, .names = {{2, "Opening"}}, .removed = {}, .additions = {}};
+    CHECK(patched(*longer, named) == format.rebuild(*longer, named).value());
+    ByteBuffer nothing(file.begin(), file.begin() + 0x34);
+    storeScalar(nothing, 12, std::uint32_t{0});
+    const ByteBuffer streamed = format.rebuild(nothing, with({{"One", additions[0].sound}, {"Two", loop}})).value();
+    const BankChange more = with({{"Three", loop}, {"Four", additions[0].sound}});
+    const auto grown = patched(streamed, more);
+    CHECK(grown == format.rebuild(streamed, more).value());
+    const BankChange lastGoes{.replacements = {}, .names = {{0, "Uno"}}, .removed = {2, 3}, .additions = {}};
+    CHECK(patched(*grown, lastGoes) == format.rebuild(*grown, lastGoes).value());
+    CHECK_FALSE(patched(*grown, {.replacements = {}, .names = {}, .removed = {0}, .additions = {}})); // the others move up
+    CHECK_FALSE(format.patch(*memorySource(streamed), with({{"One", loop}})));                        // this name is taken
 
     // A bank says its own name, too.
     const auto other = format.renamed(*longer, "Other_Name.baf");
@@ -602,6 +661,66 @@ TEST_CASE("Blur models without geometry fail cleanly")
     CHECK_FALSE(decoder.decode(s.w.bytes));
 }
 
+TEST_CASE("Blur's shapes of particles lie side by side, without what only fills up the file")
+{
+    test::Writer w;
+    w.put("PtlData", true);
+    w.put<std::uint32_t>(0); // its size, see below
+    w.put<std::uint32_t>(0x00430001);
+    w.put<std::uint32_t>(102);
+    w.put("UsrVar3", true);
+    w.put<std::uint32_t>(0);
+    w.put<std::uint32_t>(0x00410000);
+    w.put<std::uint32_t>(2);
+    const auto triangle = [&](float size) {
+        for (const auto& [x, y] : {std::pair{0.0f, 0.0f}, {size, 0.0f}, {0.0f, size}})
+            for (const float number : {x, y, 0.0f, /*normal*/ 0.0f, 0.0f, 1.0f, /*picture*/ x, y, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f})
+                w.put(size > 0 ? number : 0.0f);
+    };
+    const auto thing = [&](std::string_view name, std::uint32_t vertices, std::uint32_t shapes) {
+        w.put(static_cast<std::uint32_t>(name.size()));
+        w.put(name);
+        w.put(vertices);
+        w.put(0.5f);
+        w.put(shapes);
+    };
+    thing("_Sheet01", 6, 2);
+    triangle(1);
+    triangle(1);
+    triangle(0.5f);
+    triangle(0); // the second shape has one less
+    thing("_Stick01", 3, 1);
+    triangle(0.25f);
+    w.patch(8, static_cast<std::uint32_t>(w.bytes.size()));
+    w.patch(28, static_cast<std::uint32_t>(w.bytes.size() - 20));
+
+    const ParticleMeshDecoder decoder;
+    CHECK(decoder.canDecode("particlemesh", w.bytes));
+    CHECK_FALSE(ModelDecoder().canDecode("particlemesh", w.bytes));
+    const auto mesh = decoder.decode(w.bytes);
+    REQUIRE(mesh);
+    REQUIRE(mesh->parts.size() == 3);
+    CHECK(mesh->parts[0].name == "_Sheet01_1");
+    CHECK(mesh->parts[1].name == "_Sheet01_2");
+    CHECK(mesh->parts[2].name == "_Stick01_1");
+    CHECK(mesh->parts[1].lods[0].indexCount == 3);
+    CHECK(mesh->triangleCount() == 4);
+    CHECK(mesh->normals.size() == mesh->positions.size());
+    CHECK(mesh->uvs.size() == 2 * mesh->vertexCount());
+    // Each has a place of its own, and its node says where.
+    REQUIRE(mesh->nodes.size() == 5);
+    const Mesh::Node& second = mesh->nodes[static_cast<std::size_t>(mesh->parts[1].node)];
+    CHECK(mesh->nodes[static_cast<std::size_t>(second.parent)].name == "_Sheet01");
+    CHECK(second.transform[9] == 2.2f);
+    CHECK(mesh->positions[3 * mesh->indices[mesh->parts[1].lods[0].firstIndex]] == 2.2f);
+    CHECK(mesh->nodes[static_cast<std::size_t>(mesh->parts[2].node)].transform[11] == 2.2f);
+
+    w.patch<std::uint32_t>(52, 1000); // more corners than there are
+    CHECK_FALSE(decoder.decode(w.bytes));
+    CHECK_FALSE(decoder.decode(ByteSpan(w.bytes).first(60)));
+    CHECK_FALSE(decoder.decode(test::sampleData(500)));
+}
+
 TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
 {
     const char* dir = std::getenv("BLUR_DIR");
@@ -759,6 +878,14 @@ TEST_CASE("Real Blur models and audio banks (set BLUR_DIR to enable)")
         }
         CHECK(stretched == 0);
     }
+
+    // A newspaper, a bottle and a piece of wood, in three, two and three shapes
+    const auto litter = find("amax_particle_shapes.particlemesh");
+    REQUIRE(litter);
+    const auto pieces = ParticleMeshDecoder().decode((*pak)->read(*litter).value());
+    REQUIRE(pieces);
+    CHECK(pieces->parts.size() == 8);
+    CHECK(pieces->triangleCount() == 126);
 
     const auto engine = find("audio/toyota_i6.baf");
     REQUIRE(engine);

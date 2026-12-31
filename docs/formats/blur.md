@@ -394,6 +394,40 @@ holds texture copies (one size each). Facts checked over every model:
   their bytes directly after the count (stride × count, or 2/4 × count for indices)
   instead of in an aligned blob.
 
+### What a model needs to use an effect ✅
+
+A part can be drawn with any effect of its kind, also one that the file hasn't got: everything about an effect stands in the
+file itself, the compiled effect in `shaders-speed.pak`. Counted over all 1,744 models (table and code: `presets/recipes.json` and
+`blur/parts.py` of the Blender add-on; every model was given every effect of its kind, 55,181 times, and read back; not tried in
+the running game yet):
+
+- **Each effect is stored in exactly one way**: one vertex declaration, one set of streams, one set of inputs. Only a car's lighting
+  pass has two forms (`g_vCodeDamageScale` is a number, or read from the car). Draw states and bucket differ only between solid
+  (bucket 0), cut out (1) and see-through (3; water and refraction 4).
+- **It takes** the name in the scene's effect list (a type's `list` number), a type per pass, its values, the vertex declaration, and a vertex
+  buffer of that format. A type's values lie one behind the other without gaps (8,020 of 8,020 types).
+- **Streams** of a part: `w[1]` is the Direct3D stream: 0 the vertices, 3 the tangents, 1 the lighting or the bones. All but stream 0 are the
+  empty slot (−1, −1), and their byte offset is leftover memory. Rims (`veh_Alloy…`) have no stream 3.
+- **Kinds**: cars (`g_LocalSpaceSHNode`, the light around the car), meshes (props, scenery, power-ups: stream 0 only), flares and
+  sprites (float4 positions), people (`g_mPalette`). No model mixes cars with meshes.
+- **Any number can be read from an animation instead**: type 9 × 1 in place of type 6 × 4, input by input.
+- **An empty picture** is called `DefaultColour`: white for `g_tAlbedo`, `g_tLightmap` and `g_ScratchTexture`, black for `g_tMaterial`,
+  `g_tNeon` and `g_2L_tTexture`, a flat normal map for `g_tNormal`.
+- **Tangents of props**: texcoord 1 is the direction of u, turned around, with 255 as fourth byte where the picture isn't mirrored, else 0.
+  Refraction has −u in texcoord 2 and −v in texcoord 3.
+
+### Changing the list of parts ✅
+
+- All groups of all models list their parts in one order: first those that hang on nothing; then, again and again, the last one listed that hasn't
+  had its turn gives all that hang on it.
+- Every part with a tag has a body in `Coll` (8,222 of 8,222), and the body stands where the part stands.
+- **A new part** needs: its name in `StrTab`, a record in `Element` with an unused tag, the counts in `Models` and in the header, a body, and new
+  numbers in the scene (records and `Element` entries) for all that moved in the list. Cars with such parts run in the game.
+- **Another pivot** is another position of the element and its body; vertices, boxes and the body's centre go the other way.
+- **What a car's part does** comes from its name (`FUN_00701540`): one of 35 words and one of 15 places, `e_HeadLight_TopLeft`. The plugin
+  BlurAddOns adds `EngineBlock`, `Needle…`, `MirrorSurface…` and `Extra…` by hooking that function; to the plain game they are parts
+  without a meaning.
+
 ### Vertex elements, materials and textures
 
 - **Vertex elements.** Each vertex buffer record is preceded by its element list:
@@ -544,9 +578,27 @@ chunks (4 bytes, always 0).
   index a second render list (entry 0 `Element`, then `AnimatedParam` entries whose single
   input is named after a bone), which gives each slot its bone name. Every skinned part of
   the player model names bones of `animations/igm_driver_ml.skeleton`.
+- No corner counts beyond its part's palette (all 1,874 parts); its weights make 255 together, the largest first. Palettes have 1 to 28 bones.
 - Rigid models (vehicles, props) aren't skinned: each part follows the bone named like its
   `MdlDat` element (or the nearest ancestor that has one). A model without a `.skeleton`
   is posed by its element hierarchy, which is how construction machines' cycles play.
+
+## Particle shapes — `.particlemesh` ✅
+
+One file, `graphics/models/particles/amax_particle_shapes.particlemesh`: what effects throw about, a newspaper, a bottle and a
+piece of wood. A chunk file; reader: `src/games/blur/ParticleMesh.cpp`.
+
+```
+PtlData  'C'  u32 102, then one chunk:
+UsrVar3  'A'  u32 things
+  per thing   u32 length, char name[length]   "_Newspaper01" (no NUL)
+              u32 vertices of each shape      three for a triangle, no index list
+              f32                             0.87, 0.48, 0.52: not understood
+              u32 shapes                      3, 2, 3 (probably one of them is taken each time)
+              shapes × vertices × 56 bytes    f32 place[3], normal[3], uv[2], tangent[3], binormal[3]
+```
+
+A shape with fewer triangles than the others is filled up with zeros. No material or texture is named.
 
 ## `.skeleton` ✅
 
@@ -816,6 +868,13 @@ body has handle `0xC00000nn`, the render tag of its element (`e_wheel_backleft`,
 `E_CarCollider` hulls. Props are mostly bodies of boxes and cylinders (a chair:
 two boxes and four legs) plus hulls for their broken pieces (`S_…`).
 
+**The base of a shape in a body** (so in 4,973 of 4,973 shapes, version 10): the first two floats are the margin and a small
+length: a fifth and a thousandth of a box's smallest half length; the same of a hull's smallest half measure; min(h, r) / 5 and
+max(h, r) / 1000 for cylinders and cones; r and h / 200 for capsules; 0 and 0.01 for spheres. The float before the handle is the shape's share
+of the weight (all shapes of a body together 1), and stands again behind its fields. Handles of shapes count up from `0xE0000000`.
+A body with something solid has flags `0x15f` (cars) or `0x11f`, and behind its count the handle of a shape; one without has flags 0, −1, and
+an empty triangle mesh. The solid shapes come first, the empty mesh last.
+
 **Triangle mesh:** u32 vertexCount, u32 n, u32 bytes (in memory), u32 nodeCount,
 f32 bounds[6], f32 vertices[vertexCount][3], u32[n]; a box tree of nodeCount
 28-byte nodes (u16 box[6], u32 triangles, u32 group offset in memory, u32 first
@@ -834,9 +893,9 @@ flags, u32); from v7 on u32 n, n × 12 bytes.
 
 ## `.pf` — fonts ✅
 
-Vector fonts in `ui/data/pf/` (5: Myers Sans Bold Slant — the game's menu font —
-Swiss 721 Roman / Heavy / Hebrew, Bizarre Digital), exported from TrueType outlines.
-Reader: `src/games/blur/FontFile.cpp`; all five read to their last byte.
+"Polygon fonts" in `ui/data/pf/` (5: Myers Sans Bold Slant, Swiss 721 Roman / Heavy / Hebrew, Bizarre Digital),
+exported from TrueType outlines. The game turns the outlines into triangles as it needs them. Reader and writer:
+`src/games/blur/FontFile.cpp`; all five read to their last byte.
 
 ```
 0x000  name (NUL-terminated); the rest of the 256-byte header is the exporter's
@@ -852,14 +911,26 @@ quadratic curve to the next point, 3 the first of two control points of a cubic 
 (the next point is the second, the one after it the end). x runs from 0 at the glyph's
 left edge; y points up in a box ~480 high, the baseline (bottom of the capitals) at
 ~90. Advance = left space + width + right space, plus the pair's kerning. Contours
-are filled with the non-zero rule (holes run the other way).
+are filled with the non-zero rule (holes run the other way). A contour ends with a point on the outline: the first one
+once more when a curve leads back to it, else the last corner before it.
+
+**Which texts are drawn with them** (read in `Blur.exe`): the font styles in `gamedata/xt/ui.bin` name a font. From the name go the
+endings `_finned`, `_3d`, `_outline`, `_outline_3d` and `_bevel`, which say how it is drawn, and `Ui\Data\pf\<name>.pf` is loaded
+(0x767DD0, 0x775990; the reader is at 0x743EC0): eight files at most, with as many characters as each says. The name in the
+file has to be that of the file, in capitals or not. A character that isn't there is drawn as `?`. In use are `swis721_hv_bt` (33 texts),
+`swis721_bt_roman` (9) and `bizarre_digital` (5, the numbers of the HUD); no style names `myerssansboldslant` and
+`swis721hebrew_bt`. More than 1,000 other texts have [letters on sheets](#uidataui_font_eurdat--letters-on-sheets-).
+
+**Another font in its place**: any `.ttf`, `.otf` or `.woff` can be written as a `.pf` (*Import* in the app, `26viewer-cli font`). It keeps the
+name in the file, and its capitals are as high as those of the old one and on the same line. Not tried in the running game yet.
 
 ## `.bpr` — UI texture packs ("2RZB") ✅
 
 The menus' and HUD's textures (`ui/data/ui_common.bpr` 63, `ui_frontend.bpr` 226 — menu
 art, car pictures, manufacturer logos —, `ui_game.bpr` 6, `ui_font_eur.bpr` the font
-atlas). From Blur.exe's loader (0xD531E0, version 3 at 0xD53660). Reader:
-`src/games/blur/UiPack.cpp` (a texture dictionary: listed, read, replaced in place).
+atlas). From Blur.exe's loader (0xD531E0, version 3 at 0xD53660). Reader and writer:
+`src/games/blur/UiPack.cpp` (a texture dictionary: listed, read, and written anew with pictures of any size, new ones and other
+names; the four packs of the game come out byte for byte the same when nothing is changed).
 
 ```
 "2RZB", u8 version (3), u8 flags (low 4 bits = 1: data compressed; no game pack is),
@@ -913,18 +984,36 @@ countdown). Fill lists are fans over the outline — drawn with the even-odd rul
 their overlaps cancel, leaving holes and hollows. Outlines are triangle strips: each point
 sits at (x, y) pushed sideways by (dx, dy) pixels, half the outline width.
 
-## `ui/data/ui_font_eur.dat` — font atlas table ✅
+## `ui/data/ui_font_eur.dat` — letters on sheets ✅
 
-Where each character of the UI's bitmap fonts sits in their atlas textures (in
-`ui_font_eur.bpr`). Shown as text by `src/games/blur/UiFontTable.cpp`; reads to its last byte.
+The fonts of nearly all menu texts are pictures: `ui_font_eur.bpr` has a sheet of white letters on black (DXT1) for each, and this table says
+where every letter is on it. Shown as text by `src/games/blur/UiFontTable.cpp`; reads to its last byte.
 
 ```
 i32 -1, u32 fonts, per font:
   char name[128] ("E_Swis712"), u32 0, char texture[128] ("e_swis712")
-  u32 atlas width, u32 atlas height, u32 slots (295), u32 line height, u32 0, u32 ?, f32 1, f32 1
+  u32 sheet width, u32 sheet height, u32 slots (295), u32 line height, u32 0, u32 margin, f32 1, f32 1
   slots x (u32 character — 0: unused, f32 u0 v0 u1 v1, i16 x offset, i16 width, i16 advance, u16 0)
   u32 pairs, pairs x (u16 left, u16 right, i8 kerning, u8 unused)
 ```
+
+| Font | Drawn with it |
+|---|---|
+| `E_Swis712Heavy` | 787 texts: most of the menus |
+| `E_myerSansBoldSlant` | 237: titles |
+| `E_Swis712` | 66: plain texts, and entries that aren't selected |
+
+- A letter's cell on the sheet is as high as all others and has `margin` empty pixels at both sides (4, 3 and 2). The pen goes on by x offset,
+  the letter is drawn there, and the pen goes on by *advance*, plus the pair's kerning, all in pixels of the sheet.
+- The first slot is what is drawn for characters that aren't there.
+- **Places are divided by one pixel too few** (u = x / 511 on a sheet of 512), a mistake of the tool that made the table: letters far to the right and
+  down come up to a pixel beside where they are. The game knows nothing of it. Its loader (0x744BD0) can also read a later kind of
+  table with whole pixels, and divides those by the full size.
+- The loader puts characters and pairs into maps as large as the table says, so there can be more or fewer than now, and a sheet can have any size.
+
+**Another font in the place of one** (`src/games/blur/UiFontSheets.cpp`): the letters are drawn anew on a new sheet, with capitals as high as the old ones and
+on the same line, in cells of the same height. Checked with the game's own outlines of Swiss 721 Heavy (`swis721_hv_bt.pf`), drawn in the place of
+`E_Swis712Heavy`: every letter and digit has the step it had, give or take a pixel. Not tried in the running game yet.
 
 ## Data tables — "Flask" packs (`gamedata/xt/*.bin`, `levels/*/actorpack.xt`) ✅
 

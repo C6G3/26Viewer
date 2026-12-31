@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QGraphicsPixmapItem>
 #include <QGuiApplication>
+#include <QAction>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -150,14 +151,15 @@ ImageView::ImageView(QWidget* parent)
     oneToOne->setText(QStringLiteral("1:1"));
     oneToOne->setToolTip(tr("Actual size (100%)"));
     oneToOne->setAutoRaise(true);
-    auto* save = new QToolButton(this);
-    save->setIcon(icons::theme(QIcon::ThemeIcon::DocumentSaveAs, QStyle::SP_DialogSaveButton));
-    save->setText(tr("PNG…"));
-    save->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    save->setToolTip(tr("Save what is shown (this mip level, these channels) as a PNG picture"));
-    save->setAutoRaise(true);
+    // (Export saves the texture. This is for what is shown: this level, these channels.)
+    auto* save = new QAction(icons::theme(QIcon::ThemeIcon::DocumentSaveAs, QStyle::SP_DialogSaveButton), tr("&Save What Is Shown as PNG…"), this);
+    m_canvas->addAction(save);
+    m_canvas->setContextMenuPolicy(Qt::ActionsContextMenu);
 
     m_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // As wide as it gets, so that the buttons beside it stay where they are while one zooms.
+    m_zoomLabel->setMinimumWidth(m_zoomLabel->fontMetrics().horizontalAdvance(QStringLiteral("6400%")));
+    m_zoomLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_mip->setToolTip(tr("Mip level: the smaller copies the game draws at a distance"));
     m_mip->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_layer->setToolTip(tr("Cube map face or texture layer"));
@@ -196,7 +198,6 @@ ImageView::ImageView(QWidget* parent)
     bar->addWidget(m_zoomLabel);
     bar->addWidget(fitButton);
     bar->addWidget(oneToOne);
-    bar->addWidget(save);
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -206,7 +207,7 @@ ImageView::ImageView(QWidget* parent)
 
     connect(fitButton, &QToolButton::clicked, m_canvas, &ImageCanvas::fit);
     connect(oneToOne, &QToolButton::clicked, m_canvas, &ImageCanvas::actualSize);
-    connect(save, &QToolButton::clicked, this, &ImageView::savePng);
+    connect(save, &QAction::triggered, this, &ImageView::savePng);
     connect(m_mip, &QComboBox::activated, this, &ImageView::showLevel);
     connect(m_layer, &QComboBox::activated, this, &ImageView::showLevel);
     connect(m_canvas, &ImageCanvas::zoomChanged, this,
@@ -218,6 +219,7 @@ void ImageView::setImage(const QImage& image, const QString& info, const QString
     m_top = image;
     m_image = image;
     m_name = name;
+    m_about = info;
     m_info->setText(info);
     setSurfaces(nullptr);
     refresh(keepView);
@@ -250,6 +252,7 @@ void ImageView::showLevel()
 {
     const int mip = std::max(0, m_mip->currentIndex());
     const int layer = std::max(0, m_layer->currentIndex());
+    m_info->setText(m_about);
     if (!m_surfaces || (mip == 0 && layer == 0)) {
         m_image = m_top;
     } else if (auto img = image::decodeLevel(*m_surfaces, static_cast<std::uint32_t>(layer),
@@ -313,7 +316,7 @@ void ImageView::savePng()
     if (m_image.isNull())
         return;
     // "flag_mip2_RG.png": the file name says which level and channels it holds.
-    QString base = m_name.isEmpty() ? QStringLiteral("image") : QFileInfo(m_name).completeBaseName();
+    QString base = m_name.isEmpty() ? QStringLiteral("image") : m_name;
     if (m_layer->isVisible() && m_layer->currentIndex() > 0)
         base += QStringLiteral("_layer%1").arg(m_layer->currentIndex());
     if (m_mip->isVisible() && m_mip->currentIndex() > 0)

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <string_view>
+#include <system_error>
 
 namespace viewer {
 
@@ -57,6 +58,10 @@ Result<void> replaceFile(const std::filesystem::path& path, ByteSpan data);
 /// The last step of it: the file `fresh`, which lies in the same folder, becomes the one at `path`. When that fails, `fresh`
 /// is deleted.
 Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path);
+
+/// Gives a file or a folder another name. A file that is called so already goes. Virus scanners look into everything that was just
+/// written, and nobody can move it as long as they do: then this waits, up to two seconds.
+[[nodiscard]] std::error_code moveTo(const std::filesystem::path& from, const std::filesystem::path& to);
 
 /// Whether another program has this file open to write to it. Only known on Windows, elsewhere always false.
 [[nodiscard]] bool isBeingWritten(const std::filesystem::path& path) noexcept;

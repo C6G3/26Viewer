@@ -140,7 +140,7 @@ void setAside(const Job& job, const fs::path& file)
         const fs::path to = earlier / std::format("{} {}.md", utf8(file.stem()), number);
         if (fs::exists(to, ec))
             continue;
-        fs::rename(file, to, ec);
+        static_cast<void>(moveTo(file, to));
         return;
     }
 }

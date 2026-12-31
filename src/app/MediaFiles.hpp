@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QString>
 #include <QStringList>
 
@@ -12,12 +13,13 @@ enum class MediaKind {
     Other,   ///< Goes into an archive as it is.
     Picture, ///< Becomes a texture.
     Sound,   ///< A song or an effect: becomes a sound of a bank.
+    Font,    ///< Becomes a font of the game.
 };
 
 /// Told from the extension.
 [[nodiscard]] MediaKind mediaKindOf(const QString& file);
-/// For file dialogs: "Pictures (*.png *.jpg …);;All files (*)".
-[[nodiscard]] QString mediaFilter(MediaKind kind);
+/// For file dialogs: "Pictures (*.png *.jpg …);;All files (*)". Of several kinds, all of them first.
+[[nodiscard]] QString mediaFilter(const QList<MediaKind>& kinds);
 /// The files of this kind among `paths`; of folders, all that are in them, however deep.
 [[nodiscard]] QStringList mediaFiles(const QStringList& paths, MediaKind kind);
 /// Whether `path` is a file of this kind, or a folder with one. (It only looks at the beginning of a very large folder.)

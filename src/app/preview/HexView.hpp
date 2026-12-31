@@ -42,11 +42,13 @@ public:
     enum class CopyFormat { Hex, CArray, Text };
     void copySelection(CopyFormat format) const;
 
-    /// Searches forward from after the cursor (wrapping) and selects the
-    /// match. False if `needle` isn't there.
+    /// Searches forward from the cursor, or from after the match that is
+    /// selected (wrapping), and selects the match. False if `needle` isn't there.
     bool findNext(const QByteArray& needle);
 
 signals:
+    /// Other bytes are shown.
+    void dataChanged();
     /// The cursor or the selection changed.
     void cursorChanged();
     void goToRequested();
@@ -107,7 +109,8 @@ private:
     HexView* m_view;
     QLineEdit* m_goTo;
     QLineEdit* m_find;
-    QLabel* m_status;
+    QLabel* m_told;   ///< What came of going somewhere or searching.
+    QLabel* m_status; ///< Where the cursor is, and what stands there.
 };
 
 } // namespace viewer::app

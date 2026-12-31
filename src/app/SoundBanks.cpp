@@ -15,6 +15,7 @@
 #include <cmath>
 #include <format>
 #include <functional>
+#include <ranges>
 #include <set>
 
 namespace viewer::app {
@@ -30,22 +31,14 @@ SoundPlayers::Bank placeOf(const VfsNode& node)
 }
 
 /// The one that knows something about the bank `node`, or null.
-const SoundPlayers* playersFor(const Session& session, const VfsNode& node, std::optional<SoundPlayers::Answer>& answer)
+std::shared_ptr<const SoundPlayers> playersFor(const Session& session, const VfsNode& node, std::optional<SoundPlayers::Answer>& answer)
 {
     for (const auto& players : session.content.soundPlayers())
         if (auto found = players->lookUp(placeOf(node)); found && *found) {
             answer = std::move(*found);
-            return players.get();
+            return players;
         }
     return nullptr;
-}
-
-/// A title for games that show one: "Artist - Title".
-std::string titleOf(const QString& title, const QString& artist, const std::string& otherwise)
-{
-    if (title.isEmpty())
-        return otherwise;
-    return (artist.isEmpty() || title.startsWith(artist, Qt::CaseInsensitive) ? title : artist + QStringLiteral(" - ") + title).toStdString();
 }
 
 /// What a job on a bank has to work with.
@@ -53,18 +46,21 @@ struct BankJob {
     const SoundBankFormat& format;
     const SoundBank& bank;
     std::span<const SoundInfo> sounds;
-    const SoundPlayers* players = nullptr; ///< Null when nobody knows who plays them.
+    std::shared_ptr<const SoundPlayers> players; ///< Null when nobody knows who plays them.
     SoundPlayers::Answer played;
 
     [[nodiscard]] bool isPlayed(std::size_t index) const
     {
         return std::ranges::contains(played.players, toLower(sounds[index].name), [](const SoundPlayers::Player& player) { return toLower(player.sound); });
     }
-    /// Sound `index` as something for a player.
-    [[nodiscard]] SoundPlayers::Song song(std::size_t index) const
+    /// By something else than a list of songs.
+    [[nodiscard]] bool isPlayedByItself(std::size_t index) const
     {
-        const SoundInfo& sound = sounds[index];
-        return {sound.name, sound.name, sound.seconds()};
+        return std::ranges::any_of(played.players, [&](const SoundPlayers::Player& player) { return !player.isSong && toLower(player.sound) == toLower(sounds[index].name); });
+    }
+    [[nodiscard]] bool isSong(std::size_t index) const
+    {
+        return std::ranges::any_of(played.players, [&](const SoundPlayers::Player& player) { return player.isSong && toLower(player.sound) == toLower(sounds[index].name); });
     }
 };
 
@@ -81,14 +77,21 @@ Result<BankEdit> editBank(const Session& session, const VfsNode& node, const std
 
     BankEdit edit;
     std::optional<SoundPlayers::Answer> played;
-    const SoundPlayers* players = playersFor(session, node, played);
+    auto players = playersFor(session, node, played);
     const auto sounds = (*bank)->sounds();
-    const BankJob job{*format, **bank, sounds, players, played.value_or(SoundPlayers::Answer{})};
+    const BankJob job{*format, **bank, sounds, std::move(players), played.value_or(SoundPlayers::Answer{})};
     const auto change = choose(job, edit);
     if (!change)
         return std::unexpected(change.error());
     edit.kept = static_cast<int>(sounds.size() - change->removed.size()) - edit.replaced;
-    if (!change->empty()) {
+    const VfsNode* archive = node.container();
+    if (!change->empty() && !(archive && archive->isNestedArchive())) { // (one in an archive in an archive is written as a whole)
+        auto patch = format->patch(**source, *change);
+        if (!patch)
+            return std::unexpected(patch.error());
+        edit.patch = std::move(*patch);
+    }
+    if (!change->empty() && !edit.patch) {
         const auto data = session.vfs.read(node);
         if (!data)
             return std::unexpected(data.error());
@@ -96,7 +99,7 @@ Result<BankEdit> editBank(const Session& session, const VfsNode& node, const std
         if (!rebuilt)
             return std::unexpected(rebuilt.error());
         edit.data = std::move(*rebuilt);
-    } else if (edit.along.empty()) {
+    } else if (change->empty() && edit.along.empty()) {
         const QString name = toQString(node.name());
         return fail(ErrorCode::NotFound, "{}",
                     (edit.failed.isEmpty() ? tr("There is nothing new for %1.").arg(name)
@@ -106,8 +109,8 @@ Result<BankEdit> editBank(const Session& session, const VfsNode& node, const std
     return edit;
 }
 
-/// Has the files follow in which these sounds are played: old name -> what is played there now.
-Result<void> follow(const BankJob& job, const VfsNode& node, const std::map<std::string, SoundPlayers::Song>& sounds, BankEdit& edit)
+/// Has the files follow in which these sounds are played.
+Result<void> follow(const BankJob& job, const VfsNode& node, const SoundPlayers::Names& sounds, BankEdit& edit)
 {
     if (!job.players || sounds.empty())
         return {};
@@ -118,10 +121,17 @@ Result<void> follow(const BankJob& job, const VfsNode& node, const std::map<std:
     return {};
 }
 
-/// Songs of a playlist that have other contents now: some games keep their lengths and titles in a list.
-Result<void> followLengths(const BankJob& job, const VfsNode& node, const std::map<std::string, SoundPlayers::Song>& songs, BankEdit& edit)
+/// The name of a silent sound that can stand in for `sound`, in the bank or among those that are put in. One is enough for all of a kind.
+std::string silenceLike(const BankJob& job, const SoundInfo& sound, BankChange& change)
 {
-    return job.played.isPlaylist ? follow(job, node, songs, edit) : Result<void>{};
+    const std::string name = std::format("silence_{}{}", sound.channels == 1 ? "mono" : "stereo", sound.looped ? "_loop" : "");
+    const auto isIt = [&name](const std::string& other) { return toLower(other) == name; };
+    if (std::ranges::none_of(change.additions, isIt, &NewSound::name) && std::ranges::none_of(job.sounds, isIt, &SoundInfo::name)) {
+        PackedSound silence = job.format.pack({sound.sampleRate, sound.channels, std::vector<std::int16_t>(sound.sampleRate / 2 * sound.channels)}, nullptr);
+        silence.isLooped = sound.looped;
+        change.additions.push_back({name, std::move(silence)});
+    }
+    return name;
 }
 
 /// How a sound that a bank doesn't have yet is stored in it: like most of the others.
@@ -220,8 +230,19 @@ AudioClip withChannels(AudioClip clip, std::uint16_t channels)
 const SoundBankFormat* bankFormat(const Session& session, const VfsNode& node)
 {
     const std::string extension = extensionOf(node.name());
-    const auto start = extension != "wav" ? session.vfs.read(node, 4096) : fail(ErrorCode::Unsupported, "one sound");
+    const auto start = extension != "wav" ? session.vfs.readStart(node) : fail(ErrorCode::Unsupported, "one sound");
     return start ? session.content.findSoundBankFormat(extension, *start) : nullptr;
+}
+
+std::vector<SoundInfo> soundsOf(const Session& session, const VfsNode& node)
+{
+    const SoundBankFormat* format = bankFormat(session, node);
+    const auto source = format ? Vfs::source(node) : fail(ErrorCode::Unsupported, "no bank");
+    const auto bank = source ? format->open(*source) : std::unexpected(source.error());
+    if (!bank)
+        return {};
+    const auto sounds = (*bank)->sounds();
+    return {sounds.begin(), sounds.end()};
 }
 
 std::optional<SoundPlayers::Answer> soundPlayers(const Session& session, const VfsNode& node)
@@ -299,10 +320,8 @@ Result<BankEdit> planBankImport(const Session& session, const VfsNode& node, con
             taken.insert(toLower(sound.name));
         BankChange change;
         std::set<std::size_t> done;
-        std::map<std::string, SoundPlayers::Song> others;
-        std::vector<SoundPlayers::Song> more; // for the playlist
+        std::vector<std::string> more; // for the playlist
         for (const ReadSound& one : all) {
-            const std::string title = titleOf(one.song.title, one.song.artist, one.stem);
             if (!one.problem.isEmpty()) {
                 result.failed << QStringLiteral("%1: %2").arg(one.file, one.problem);
             } else if (one.index && !done.insert(*one.index).second) {
@@ -311,26 +330,21 @@ Result<BankEdit> planBankImport(const Session& session, const VfsNode& node, con
                 if (one.isKnown) {
                     result.known << one.file;
                     if (isPlaylist && !job.isPlayed(*one.index) && isSameKind(sounds[*one.index], *like))
-                        more.push_back({sounds[*one.index].name, title, one.seconds});
+                        more.push_back(sounds[*one.index].name);
                     continue;
                 }
                 change.replacements.emplace(*one.index, one.sound);
-                const std::string& name = sounds[*one.index].name;
-                others.emplace(name, SoundPlayers::Song{name, title, one.seconds});
                 ++result.replaced;
             } else {
                 const std::string name = freeName(format, one.stem, taken);
                 result.added << toQString(name);
                 change.additions.push_back({name, one.sound});
                 if (isPlaylist)
-                    more.push_back({name, title, one.seconds});
+                    more.push_back(name);
             }
         }
         if (!more.empty()) {
-            std::vector<SoundPlayers::Song> changed;
-            for (const auto& [name, song] : others)
-                changed.push_back(song);
-            auto along = players->addSongs(placeOf(node), more, changed);
+            auto along = players->addSongs(placeOf(node), more);
             if (along) {
                 result.along = std::move(*along);
                 result.joined = static_cast<int>(more.size());
@@ -338,8 +352,6 @@ Result<BankEdit> planBankImport(const Session& session, const VfsNode& node, con
             }
             result.notJoined = toQString(along.error().message); // they are in the bank all the same
         }
-        if (auto ok = followLengths(job, node, others, result); !ok)
-            return std::unexpected(ok.error());
         return change;
     });
 }
@@ -354,9 +366,6 @@ Result<BankEdit> planSoundReplace(const Session& session, const VfsNode& node, s
         if (!song)
             return std::unexpected(song.error());
         result.replaced = 1;
-        const std::string title = titleOf(song->title, song->artist, QFileInfo(file).completeBaseName().toStdString());
-        if (auto ok = followLengths(job, node, {{before.name, {before.name, title, song->clip.seconds()}}}, result); !ok)
-            return std::unexpected(ok.error());
         BankChange change;
         change.replacements.emplace(index, job.format.pack(song->clip, &before));
         return change;
@@ -372,8 +381,9 @@ Result<BankEdit> planSoundRename(const Session& session, const VfsNode& node, st
             return fail(ErrorCode::Unsupported, "{} can't have other names", node.name());
         const std::string fresh = name.trimmed().toStdString();
         const std::string& before = job.sounds[index].name;
-        if (auto ok = follow(job, node, {{before, {fresh, {}, 0}}}, result); !ok)
+        if (auto ok = follow(job, node, {{before, fresh}}, result); !ok)
             return std::unexpected(ok.error());
+        result.followed.emplace(before, fresh);
         BankChange change;
         change.names.emplace(index, fresh);
         return change;
@@ -385,36 +395,47 @@ bool isSameKind(const SoundInfo& one, const SoundInfo& other) noexcept
     return one.channels == other.channels && one.looped == other.looped;
 }
 
-Result<BankEdit> planSoundRemoval(const Session& session, const VfsNode& node, const std::map<std::size_t, std::optional<std::size_t>>& sounds)
+Result<BankEdit> planSoundRemoval(const Session& session, const VfsNode& node, const std::vector<std::size_t>& sounds, const Substitutes& substitutes)
 {
     return editBank(session, node, [&](const BankJob& job, BankEdit& result) -> Result<BankChange> {
         if (!job.format.canAdd())
             return fail(ErrorCode::Unsupported, "sounds can't be taken out of {}", node.name());
         BankChange change;
-        std::map<std::string, SoundPlayers::Song> others;
-        for (const auto& [index, instead] : sounds) {
-            if (index >= job.sounds.size() || (instead && (*instead >= job.sounds.size() || sounds.contains(*instead))))
+        SoundPlayers::Names others;
+        for (const std::size_t index : sounds) {
+            if (index >= job.sounds.size())
                 return fail(ErrorCode::NotFound, "that sound isn't in this bank");
             change.removed.insert(index);
-            if (!job.isPlayed(index))
-                continue;
-            const SoundInfo& before = job.sounds[index];
-            if (instead) {
-                others.emplace(before.name, job.song(*instead));
-                continue;
+            const SoundInfo& sound = job.sounds[index];
+            result.left += job.isSong(index);
+            if (job.isPlayedByItself(index)) {
+                const auto wanted = substitutes.find(sound.name);
+                if (wanted == substitutes.end())
+                    return fail(ErrorCode::NotFound, "nobody has said what is played in the place of {}", sound.name);
+                others.emplace(sound.name, wanted->second ? *wanted->second : silenceLike(job, sound, change));
+            } else if (job.isPlayed(index)) {
+                others.emplace(sound.name, std::string());
+                result.gone.push_back(sound);
+            } else {
+                result.followed.emplace(sound.name, std::string()); // (only an add-on can still play it)
+                result.gone.push_back(sound);
             }
-            // Silence of the same kind: one sound is enough for all that are to be silent.
-            const std::string name = std::format("silence_{}{}", before.channels == 1 ? "mono" : "stereo", before.looped ? "_loop" : "");
-            const auto isIt = [&name](const std::string& other) { return toLower(other) == name; };
-            if (std::ranges::none_of(change.additions, isIt, &NewSound::name) && std::ranges::none_of(job.sounds, isIt, &SoundInfo::name)) {
-                PackedSound silence = job.format.pack({before.sampleRate, before.channels, std::vector<std::int16_t>(before.sampleRate / 2 * before.channels)}, nullptr);
-                silence.isLooped = before.looped;
-                change.additions.push_back({name, std::move(silence)});
-            }
-            others.emplace(before.name, SoundPlayers::Song{name, tr("Silence").toStdString(), 0.5});
         }
-        if (auto ok = follow(job, node, others, result); !ok)
-            return std::unexpected(ok.error());
+        for (const auto& [before, now] : others) {
+            const bool isThere = std::ranges::any_of(job.sounds, [&](const SoundInfo& sound) {
+                return toLower(sound.name) == toLower(now) && !change.removed.contains(static_cast<std::size_t>(&sound - job.sounds.data()));
+            });
+            if (!now.empty() && !isThere && std::ranges::none_of(change.additions, [&](const NewSound& one) { return one.name == now; }))
+                return fail(ErrorCode::NotFound, "{} isn't in this bank, so it can't be played in the place of {}", now, before);
+        }
+        if (job.players && !others.empty()) {
+            auto along = job.players->dropSounds(placeOf(node), others);
+            if (!along)
+                return std::unexpected(along.error());
+            result.along = std::move(*along);
+        }
+        result.songs = static_cast<int>(std::ranges::count_if(std::views::iota(std::size_t{0}, job.sounds.size()), [&](std::size_t i) { return job.isSong(i); })) - result.left;
+        result.followed.merge(others);
         return change;
     });
 }
@@ -450,7 +471,7 @@ Result<BankEdit> planSoundUse(const Session& session, const VfsNode& node, std::
         BankChange change;
         if (auto ok = convert(job, index, before.channels, before.looped, change, result); !ok)
             return std::unexpected(ok.error());
-        if (auto ok = follow(job, node, {{before.name, job.song(index)}}, result); !ok)
+        if (auto ok = follow(job, node, {{before.name, job.sounds[index].name}}, result); !ok)
             return std::unexpected(ok.error());
         return change;
     });
@@ -464,14 +485,14 @@ Result<BankEdit> planSongsUse(const Session& session, const VfsNode& node, const
         // They become what the others are.
         const auto played = std::ranges::find_if(job.sounds, [&](const SoundInfo& sound) { return job.isPlayed(static_cast<std::size_t>(&sound - job.sounds.data())); });
         BankChange change;
-        std::vector<SoundPlayers::Song> more;
+        std::vector<std::string> more;
         for (const std::size_t index : songs) {
             if (index >= job.sounds.size())
                 return fail(ErrorCode::NotFound, "that sound isn't in this bank");
             if (played != job.sounds.end())
                 if (auto ok = convert(job, index, played->channels, played->looped, change, result); !ok)
                     return std::unexpected(ok.error());
-            more.push_back(job.song(index));
+            more.push_back(job.sounds[index].name);
         }
         auto along = job.players->addSongs(placeOf(node), more);
         if (!along)
@@ -487,7 +508,9 @@ PlaceChange ownChange(const VfsNode& node, BankEdit& edit)
 {
     const VfsNode* archive = node.container();
     PlaceChange own{archive ? archive->diskPath() : node.diskPath().parent_path(), {}};
-    if (!edit.data.empty())
+    if (edit.patch)
+        own.changes.push_back({.kind = ArchiveChange::Kind::Patch, .path = node.name(), .name = {}, .data = {}, .patch = std::move(*edit.patch)});
+    else if (!edit.data.empty())
         own.changes.push_back({.kind = ArchiveChange::Kind::Write, .path = node.name(), .name = {}, .data = std::move(edit.data)});
     if (archive && node.parent() != archive)
         for (ArchiveChange& change : own.changes)
@@ -504,7 +527,7 @@ Result<BankRename> planBankRename(const Session& session, const VfsNode& node, c
     const std::string fresh = name.toStdString(), path = node.pathRelativeTo(archive);
     BankRename rename{{archive->diskPath(), {}}, {}};
     std::optional<SoundPlayers::Answer> played;
-    if (const SoundPlayers* players = playersFor(session, node, played)) {
+    if (const auto players = playersFor(session, node, played)) {
         auto along = players->renameBank(placeOf(node), fresh);
         if (!along)
             return std::unexpected(along.error());
@@ -517,6 +540,83 @@ Result<BankRename> planBankRename(const Session& session, const VfsNode& node, c
     if (auto renamed = format->renamed(*data, fresh))
         rename.own.changes.push_back({.kind = ArchiveChange::Kind::Write, .path = path.substr(0, path.rfind('/') + 1) + fresh, .name = {}, .data = std::move(*renamed)});
     return rename;
+}
+
+// ---- Add-ons ---------------------------------------------------------------------------------------------
+
+namespace {
+
+std::optional<AddOnNews> newsAbout(const Session& session, const VfsNode& node, AddOnNews news)
+{
+    news.bank = placeOf(node);
+    for (const auto& players : session.content.soundPlayers()) {
+        news.addOns = players->addOns(news.bank);
+        news.players = players;
+        if (!news.addOns.empty())
+            return news;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<AddOnNews> newsForAddOns(const Session& session, const VfsNode& node, const BankEdit& edit)
+{
+    if (edit.followed.empty())
+        return std::nullopt;
+    return newsAbout(session, node, {.players = {}, .bank = {}, .location = {}, .sounds = edit.followed, .gone = edit.gone, .fileName = {}, .addOns = {}});
+}
+
+std::optional<AddOnNews> newsForAddOns(const Session& session, const VfsNode& node, const QString& fileName)
+{
+    return newsAbout(session, node, {.players = {}, .bank = {}, .location = {}, .sounds = {}, .gone = {}, .fileName = fileName.toStdString(), .addOns = {}});
+}
+
+std::vector<AddOnUse> lookThroughAddOns(const AddOnNews& news, Progress& progress)
+{
+    std::vector<AddOnUse> uses;
+    progress.total = static_cast<int>(news.addOns.size());
+    for (const std::filesystem::path& addOn : news.addOns) {
+        if (progress.isCancelled)
+            return {};
+        if (const auto players = news.players->playersIn(addOn, news.bank); players && !players->empty()) {
+            AddOnUse use{addOn, {}};
+            for (const auto& [before, now] : news.sounds)
+                if (std::ranges::any_of(*players, [&](const SoundPlayers::Player& player) { return toLower(player.sound) == toLower(before); }))
+                    use.sounds.push_back(before);
+            if (!use.sounds.empty() || !news.fileName.empty())
+                uses.push_back(std::move(use));
+        }
+        ++progress.done;
+    }
+    return uses;
+}
+
+Result<BankEdit> planAddOnUpdate(const Session& session, const VfsNode& node, const AddOnNews& news, const std::vector<AddOnUse>& uses,
+                                 const Substitutes& substitutes)
+{
+    return editBank(session, node, [&](const BankJob& job, BankEdit& result) -> Result<BankChange> {
+        BankChange change;
+        SoundPlayers::Names sounds = news.sounds;
+        for (auto& [before, now] : sounds) {
+            const auto wanted = substitutes.find(before);
+            if (!now.empty() || wanted == substitutes.end())
+                continue;
+            const auto sound = std::ranges::find(news.gone, before, &SoundInfo::name);
+            now = wanted->second ? *wanted->second : sound != news.gone.end() ? silenceLike(job, *sound, change) : std::string();
+        }
+        for (const AddOnUse& use : uses) {
+            SoundPlayers::Names wanted;
+            for (const std::string& sound : use.sounds)
+                wanted.emplace(sound, sounds.at(sound));
+            auto along = news.players->followIn(use.addOn, news.bank, wanted, news.fileName);
+            if (!along)
+                return std::unexpected(along.error());
+            if (*along)
+                result.along.push_back(std::move(**along));
+        }
+        return change;
+    });
 }
 
 } // namespace viewer::app

@@ -13,6 +13,10 @@ Result<ByteBuffer> inflateZlib(ByteSpan input, std::size_t expectedSize);
 /// Decompresses a headerless deflate stream (RFC 1951), appending to `out`.
 Result<void> inflateRawAppend(ByteSpan input, std::size_t expectedSize, ByteBuffer& out);
 
+/// The first `count` bytes that come out of a zlib stream (with `isRaw`, of a headerless one), or as many as `input` is
+/// good for: it can be the beginning of a stream.
+Result<ByteBuffer> inflateStart(ByteSpan input, std::size_t count, bool isRaw = false);
+
 /// Decompresses a gzip-or-zlib stream when the output size is unknown.
 Result<ByteBuffer> inflateZlibUnknownSize(ByteSpan input, std::size_t sizeLimit = std::size_t{1} << 31);
 

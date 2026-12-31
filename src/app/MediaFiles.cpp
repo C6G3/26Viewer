@@ -32,10 +32,34 @@ const QStringList& soundExtensions()
     return known;
 }
 
+/// What viewer/core/Font.hpp reads.
+const QStringList& fontExtensions()
+{
+    static const QStringList known{"ttf", "otf", "ttc", "otc", "woff", "woff2", "pfb"};
+    return known;
+}
+
 const QStringList& extensionsOf(MediaKind kind)
 {
     static const QStringList none;
-    return kind == MediaKind::Picture ? pictureExtensions() : kind == MediaKind::Sound ? soundExtensions() : none;
+    switch (kind) {
+    case MediaKind::Picture: return pictureExtensions();
+    case MediaKind::Sound: return soundExtensions();
+    case MediaKind::Font: return fontExtensions();
+    case MediaKind::Other: break;
+    }
+    return none;
+}
+
+QString nameOf(MediaKind kind)
+{
+    switch (kind) {
+    case MediaKind::Picture: return QCoreApplication::translate("MediaFiles", "Pictures");
+    case MediaKind::Sound: return QCoreApplication::translate("MediaFiles", "Songs and sounds");
+    case MediaKind::Font: return QCoreApplication::translate("MediaFiles", "Fonts");
+    case MediaKind::Other: break;
+    }
+    return {};
 }
 
 } // namespace
@@ -43,20 +67,25 @@ const QStringList& extensionsOf(MediaKind kind)
 MediaKind mediaKindOf(const QString& file)
 {
     const QString extension = QFileInfo(file).suffix().toLower();
-    for (const MediaKind kind : {MediaKind::Picture, MediaKind::Sound})
+    for (const MediaKind kind : {MediaKind::Picture, MediaKind::Sound, MediaKind::Font})
         if (extensionsOf(kind).contains(extension))
             return kind;
     return MediaKind::Other;
 }
 
-QString mediaFilter(MediaKind kind)
+QString mediaFilter(const QList<MediaKind>& kinds)
 {
-    const QString all = QCoreApplication::translate("MediaFiles", "All files (*)");
-    if (kind == MediaKind::Other)
-        return all;
-    const QString name = kind == MediaKind::Picture ? QCoreApplication::translate("MediaFiles", "Pictures")
-                                                    : QCoreApplication::translate("MediaFiles", "Songs and sounds");
-    return QStringLiteral("%1 (*.%2);;%3").arg(name, extensionsOf(kind).join(QStringLiteral(" *.")), all);
+    QStringList filters, names, extensions;
+    for (const MediaKind kind : kinds)
+        if (kind != MediaKind::Other) {
+            names << nameOf(kind);
+            extensions << extensionsOf(kind);
+            filters << QStringLiteral("%1 (*.%2)").arg(names.back(), extensionsOf(kind).join(QStringLiteral(" *.")));
+        }
+    if (filters.size() > 1)
+        filters.prepend(QStringLiteral("%1 (*.%2)").arg(names.join(QStringLiteral(" + ")), extensions.join(QStringLiteral(" *."))));
+    filters << QCoreApplication::translate("MediaFiles", "All files (*)");
+    return filters.join(QStringLiteral(";;"));
 }
 
 QStringList mediaFiles(const QStringList& paths, MediaKind kind)

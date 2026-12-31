@@ -32,19 +32,28 @@ QIcon sourceIcon(const VfsNode& top)
     return top.kind() == VfsNode::Kind::Archive ? icons::archive() : icons::folder();
 }
 
+/// What it is called. A single file lies in the folder that it has on the disk, only that nothing else of that is shown.
+QString sourceName(const std::filesystem::path& source, const Vfs& vfs)
+{
+    const auto& children = vfs.root().children();
+    const bool isFile = vfs.directory().empty() && !children.empty() && children.front()->isFile();
+    const std::filesystem::path place = isFile ? source.parent_path() : source;
+    return toQString(place.has_filename() ? place.filename() : place);
+}
+
 } // namespace
 
 /// The tree's top-level rows: the main mount, then everything opened alongside it.
 VfsModel::Root mainRoot(const Session& session)
 {
     const QString where = QDir::toNativeSeparators(toQString(session.source));
-    return {&session.top(), session.title(), where, session.game ? gameIcon(session) : sourceIcon(session.top())};
+    const QString label = session.game ? session.title() : sourceName(session.source, session.vfs);
+    return {&session.top(), label, where, session.game ? gameIcon(session) : sourceIcon(session.top())};
 }
 
 VfsModel::Root extraRoot(const Session::Extra& extra)
 {
-    const QString where = QDir::toNativeSeparators(toQString(extra.source));
-    return {extra.top, toQString(extra.source.filename()), where, sourceIcon(*extra.top)};
+    return {extra.top, sourceName(extra.source, *extra.vfs), QDir::toNativeSeparators(toQString(extra.source)), sourceIcon(*extra.top)};
 }
 
 VfsModel::VfsModel(QObject* parent) : QAbstractItemModel(parent) {}
@@ -297,9 +306,35 @@ void VfsModel::changed(const VfsNode& node)
 VfsFilterModel::VfsFilterModel(QObject* parent) : QSortFilterProxyModel(parent)
 {
     setSortRole(VfsModel::SortRole);
-    setFilterCaseSensitivity(Qt::CaseInsensitive);
-    setRecursiveFilteringEnabled(true); // keep parents of matching files visible
-    setAutoAcceptChildRows(false);
+}
+
+void VfsFilterModel::setSearch(const QString& text)
+{
+    // (Qt could look for the folders around a match by itself, but goes through everything below them again for every row.)
+    beginFilterChange();
+    m_search = text;
+    m_found.clear();
+    if (!text.isEmpty() && sourceModel())
+        for (int row = 0; row < sourceModel()->rowCount(); ++row)
+            if (const VfsNode* root = VfsModel::nodeFromIndex(sourceModel()->index(row, VfsModel::Name)))
+                find(*root);
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+}
+
+int VfsFilterModel::find(const VfsNode& node)
+{
+    int count = node.isReadable() && toQString(node.name()).contains(m_search, Qt::CaseInsensitive) ? 1 : 0;
+    for (const auto& child : node.children())
+        count += find(*child);
+    if (count > 0)
+        m_found.emplace(&node, count);
+    return count;
+}
+
+int VfsFilterModel::found(const VfsNode* folder) const
+{
+    const auto known = m_found.find(folder);
+    return known == m_found.end() ? 0 : known->second;
 }
 
 void VfsFilterModel::setContainersOnly(bool on)
@@ -329,11 +364,7 @@ bool VfsFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourcePa
     const VfsNode* node = VfsModel::nodeFromIndex(index);
     if (m_containersOnly)
         return node && node->isContainer();
-    const QString pattern = filterRegularExpression().pattern();
-    if (pattern.isEmpty())
-        return true;
-    // Only files are matched directly; folders appear when a descendant matches.
-    return node && node->isReadable() && filterRegularExpression().match(toQString(node->name())).hasMatch();
+    return m_search.isEmpty() || m_found.contains(node);
 }
 
 } // namespace viewer::app

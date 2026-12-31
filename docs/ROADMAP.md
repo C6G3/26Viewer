@@ -65,6 +65,9 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
 8. [x] Export converted formats (sound banks → .wav folders, models → .obj, textures →
    .png/.dds/.jpg/.bmp) and Import back (.wav folder → bank, picture → texture with DXT1/3/5
    or uncompressed, the original format by default; DXT encoder in core)
+   - [x] One window for all formats, which says beforehand what is only copied; models as `.glb` or as `.obj` with `.mtl` and
+     textures; drawings as `.svg`, fonts as `.ttf`. Tried with every file in Blur's own archives (0.12.0)
+   - [ ] `.cycle` and `.skeleton` along with a model (`.glb` can hold both)
 9. [x] Parallel extraction: four files at once (boot.pak 3.2 s → 1.3 s); Export two at once, files of
    4 MB or more (levels) alone so memory stays bounded (boot.pak export 42 s → 23 s); output identical
 10. [x] Settings dialog (Edit ▸ Settings, `Ctrl+,`): theme, reopen at start-up, the folder save dialogs start
@@ -73,6 +76,13 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
     attached to a GitHub Release with generated notes (docs/BUILDING.md, "Making a release")
 12. [x] Updates: *Updates* in the menu bar lists the releases on GitHub with what is new in each, downloads the newest one and
     installs it, also by itself if the user wants that (docs/ARCHITECTURE.md, "Updates")
+13. [x] Nothing looks as if it hangs: a popup for whatever takes a moment, and no long work in the thread of the windows. Measured with the
+    game and the graphics card (`tests/app/test_waiting.cpp`): a track froze the window for 3.2 s, now for 0.1 s (0.12.0)
+14. [x] Several windows: none stays in front for good, the menu *Window* lists them and brings one to the front (0.12.0)
+15. [ ] A picture of a whole track takes a laptop's graphics card 0.13 s: coarser shapes for what is far away
+16. [ ] Seen once in 151 rounds and never again: `"Views in 3D come and go at any moment"` didn't end (seed 8, under gdb, with the PC's own
+    graphics card). Where to look first: `Application::letWindowsGoFirst()` waits up to 0.1 s at each of a track's 3,000 steps, and the window may be
+    waiting for the driver just then
 
 ## Phase 4 — Deeper Blur support
 
@@ -126,6 +136,9 @@ multi-game asset viewer. Each phase leaves the app shippable. Tick boxes as you 
      Textures… window to browse / export / replace
    - [x] `.pf` fonts (5): vector outlines; preview with your own sample text ("The quick
      brown fox…") at four sizes and every character in a grid
+   - [x] `.ttf`, `.otf`, `.woff`… shown the same way, and imported: as `.pf`, or onto the letter sheets that most texts are drawn with
+   - [x] `.bpr` packs written anew: pictures of any size, new ones, other names
+   - [x] An imported font seen in the running game (31 Dec 2026)
 7. [x] PAK hashes (recovered from Blur.exe, see docs/formats/blur.md): digest = SHA-1(stored),
    content hash = Σ ~CRC-32 per 32 KiB block, name hash = ~CRC-32 of the lower-case `\path`
 8. [ ] Add new files to archives (full repack: grow name table + file table, keep entries sorted by name hash)

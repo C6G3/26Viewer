@@ -15,14 +15,17 @@ BackupBanner::BackupBanner(QWidget* parent)
     setObjectName(QStringLiteral("backupBanner"));
     setStyleSheet(QStringLiteral(
         "QFrame#backupBanner { background: #C42B1C; border-radius: 6px; }"
-        "QFrame#backupBanner[locked=\"true\"] { background: #5B6068; }"
+        "QFrame#backupBanner[look=\"locked\"] { background: #5B6068; }"
+        "QFrame#backupBanner[look=\"fine\"] { background: transparent; border: 1px solid palette(mid); }"
         "QFrame#backupBanner QLabel { color: white; }"
+        "QFrame#backupBanner[look=\"fine\"] QLabel { color: palette(placeholder-text); }"
         "QFrame#backupBanner QPushButton { background: white; color: #C42B1C; border: none;"
         "  border-radius: 4px; padding: 5px 14px; font-weight: 600; }"
         "QFrame#backupBanner QPushButton:hover { background: #FDE7E9; }"
         "QFrame#backupBanner QPushButton:disabled { background: #F1B9B3; color: #7A1A10; }"));
     m_text->setWordWrap(true);
     m_text->setTextFormat(Qt::RichText);
+    m_text->setMinimumHeight(2 * m_text->fontMetrics().lineSpacing()); // (always as high as with the longest of them)
     m_button->setCursor(Qt::PointingHandCursor);
 
     auto* layout = new QHBoxLayout(this);
@@ -35,21 +38,23 @@ BackupBanner::BackupBanner(QWidget* parent)
 
 void BackupBanner::setNotice(const EditNotice& notice)
 {
-    const bool isLocked = !notice.locked.isEmpty();
-    if (!isLocked && notice.notBackedUp.isEmpty()) {
+    const QString look = !notice.locked.isEmpty() ? QStringLiteral("locked") : !notice.notBackedUp.isEmpty() ? QStringLiteral("warning") : QStringLiteral("fine");
+    if (look == "fine" && notice.fine.isEmpty()) {
         hide();
         return;
     }
-    if (property("locked").toBool() != isLocked) {
-        setProperty("locked", isLocked);
-        style()->unpolish(this); // (its colour goes by that)
-        style()->polish(this);
+    if (property("look").toString() != look) {
+        setProperty("look", look);
+        for (QWidget* part : {static_cast<QWidget*>(this), static_cast<QWidget*>(m_text)}) { // (their colours go by that)
+            style()->unpolish(part);
+            style()->polish(part);
+        }
     }
-    m_button->setVisible(!isLocked);
-    m_text->setText(isLocked ? tr("<b>Read-only.</b> %1.").arg(notice.locked.toHtmlEscaped())
-                             : tr("<b>⚠ %1 is not backed up.</b><br>Changes made in Edit Mode can't be undone "
-                                  "without a backup.")
-                                   .arg(notice.notBackedUp.toHtmlEscaped()));
+    m_button->setVisible(look == "warning");
+    m_text->setText(look == "locked"    ? tr("<b>Read-only.</b> %1.").arg(notice.locked.toHtmlEscaped())
+                    : look == "warning" ? tr("<b>⚠ %1 is not backed up.</b><br>You can't undo changes without a backup.")
+                                              .arg(notice.notBackedUp.toHtmlEscaped())
+                                        : notice.fine.toHtmlEscaped());
     show();
 }
 

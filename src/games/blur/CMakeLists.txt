@@ -13,6 +13,7 @@ add_library(viewer_game_blur STATIC
     AddOns.hpp
     Animation.cpp
     Animation.hpp
+    AnimationUse.cpp
     AudioEntity.cpp
     AudioEntity.hpp
     BafBank.cpp
@@ -69,6 +70,8 @@ add_library(viewer_game_blur STATIC
     PakChange.cpp
     PakWriter.cpp
     PakWriter.hpp
+    ParticleMesh.cpp
+    ParticleMesh.hpp
     SceneStream.cpp
     SceneStream.hpp
     SoundGraphs.cpp
@@ -77,6 +80,8 @@ add_library(viewer_game_blur STATIC
     TrackModel.hpp
     TrackRoad.cpp
     TrackRoad.hpp
+    UiFontSheets.cpp
+    UiFontSheets.hpp
     UiFontTable.cpp
     UiFontTable.hpp
     UiLayout.cpp

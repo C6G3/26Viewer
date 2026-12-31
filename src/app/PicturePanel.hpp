@@ -77,8 +77,8 @@ public:
     [[nodiscard]] StyleField& style() const noexcept { return *m_style; }
 
 signals:
-    /// The add-on has the new one. The file with the first one is at `kept`.
-    void saved(const std::filesystem::path& kept);
+    /// The add-on has the new one.
+    void saved();
 
 private:
     void take();

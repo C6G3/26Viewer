@@ -1,6 +1,9 @@
 #include "VideoView.hpp"
 
+#include "../BusyOverlay.hpp"
 #include "../Icons.hpp"
+#include "../SeekSlider.hpp"
+#include "../Steady.hpp"
 
 #include <QAudioOutput>
 #include <QBuffer>
@@ -33,7 +36,7 @@ QString timeText(qint64 ms)
 VideoView::VideoView(QWidget* parent)
     : QWidget(parent), m_player(new QMediaPlayer(this)), m_audio(new QAudioOutput(this)),
       m_video(new QVideoWidget(this)), m_cover(new QLabel(this)), m_title(new QLabel(this)), m_info(new QLabel(this)), m_play(new QToolButton(this)),
-      m_stop(new QToolButton(this)), m_position(new QSlider(Qt::Horizontal, this)), m_time(new QLabel(this)),
+      m_stop(new QToolButton(this)), m_position(new SeekSlider(this)), m_time(new QLabel(this)),
       m_tracks(new QComboBox(this)), m_volume(new QSlider(Qt::Horizontal, this))
 {
     m_player->setAudioOutput(m_audio);
@@ -53,6 +56,8 @@ VideoView::VideoView(QWidget* parent)
     m_stop->setAutoRaise(true);
     m_tracks->setToolTip(tr("Audio track"));
     m_tracks->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_position->setSingleStep(5'000); // milliseconds, for the keys
+    m_position->setPageStep(30'000);
     m_volume->setRange(0, 100);
     m_volume->setValue(QSettings().value("preview/volume", 80).toInt());
     m_volume->setFixedWidth(90);
@@ -62,11 +67,13 @@ VideoView::VideoView(QWidget* parent)
 
     auto* top = new QHBoxLayout;
     top->setContentsMargins(8, 4, 8, 4);
+    top->setSpacing(6);
     top->addWidget(m_info, 1);
     top->addWidget(m_tracks);
 
     auto* controls = new QHBoxLayout;
     controls->setContentsMargins(8, 4, 8, 6);
+    controls->setSpacing(6);
     controls->addWidget(m_play);
     controls->addWidget(m_stop);
     controls->addWidget(m_position, 1);
@@ -90,6 +97,14 @@ VideoView::VideoView(QWidget* parent)
     m_title->hide();
     layout->addLayout(controls);
 
+    auto* busy = new BusyOverlay(this, BusyOverlay::Kind::Popup);
+    connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [busy](QMediaPlayer::MediaStatus status) {
+        if (status == QMediaPlayer::LoadingMedia)
+            busy->start(tr("Loading…"));
+        else
+            busy->stop();
+    });
+
     connect(m_play, &QToolButton::clicked, this, [this] {
         m_player->playbackState() == QMediaPlayer::PlayingState ? m_player->pause() : m_player->play();
     });
@@ -110,6 +125,7 @@ VideoView::VideoView(QWidget* parent)
         updateTime();
     });
     connect(m_position, &QSlider::sliderMoved, m_player, [this](int ms) { m_player->setPosition(ms); });
+    connect(m_position, &SeekSlider::sought, m_player, [this](int ms) { m_player->setPosition(ms); });
     connect(m_player, &QMediaPlayer::tracksChanged, this, &VideoView::updateTracks);
     connect(m_player, &QMediaPlayer::metaDataChanged, this, &VideoView::updateTracks);
     connect(m_player, &QMediaPlayer::metaDataChanged, this, &VideoView::updateSong);
@@ -219,7 +235,7 @@ void VideoView::updateTracks()
 
 void VideoView::updateTime()
 {
-    m_time->setText(timeText(m_player->position()) + QStringLiteral(" / ") + timeText(m_player->duration()));
+    setSteadyText(m_time, timeText(m_player->position()) + QStringLiteral(" / ") + timeText(m_player->duration()));
 }
 
 } // namespace viewer::app

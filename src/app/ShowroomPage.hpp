@@ -14,6 +14,8 @@ class QComboBox;
 
 namespace viewer::app {
 
+class BackupBanner;
+
 /// Addon Tools > Showroom: what one sees and hears of an add-on when it is chosen in the game. The add-on is chosen once, and
 /// everything on the page is about it.
 class ShowroomPage : public QWidget {
@@ -31,22 +33,31 @@ public:
     [[nodiscard]] StyleField& style() const noexcept { return m_picture->style(); }
 
 signals:
-    /// The add-on at `path` has changed, as `what` says. The file with what it had first is at `kept`, if that was kept.
-    void saved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept);
+    /// The add-on at `path` has changed, as `what` says.
+    void saved(const std::filesystem::path& path, const QString& what);
+    /// There is a backup of the add-on now.
+    void backedUp();
 
 protected:
     void showEvent(QShowEvent* event) override;
 
 private:
+    void showList(const std::vector<AddOn>& own, const std::vector<AddOn>& elsewhere);
+    int rowOf(const std::filesystem::path& place) const;
     void chooseFolder();
     void chooseFile();
+    /// Says whether the add-on has a backup.
+    void updateBanner();
+    void backUp();
 
     const AddOnTools* m_tools = nullptr;
     std::filesystem::path m_install, m_place;
     bool m_isOpen = false;
     std::vector<std::filesystem::path> m_elsewhere; ///< Those from other places that were chosen here.
+    int m_round = 0;                                ///< Counts how often the list is read.
 
     QComboBox* m_list;
+    BackupBanner* m_banner;
     PicturePanel* m_picture;
     SoundPanel* m_sound;
 };

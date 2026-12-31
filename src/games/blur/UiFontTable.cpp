@@ -5,7 +5,7 @@
 //     u32 atlas width, u32 atlas height, u32 slots, u32 line height, u32 0, u32 ?,
 //     f32 1, f32 1
 //     slots x 28 bytes: u32 character (0: unused slot, or the first: the fallback),
-//       f32 u0, v0, u1, v1 (the character's rectangle in the atlas, 0..1),
+//       f32 u0, v0, u1, v1 (the character's rectangle in the atlas, 0..1, see sheetUnits()),
 //       i16 x offset, i16 width in pixels, i16 advance, u16 0
 //     u32 pairs, pairs x (u16 left, u16 right, i8 kerning, u8 unused)
 // The game's table reads to its last byte (3 fonts).
@@ -42,13 +42,29 @@ std::string describe(char32_t c)
 /// An editable value of the text.
 struct FontSlot {
     std::size_t offset;
-    char kind;              ///< 's' name (128 bytes), 'U' u32, 'x' 'y' 'w' 'h' atlas pixels, 'i' i16, 'k' i8
-    std::uint32_t size = 0; ///< Atlas width (x, w) or height (y, h).
+    char kind;      ///< 's' name (128 bytes), 'U' u32, 'x' 'y' 'w' 'h' atlas pixels, 'i' i16, 'k' i8
+    float size = 0; ///< Atlas width (x, w) or height (y, h), as in SheetUnits.
 };
 
 Result<std::string> decompileFonts(ByteSpan d, std::vector<FontSlot>* edits);
 
 } // namespace
+
+SheetUnits sheetUnits(ByteSpan slots, std::uint32_t width, std::uint32_t height)
+{
+    // With the right ones, all of them are whole pixels.
+    const auto unit = [&](std::size_t field, std::uint32_t size) {
+        float whole = 0, less = 0;
+        for (std::size_t at = 0; at + 28 <= slots.size(); at += 28)
+            for (const std::size_t end : {field, field + 8}) {
+                const float part = loadScalar<float>(slots, at + end), a = part * static_cast<float>(size), b = part * static_cast<float>(size - 1);
+                whole += std::abs(a - std::round(a));
+                less += std::abs(b - std::round(b));
+            }
+        return static_cast<float>(size > 1 && less < whole ? size - 1 : size);
+    };
+    return {unit(4, width), unit(8, height)};
+}
 
 bool UiFontTableDecompiler::canDecompile(std::string_view extension, ByteSpan data) const
 {
@@ -65,7 +81,7 @@ namespace {
 
 Result<std::string> decompileFonts(ByteSpan d, std::vector<FontSlot>* edits)
 {
-    const auto editable = [&](std::string value, std::size_t offset, char kind, std::uint32_t size = 0) {
+    const auto editable = [&](std::string value, std::size_t offset, char kind, float size = 0) {
         if (!edits)
             return value;
         edits->push_back({offset, kind, size});
@@ -92,6 +108,7 @@ Result<std::string> decompileFonts(ByteSpan d, std::vector<FontSlot>* edits)
                            editable(quotedText(name), p - 292, 's'), editable(quotedText(texture), p - 292 + 132, 's'),
                            width, height, editable(std::to_string(line), p - 292 + 272, 'U'));
         out += "    //  char      atlas x  y    w   h     x_offset  width  advance\n";
+        const SheetUnits units = sheetUnits(d.subspan(p, std::size_t{slots} * 28), width, height);
         std::size_t used = 0;
         for (std::uint32_t i = 0; i < slots; ++i, p += 28) {
             const char32_t c = loadScalar<std::uint32_t>(d, p);
@@ -100,16 +117,16 @@ Result<std::string> decompileFonts(ByteSpan d, std::vector<FontSlot>* edits)
             if (c == 0 && i > 0)
                 continue; // an unused slot
             ++used;
-            const auto px = [](float t, std::uint32_t size) { return static_cast<long>(std::lround(t * static_cast<float>(size))); };
-            const auto number = [&](long v, std::size_t width4, std::size_t at, char kind, std::uint32_t size = 0) {
+            const auto px = [](float t, float size) { return static_cast<long>(std::lround(t * size)); };
+            const auto number = [&](long v, std::size_t width4, std::size_t at, char kind, float size = 0) {
                 std::string s = std::to_string(v);
                 const std::string pad(s.size() < width4 ? width4 - s.size() : 0, ' ');
                 return pad + editable(std::move(s), at, kind, size);
             };
             out += std::format("    char {} at {} {} {} {}   {}      {}   {}{}\n", describe(c),
-                               number(px(u0, width), 4, p + 4, 'x', width), number(px(v0, height), 4, p + 8, 'y', height),
-                               number(px(u1 - u0, width), 4, p + 4, 'w', width),
-                               number(px(v1 - v0, height), 3, p + 8, 'h', height),
+                               number(px(u0, units.x), 4, p + 4, 'x', units.x), number(px(v0, units.y), 4, p + 8, 'y', units.y),
+                               number(px(u1 - u0, units.x), 4, p + 4, 'w', units.x),
+                               number(px(v1 - v0, units.y), 3, p + 8, 'h', units.y),
                                number(loadScalar<std::int16_t>(d, p + 20), 4, p + 20, 'i'),
                                number(loadScalar<std::int16_t>(d, p + 22), 4, p + 22, 'i'),
                                number(loadScalar<std::int16_t>(d, p + 24), 4, p + 24, 'i'), i == 0 ? "   // fallback" : "");
@@ -178,10 +195,10 @@ Result<ByteBuffer> UiFontTableDecompiler::recompile(ByteSpan original, std::stri
             storeScalar(out, slot.offset, static_cast<std::int8_t>(*v));
             break;
         default: { // atlas pixels: x/y move the rectangle, w/h resize it
-            if (!v || *v < 0 || *v > slot.size)
-                return range(0, slot.size);
+            if (const auto most = static_cast<long long>(slot.size); !v || *v < 0 || *v > most)
+                return range(0, most);
             const float start = loadScalar<float>(out, slot.offset), end = loadScalar<float>(out, slot.offset + 8);
-            const float value = static_cast<float>(*v) / static_cast<float>(slot.size);
+            const float value = static_cast<float>(*v) / slot.size;
             if (slot.kind == 'x' || slot.kind == 'y') {
                 storeScalar(out, slot.offset, value);
                 storeScalar(out, slot.offset + 8, value + (end - start));

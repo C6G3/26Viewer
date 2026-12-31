@@ -1,5 +1,6 @@
 #include "Reflections.hpp"
 
+#include "Background.hpp"
 #include "QtConvert.hpp"
 
 #include <QFileDialog>
@@ -63,13 +64,20 @@ std::optional<Reflections> chooseReflections(QWidget* button, const Reflections&
     const QAction* const chosen = menu.exec(button->mapToGlobal(QPoint(0, button->height())));
     if (!chosen)
         return std::nullopt;
-    if (chosen != picture)
-        return chosen->data().toString();
+    // They take a moment to become reflections, and a large picture seconds.
+    const auto load = [button](const Reflections& one) {
+        return runBusy<Result<std::shared_ptr<const Environment>>>(button->window(), ReflectionsField::tr("Loading the reflections…"), [one] { return loadReflections(one); });
+    };
+    if (chosen != picture) {
+        const Reflections known = chosen->data().toString();
+        static_cast<void>(load(known));
+        return known;
+    }
     const QString file = QFileDialog::getOpenFileName(button->window(), ReflectionsField::tr("What the Model Mirrors"), QFileInfo(current).path(),
                                                       ReflectionsField::tr("Panoramas and mirror balls (*.hdr *.png *.jpg *.jpeg *.dds)"));
     if (file.isEmpty())
         return std::nullopt;
-    if (const auto loaded = loadReflections(file); !loaded) {
+    if (const auto loaded = load(file); !loaded) {
         QMessageBox::warning(button->window(), ReflectionsField::tr("Reflections"),
                              ReflectionsField::tr("“%1” can't be used: %2").arg(QFileInfo(file).fileName(), toQString(loaded.error().message)));
         return std::nullopt;

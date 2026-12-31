@@ -53,6 +53,8 @@ AppSettings AppSettings::load()
     s.packedPreviewMB = readInt(settings, "preview/packedLimitMB", s.packedPreviewMB, 16, 4096);
     s.looseReadMB = readInt(settings, "preview/looseReadMB", s.looseReadMB, 1, 4096);
     s.textMB = readInt(settings, "preview/textMB", s.textMB, 1, 256);
+    s.backupReminder = settings.value("edit/backupReminder", s.backupReminder).toBool();
+    s.editModeQuestion = settings.value("edit/askForEditMode", s.editModeQuestion).toBool();
     return s;
 }
 
@@ -65,6 +67,8 @@ void AppSettings::save() const
     settings.setValue("preview/packedLimitMB", packedPreviewMB);
     settings.setValue("preview/looseReadMB", looseReadMB);
     settings.setValue("preview/textMB", textMB);
+    settings.setValue("edit/backupReminder", backupReminder);
+    settings.setValue("edit/askForEditMode", editModeQuestion);
 }
 
 QString AppSettings::startFolder()
@@ -90,7 +94,9 @@ SettingsDialog::SettingsDialog(ThemeManager& theme, QWidget* parent)
                                  "message instead (Extract still works)."))),
       m_looseRead(spinBox(this, 1, 4096, tr(" MB"),
                           tr("Loose files bigger than this are previewed and shown in Hex from their start."))),
-      m_text(spinBox(this, 1, 256, tr(" MB"), tr("Longer text files show their beginning.")))
+      m_text(spinBox(this, 1, 256, tr(" MB"), tr("Longer text files show their beginning."))),
+      m_backupReminder(new QCheckBox(tr("Remind me when a file that I change has no backup"), this)),
+      m_editModeQuestion(new QCheckBox(tr("Ask before Edit Mode turns on"), this))
 {
     setWindowTitle(tr("Settings"));
 
@@ -126,6 +132,13 @@ SettingsDialog::SettingsDialog(ThemeManager& theme, QWidget* parent)
     previewForm->addRow(tr("Read loose files up to:"), m_looseRead);
     previewForm->addRow(tr("Show text up to:"), m_text);
 
+    // Edit Mode
+    m_backupReminder->setToolTip(tr("Before a change in a file without a backup, 26Viewer says so. The red banner is there in any case."));
+    auto* editing = new QGroupBox(tr("Edit Mode"), this);
+    auto* editingForm = new QFormLayout(editing);
+    editingForm->addRow(m_editModeQuestion);
+    editingForm->addRow(m_backupReminder);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel
                                              | QDialogButtonBox::RestoreDefaults,
                                          this);
@@ -133,6 +146,7 @@ SettingsDialog::SettingsDialog(ThemeManager& theme, QWidget* parent)
     layout->addWidget(general);
     layout->addWidget(extract);
     layout->addWidget(previews);
+    layout->addWidget(editing);
     layout->addStretch(1);
     layout->addWidget(buttons);
 
@@ -167,6 +181,8 @@ void SettingsDialog::fill(const AppSettings& s)
     m_packedPreview->setValue(s.packedPreviewMB);
     m_looseRead->setValue(s.looseReadMB);
     m_text->setValue(s.textMB);
+    m_backupReminder->setChecked(s.backupReminder);
+    m_editModeQuestion->setChecked(s.editModeQuestion);
 }
 
 void SettingsDialog::restoreDefaults()
@@ -184,6 +200,8 @@ void SettingsDialog::accept()
     s.packedPreviewMB = m_packedPreview->value();
     s.looseReadMB = m_looseRead->value();
     s.textMB = m_text->value();
+    s.backupReminder = m_backupReminder->isChecked();
+    s.editModeQuestion = m_editModeQuestion->isChecked();
     s.save();
     QSettings().setValue("session/reopenOnStartup", m_reopen->isChecked());
     m_theme.setMode(static_cast<ThemeManager::Mode>(m_themeBox->currentIndex()));

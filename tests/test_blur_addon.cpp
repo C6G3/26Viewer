@@ -59,7 +59,7 @@ PakSource source(std::string path, ByteBuffer data)
 
 /// A folder for one test, gone afterwards.
 struct Folder {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("26viewer-addon-{}", std::rand());
+    std::filesystem::path path = test::tempPath(std::format("addon_{}", std::rand()));
     Folder() { std::filesystem::create_directories(path); }
     ~Folder()
     {
@@ -752,8 +752,15 @@ TEST_CASE("A new add-on car starts as one of the game's")
         INFO(file);
         CHECK(std::filesystem::file_size(made->path / file) > 50);
     }
-    CHECK(readText(made->path / "BlurAddOns.ini").contains("StandIn=Dodge_ViperACR_Stock\r\n"));
-    CHECK(readText(made->path / "README.txt").contains("made from the game's Dodge Viper ACR with 26Viewer"));
+    const std::string settings = readText(made->path / "BlurAddOns.ini");
+    CHECK(settings.contains("StandIn=Dodge_ViperACR_Stock\r\n"));
+    CHECK(settings.contains("\r\nId=\r\n")); // (then its name is that of its folder)
+    const std::string about = readText(made->path / "README.txt");
+    CHECK(about.contains("26Viewer made it from the game's Dodge Viper ACR."));
+    CHECK(about.contains("my_car handling.bin:"));
+    CHECK_FALSE(about.contains('{')); // every place in the text has got what belongs there
+    for (const char* text : {"audio/README.txt", "lua/README.txt", "animations/README.txt", "BlurCef.ini"})
+        CHECK_FALSE(readText(made->path / text).contains("{key}"));
     for (const char* ini : {"BlurTriggers.ini", "BlurCef.ini"}) // nothing in them counts yet
         for (const auto line : std::views::split(readText(made->path / ini), '\n'))
             CHECK((std::string_view(line).size() <= 1 || std::string_view(line).starts_with(';')));
@@ -831,7 +838,9 @@ TEST_CASE("A new add-on car starts as another add-on")
     const std::string glow = pictures.at(0).name, mirror = pictures.at(1).name;
     REQUIRE_FALSE((glow.empty() || mirror.empty() || mirror == glow));
     const std::string standIn = readText(first->path / "BlurAddOns.ini");
-    writeText(first->path / "BlurAddOns.ini", standIn + "\r\n[Mirror Left]\r\nTexture=" + mirror + "\r\nLook=-15 0\r\n");
+    REQUIRE(standIn.contains("\r\nId=\r\n"));
+    const std::string named = std::string(standIn).replace(standIn.find("\r\nId=\r\n"), 7, "\r\n id = first \r\n");
+    writeText(first->path / "BlurAddOns.ini", named + "\r\n[Mirror Left]\r\nTexture=" + mirror + "\r\nLook=-15 0\r\n");
     writeText(first->path / "BlurCef.ini", "[Screen Dash]\r\n; Texture=nothing\r\n Texture = " + glow + " \r\nPage=dash.html\r\n");
     writeText(first->path / "lua/horn.lua", "-- my_car\r\n");
     std::filesystem::rename(first->path / "my_car look.bin", first->path / "colours.bin");
@@ -879,9 +888,10 @@ TEST_CASE("A new add-on car starts as another add-on")
     const std::string settings = readText(made->path / "BlurCef.ini");
     CHECK(settings == "[Screen Dash]\r\n; Texture=nothing\r\n Texture = second_car_" + glow + " \r\nPage=dash.html\r\n");
     CHECK(readText(made->path / "BlurAddOns.ini").ends_with("\r\n[Mirror Left]\r\nTexture=second_car_" + mirror + "\r\nLook=-15 0\r\n"));
-    const auto named = ModelDecoder().decode(now.files.at("models/vehicles/second_car.model"))->textures;
-    CHECK(named.at(0).name == "second_car_" + glow);
-    CHECK(named.at(1).name == "second_car_" + mirror);
+    CHECK(readText(made->path / "BlurAddOns.ini").contains("\r\n id =\r\n")); // the name in the shared files is the first one's
+    const auto pictured = ModelDecoder().decode(now.files.at("models/vehicles/second_car.model"))->textures;
+    CHECK(pictured.at(0).name == "second_car_" + glow);
+    CHECK(pictured.at(1).name == "second_car_" + mirror);
     // The list of files explains the new names, in the same columns.
     const std::string readme = readText(made->path / "README.txt");
     CHECK(readme.starts_with("Second Car\r\n"));
@@ -1073,9 +1083,8 @@ TEST_CASE("The picture of an add-on is taken again")
         const Image outline = (*portrait)->take({.paint = colour, .kind = PortraitKind::Silhouette});
         CHECK(std::ranges::equal(std::span(outline.rgba).first(3), std::span(outline.rgba).last(4).first(3)));
         CHECK(outline.rgba[(std::size_t{256} * outline.width + 256) * 4 + 3] == 255);
-        const auto kept = (*portrait)->save(taken);
-        if (!kept)
-            FAIL(kept.error().message);
+        if (const auto done = (*portrait)->save(taken); !done)
+            FAIL(done.error().message);
         CHECK(apart((*portrait)->now(), taken) <= 1);
 
         const auto again = tools.portrait(installed(), addOn);
@@ -1090,19 +1099,15 @@ TEST_CASE("The picture of an add-on is taken again")
         // The other picture in there, the maker's badge, is the same.
         const auto badge = [](const Seen& seen) { return UiPackTextures().surfaces(seen.files.at("ui/data/my_car.bpr"), 1).value().data; };
         CHECK(badge(now) == badge(was));
-        return *kept;
     };
-    const auto first = check(place, 0x1F5FD0, before);
-    CHECK(first == folder.path / "addons/backup/My Car/ui/data/my_car.bpr");
-    CHECK(readFile(first).value() == before.files.at("ui/data/my_car.bpr"));
-    CHECK(check(place, 0xD01F1F, Seen(place)) == first); // the first one stays
-    CHECK(readFile(first).value() == before.files.at("ui/data/my_car.bpr"));
+    check(place, 0x1F5FD0, before);
+    check(place, 0xD01F1F, Seen(place));
+    CHECK_FALSE(std::filesystem::exists(folder.path / "addons/backup")); // a backup is only made when somebody asks for it
 
     // The same in a single file.
     REQUIRE(tools.pack(place, {folder.path / "packed", true, {}}, {}));
     const std::filesystem::path file = folder.path / "packed/My Car.pak";
-    const ByteBuffer packed = readFile(file).value();
-    CHECK(readFile(check(file, 0x1FD05F, Seen(file))).value() == packed);
+    check(file, 0x1FD05F, Seen(file));
 
     // One that shows the picture of the game's car gets one of its own.
     std::filesystem::remove(place / "ui/data/my_car.bpr");
@@ -1169,7 +1174,7 @@ TEST_CASE("An add-on gets another sound for the showroom")
 
     if (const auto saved = (*rev)->save(once); !saved)
         FAIL(saved.error().message);
-    CHECK_FALSE(std::filesystem::exists(folder.path / "addons/backup")); // (it can be made again)
+    CHECK_FALSE(std::filesystem::exists(folder.path / "addons/backup"));
     CHECK((*rev)->now().samples == once.samples);
     CHECK((*tools.rev(installed(), place))->now().samples == once.samples);
     const Seen now(place);
@@ -1178,7 +1183,8 @@ TEST_CASE("An add-on gets another sound for the showroom")
         INFO(path);
         CHECK((data == now.files.at(path)) == (path != "audio/showroom.wav" && path != "audio/README.txt"));
     }
-    CHECK(readText(place / "audio/README.txt").contains("in the showroom. Put a recording")); // (not what the old one was made of)
+    CHECK(readText(place / "audio/README.txt").contains("The engine in the showroom."));
+    CHECK_FALSE(readText(place / "audio/README.txt").contains("was made from")); // (not what the old one was made of)
 
     // The same in a single file, which can't get new files.
     REQUIRE(tools.pack(place, {folder.path / "packed", true, {}}, {}));
@@ -1404,7 +1410,7 @@ TEST_CASE("A car for Blur Map Builder becomes an add-on")
     REQUIRE(clip);
     CHECK(clip->seconds() == Approx(3.2).margin(0.05));
     CHECK(std::abs(int(clip->samples.back())) < 10);
-    CHECK_FALSE(readText(made->path / "audio/README.txt").contains("sounds like the engine")); // it has its own
+    CHECK_FALSE(readText(made->path / "audio/README.txt").contains("the sound of the engine")); // it has its own
     CHECK(std::filesystem::exists(made->path / (key + " sound wiring.bin")));
 
     // The body, on the wheels of the other car.

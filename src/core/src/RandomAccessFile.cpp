@@ -128,8 +128,10 @@ Result<void> writeFile(const std::filesystem::path& path, ByteSpan data)
         return fail(ErrorCode::Io, "cannot create '{}'", displayPath(path));
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     out.close(); // the last piece is written here: a full disk only shows now
-    if (!out)
+    if (!out) {
+        std::filesystem::remove(path, ec); // half a file is of no use
         return fail(ErrorCode::Io, "write failed for '{}' (is the disk full?)", displayPath(path));
+    }
     return {};
 }
 
@@ -146,16 +148,32 @@ std::filesystem::path nameForNew(const std::filesystem::path& path)
 
 } // namespace
 
-Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path)
+std::error_code moveTo(const std::filesystem::path& from, const std::filesystem::path& to)
 {
     std::error_code ec;
 #ifdef _WIN32
-    // Unlike a rename, this works while the old file is open here, and keeps its rights and its day of birth.
+    constexpr DWORD kBusy[] = {ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED};
     constexpr DWORD kLenient = REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS;
-    if (::ReplaceFileW(path.c_str(), fresh.c_str(), nullptr, kLenient, nullptr, nullptr))
-        return {};
+    for (int tries = 0; tries < 25; ++tries) {
+        if (tries > 0)
+            ::Sleep(80);
+        // Unlike a rename, the first works while the old file is open here, and keeps its rights and its day of birth.
+        if (::ReplaceFileW(to.c_str(), from.c_str(), nullptr, kLenient, nullptr, nullptr) || ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return {};
+        const DWORD error = ::GetLastError();
+        ec = std::error_code(static_cast<int>(error), std::system_category());
+        if (std::ranges::find(kBusy, error) == std::end(kBusy))
+            break;
+    }
+#else
+    std::filesystem::rename(from, to, ec);
 #endif
-    std::filesystem::rename(fresh, path, ec);
+    return ec;
+}
+
+Result<void> takePlace(const std::filesystem::path& fresh, const std::filesystem::path& path)
+{
+    std::error_code ec = moveTo(fresh, path);
     if (!ec)
         return {};
     const std::string why = ec.message();
@@ -284,7 +302,7 @@ Result<std::filesystem::path> ensureBackup(const std::filesystem::path& file, co
     temp += ".tmp";
     fs::copy_file(file, temp, fs::copy_options::overwrite_existing, ec);
     if (!ec)
-        fs::rename(temp, backup, ec);
+        ec = moveTo(temp, backup);
     if (ec) {
         const std::string why = ec.message();
         fs::remove(temp, ec);

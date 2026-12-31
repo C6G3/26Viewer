@@ -1,6 +1,7 @@
 #pragma once
 
 #include "viewer/core/Archive.hpp"
+#include "viewer/core/Hash.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 
 #include <array>
@@ -8,6 +9,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,7 @@ public:
     /// docs/formats/blur.md, "Writing".) The same files in any other folder can be changed.
     std::string lockReason() const override { return m_lock; }
     bool canReplace() const noexcept override { return m_lock.empty(); }
+    Result<ByteBuffer> readStart(std::size_t index, std::size_t count) const override;
     /// The game takes some files of its root.pak from another archive, so that a change here does nothing.
     std::string refusal(std::size_t index, ByteSpan data) const override;
     /// Writes the newly encoded data into a gap or at the end of the archive and re-points
@@ -40,6 +43,8 @@ public:
     Result<ReplaceReport> replace(std::size_t index, ByteSpan data) const override;
     /// Files and folders can come and go (not in the older version 1, which only holds the game's effects).
     bool canChange() const noexcept override { return m_lock.empty() && m_version >= 2 && m_entryStride > 0; }
+    /// Files that are stored as they are can also be changed in single places: then only those are written.
+    bool canPatch() const noexcept override { return canChange(); }
     Result<ReplaceReport> change(std::span<const ArchiveChange> changes) const override;
     std::uint64_t wastedBytes() const override;
     Result<ReplaceReport> compact() const override;
@@ -80,11 +85,26 @@ private:
     class Room;
     struct Contents;
     [[nodiscard]] Room usedRoom() const;
+    /// The names and the table of files in `file`, in short. Whatever is changed shows in there, also other contents of a file: they lie in another place
+    /// and have another date.
+    [[nodiscard]] Result<hash::Sha1Digest> digestOfHead(const RandomAccessFile& file) const;
+    /// An error when the archive on the disk isn't the one any more that was opened. This object only knows where that one had its gaps: what it writes
+    /// could land in the middle of what another change has just put there.
+    [[nodiscard]] Result<void> checkUnchanged() const;
     /// Where the table of files ends.
     [[nodiscard]] std::uint64_t headSize() const noexcept { return m_tableOffset + 8 + std::uint64_t{m_records} * m_entryStride; }
     /// A file the way it lies in this archive, unless its files are stored as they are.
     Result<ByteBuffer> encode(ByteSpan data) const;
     Result<std::uint64_t> store(std::ostream& out, Room& room, ByteSpan data, std::span<std::byte> record) const;
+    /// Where the next file begins behind the data of entry `index`, or the end of the numbers when it is the last one. Nothing when another entry has the
+    /// same data.
+    [[nodiscard]] std::optional<std::uint64_t> roomBehind(std::size_t index) const;
+    /// contentHash() of entry `index` with `patch` in it: only the blocks in which something changes are read.
+    [[nodiscard]] Result<std::uint32_t> patchedHash(std::size_t index, const FilePatch& patch) const;
+    /// Changes entry `index` where it lies: what comes behind its old end at once, and what changes in the old data goes into `last`, for when all else is
+    /// written. Nothing when it can't stay there.
+    Result<bool> patchInPlace(std::ostream& out, Room& room, std::size_t index, const FilePatch& patch, std::span<std::byte> record,
+                              std::vector<FilePatch::Piece>& last) const;
     Result<void> copyData(std::ostream& out, std::uint64_t from, std::uint64_t to, std::uint64_t size) const;
     Result<void> write(const std::function<Result<void>(std::fstream&)>& job) const;
     Result<void> apply(Contents& contents, const ArchiveChange& change) const;
@@ -93,6 +113,7 @@ private:
     void warnOfSignature(ReplaceReport& report) const;
 
     std::unique_ptr<RandomAccessFile> m_file;
+    hash::Sha1Digest m_head{}; ///< digestOfHead() when it was opened.
     std::vector<ArchiveEntry> m_entries;
     std::vector<Slot> m_slots;
 

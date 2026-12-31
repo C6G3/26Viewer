@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,10 +49,19 @@ struct Animation {
         std::vector<std::array<float, 4>> values; ///< Quaternion, or x, y, z (and 0).
     };
 
+    /// Something that isn't a movement of a bone: how far a camera is zoomed in, the colour of a material.
+    struct Value {
+        std::string bone;                         ///< What it belongs to: "camera.fov"
+        int size = 1;                             ///< How many numbers it has, up to 4.
+        std::vector<float> frames;                ///< As in a channel.
+        std::vector<std::array<float, 4>> values;
+    };
+
     std::uint32_t frameCount = 1; ///< Frames 0 .. frameCount - 1.
     float fps = 30.0f;
     std::vector<std::string> bones; ///< Bones the file was made for.
     std::vector<Channel> channels;
+    std::vector<Value> values;
     std::vector<std::string> notes; ///< Shown to the user (parts not decoded...).
 
     [[nodiscard]] float duration() const noexcept { return fps > 0 ? static_cast<float>(frameCount - 1) / fps : 0.0f; }
@@ -68,6 +78,13 @@ public:
     [[nodiscard]] virtual Result<Skeleton> decode(ByteSpan data) const = 0;
 };
 
+struct DecompileContext;
+
+/// A line that somebody writes somewhere to use a file: what it is for, and the line itself.
+struct UseLine {
+    std::string what, text;
+};
+
 /// Reads an animation file.
 class AnimationDecoder {
 public:
@@ -77,9 +94,30 @@ public:
     [[nodiscard]] virtual std::string_view extension() const noexcept = 0;
     [[nodiscard]] virtual bool canDecode(std::string_view extension, ByteSpan data) const = 0;
     [[nodiscard]] virtual Result<Animation> decode(ByteSpan data) const = 0;
+    /// What +x, -x, +y, -y, +z and -z are in the game: "right", "left"...
+    [[nodiscard]] virtual std::array<std::string_view, 6> directions() const { return {"x", "-x", "y", "-y", "z", "-z"}; }
+    /// How the file at `path` ("addons/car.pak/animations/roof.cycle") is used.
+    [[nodiscard]] virtual std::vector<UseLine> uses(std::string_view /*path*/, const DecompileContext& /*context*/) const { return {}; }
 };
 
 namespace anim {
+
+/// What one part does in an animation, for somebody who wants to use it. All of it is seen from what the part hangs on.
+struct PartMotion {
+    std::string part;
+    float degrees = 0;                         ///< The most it turns away from how it is at the beginning; more than 360 for one that spins.
+    std::array<float, 3> axis{};               ///< In this direction lies the line it turns around, length 1. Zeros: it turns around several.
+    std::optional<std::array<float, 3>> hinge; ///< A point of that line, when it moves only because it turns around it.
+    float metres = 0;                          ///< The farthest it gets from where it is at the beginning…
+    std::array<float, 3> way{};                ///< …and the way there.
+    std::array<float, 3> scale{1, 1, 1};       ///< Its size when that differs most from the one at the beginning, which is 1.
+    float from = 0, to = 0;                    ///< Between these seconds something happens.
+    bool returns = true;                       ///< At the end it is as it was at the beginning.
+
+    [[nodiscard]] bool isStill() const noexcept { return degrees == 0 && metres == 0 && scale == std::array<float, 3>{1, 1, 1}; }
+};
+/// Of all bones, in the order of the file.
+[[nodiscard]] std::vector<PartMotion> motionsOf(const Animation& animation);
 
 /// Rotation matrix of a unit quaternion, for row vectors (p' = p * R).
 [[nodiscard]] Matrix43 toMatrix(const Transform& t) noexcept;

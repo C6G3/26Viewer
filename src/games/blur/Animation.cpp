@@ -125,7 +125,8 @@ struct Track {
     unsigned list = 0;            ///< 3..8
     std::size_t size = 0;         ///< Bytes per value.
     std::array<float, 6> range{}; ///< Lists 7 and 8: minimum x y z, size x y z.
-    std::optional<Animation::Channel> channel; ///< Null: not a bone transform (still read).
+    std::optional<Animation::Channel> channel; ///< Null: not a movement of a bone.
+    std::optional<Animation::Value> other;     ///< What it is then.
 
     [[nodiscard]] std::array<float, 4> value(const Bytes& b, std::size_t at) const
     {
@@ -150,12 +151,16 @@ struct Track {
     }
     void add(float frame, const std::array<float, 4>& v)
     {
-        if (!channel)
-            return;
-        if (!channel->frames.empty() && channel->frames.back() >= frame) // a block's start repeats the frame before
-            return;
-        channel->frames.push_back(frame);
-        channel->values.push_back(v);
+        const auto put = [&](auto& into) {
+            if (!into.frames.empty() && into.frames.back() >= frame) // a block's start repeats the frame before
+                return;
+            into.frames.push_back(frame);
+            into.values.push_back(v);
+        };
+        if (channel)
+            put(*channel);
+        else if (other)
+            put(*other);
     }
 };
 
@@ -251,6 +256,19 @@ Result<Animation> CycleDecoder::decode(ByteSpan data) const
         ch.kind = static_cast<Animation::Kind>(kind);
         return ch;
     };
+    const auto other = [&](std::uint16_t id, int size) -> std::optional<Animation::Value> {
+        const std::size_t bone = id >> 6;
+        if (bone >= anim.bones.size() || (id & 63) <= 2)
+            return std::nullopt;
+        return Animation::Value{.bone = anim.bones[bone], .size = size, .frames = {}, .values = {}};
+    };
+    const auto keepStill = [&](std::uint16_t id, int size, const std::array<float, 4>& value) {
+        if (auto still = other(id, size)) {
+            still->frames = {0.0f};
+            still->values = {value};
+            anim.values.push_back(std::move(*still));
+        }
+    };
 
     // Constant values: the ranges of lists 7 and 8, then lists 0, 1 and 2.
     if (!b.has(p, 4))
@@ -274,9 +292,13 @@ Result<Animation> CycleDecoder::decode(ByteSpan data) const
             ch->values = {{b.f32(q), b.f32(q + 4), b.f32(q + 8), 0.0f}};
             anim.channels.push_back(std::move(*ch));
         }
+        keepStill(id, 3, {b.f32(q), b.f32(q + 4), b.f32(q + 8), 0.0f});
         q += 12;
     }
-    q += 4 * std::size_t{counts[1]};
+    for (const std::uint16_t id : lists[1]) {
+        keepStill(id, 1, {b.f32(q), 0.0f, 0.0f, 0.0f});
+        q += 4;
+    }
     for (const std::uint16_t id : lists[2]) {
         if (auto ch = channel(id)) {
             ch->frames = {0.0f};
@@ -301,6 +323,7 @@ Result<Animation> CycleDecoder::decode(ByteSpan data) const
             if (l >= 7 && nextRange < ranges.size())
                 t.range = ranges[nextRange++];
             t.channel = channel(id);
+            t.other = other(id, l == 5 ? 1 : l == 4 || l == 6 ? 4 : 3);
             tracks.push_back(std::move(t));
         }
     std::size_t valueBytes = 0;
@@ -356,6 +379,8 @@ Result<Animation> CycleDecoder::decode(ByteSpan data) const
     for (Track& t : tracks)
         if (t.channel && !t.channel->values.empty())
             anim.channels.push_back(std::move(*t.channel));
+        else if (t.other && !t.other->values.empty())
+            anim.values.push_back(std::move(*t.other));
     return anim;
 }
 

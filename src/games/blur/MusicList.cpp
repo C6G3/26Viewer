@@ -11,7 +11,9 @@
 #include <charconv>
 #include <format>
 #include <map>
+#include <ranges>
 #include <set>
+#include <utility>
 
 namespace viewer::games::blur {
 
@@ -34,6 +36,7 @@ constexpr std::uint32_t kStart = 0; ///< Messages to something that plays.
 constexpr std::uint32_t kStop = 1;
 
 constexpr std::uint32_t kScript = 0xBD; ///< Types of components.
+constexpr std::uint32_t kVariable = 0x14;
 constexpr std::uint32_t kSelector = 0x21;
 constexpr std::uint32_t kStereoOneShot = 0x3C;
 constexpr std::size_t kHeader = 0x18;
@@ -154,63 +157,195 @@ std::optional<Script> blockAt(const Script& script, std::size_t start)
     return std::nullopt;
 }
 
-/// Takes a script with a case for each of `songs` to one with a case more. Nothing if the cases don't follow a rule that says what
-/// the next one looks like.
-class NextCase {
+/// The cases that a script has for the songs, one for each: they can get one more, or lose the last one. Nothing comes back when they
+/// don't follow a rule that says what another one looks like.
+class SongCases {
 public:
-    NextCase(const std::vector<std::size_t>& songs, std::size_t fresh) : m_songs(songs), m_fresh(fresh) {}
+    explicit SongCases(const std::vector<std::size_t>& songs) : m_songs(songs) {}
 
-    std::optional<Script> extend(const Script& script) const
+    /// With one more, for the component `fresh`.
+    [[nodiscard]] std::optional<Script> longer(const Script& script, std::size_t fresh) const
     {
         const std::size_t count = m_songs.size();
         Script out = script;
-        const std::vector<Choice> choices = choicesOf(script, count);
-        // Its cases, and then the new one behind everything else.
-        std::vector<std::vector<Script>> blocks;
+        const auto choices = read(script);
+        if (!choices)
+            return std::nullopt;
+        std::vector<Script> added; // what the new one is, for each choice
+        for (const Cases& one : *choices) {
+            Script last = one.blocks.back();
+            for (std::size_t i = 0; i < last.size(); ++i) {
+                if (one.rules[i] == Rule::Song)
+                    last[i].words[0] = componentWord(fresh);
+                else if (one.rules[i] == Rule::Counted)
+                    last[i].words[0] = numberWord(last[i].number() + 1.0f);
+                else if (one.rules[i] == Rule::Next) // the one before it leads here now, and this one to the first
+                    out[one.start(script, count - 1) + i].words[0] = numberWord(static_cast<float>(count));
+            }
+            added.push_back(std::move(last));
+        }
+        std::vector<std::size_t> starts; // behind everything else
+        for (const Script& block : added) {
+            starts.push_back(out.size());
+            out.append_range(block);
+        }
+        // The lines that lead there, the last choice first: so the places of the others stay right.
+        for (std::size_t c = choices->size(); c-- > 0;) {
+            const std::size_t behind = (*choices)[c].choice.first + 2 * count;
+            Step compare = script[behind - 2];
+            compare.words.back() = numberWord(compare.number() + 1.0f);
+            insert(out, behind, {compare, Step{.code = kJumpIfEqual, .words = {}, .target = starts[c]}});
+            for (std::size_t& start : starts)
+                start += 2; // (they all are behind it)
+        }
+        // Where every song is told to stop, the new one is as well.
+        if (const auto stops = stopsIn(out); !stops.empty())
+            insert(out, stops.back() + 1, {Step{.code = kSend, .words = {componentWord(fresh), kStop}, .target = 0}});
+        return out;
+    }
+
+    /// With one fewer: `after` are the components that play the songs from now on, and `freed` is the one that plays none any more.
+    [[nodiscard]] std::optional<Script> shorter(const Script& script, const std::vector<std::size_t>& after, std::size_t freed) const
+    {
+        const std::size_t count = m_songs.size();
+        Script out = script;
+        const auto choices = read(script);
+        if (!choices)
+            return std::nullopt;
+        std::vector<bool> isGone(script.size());
+        for (const Cases& one : *choices) {
+            for (std::size_t k = 0; k + 1 < count; ++k)
+                for (std::size_t i = 0; i < one.rules.size(); ++i) {
+                    Step& step = out[one.start(script, k) + i];
+                    if (one.rules[i] == Rule::Song)
+                        step.words[0] = componentWord(after[k]);
+                    else if (one.rules[i] == Rule::Next && k + 2 == count)
+                        step.words[0] = numberWord(0.0f); // it is the last one now, and leads to the first
+                }
+            const std::size_t line = one.choice.first + 2 * (count - 1);
+            isGone[line] = isGone[line + 1] = true;
+        }
+        for (const Cases& one : *choices) { // what the last case did, unless something else goes there
+            const std::size_t start = one.start(script, count - 1), end = start + one.rules.size();
+            const bool isUsed = (start > 0 && script[start - 1].code != kEnd && !isGone[start - 1])
+                                || std::ranges::any_of(std::views::iota(std::size_t{0}, script.size()), [&](std::size_t i) {
+                                       return script[i].isJump() && !isGone[i] && script[i].target >= start && script[i].target < end;
+                                   });
+            for (std::size_t i = start; i < end && !isUsed; ++i)
+                isGone[i] = true;
+        }
+        for (const std::size_t stop : stopsIn(script))
+            if (script[stop].component() == freed)
+                isGone[stop] = true;
+
+        std::vector<std::size_t> now; // where each step is afterwards; one that is gone: where the next one is
+        Script kept;
+        for (std::size_t i = 0; i < script.size(); ++i) {
+            now.push_back(kept.size());
+            if (isGone[i])
+                continue;
+            if (out[i].hasComponent() && out[i].component() == freed)
+                return std::nullopt; // something else is done with it
+            kept.push_back(std::move(out[i]));
+        }
+        for (Step& step : kept)
+            if (step.isJump())
+                step.target = now[step.target];
+        return kept;
+    }
+
+private:
+    /// How a step differs from case to case.
+    enum class Rule {
+        Same,
+        Song,    ///< It is sent to the song's own component.
+        Counted, ///< A number that is one more in every case.
+        Next,    ///< The number of the next song; behind the last one comes the first.
+    };
+    /// A choice between the songs, with what happens in each case.
+    struct Cases {
+        Choice choice;
+        std::vector<Script> blocks;
+        std::vector<Rule> rules; ///< One for each step of a block.
+
+        [[nodiscard]] std::size_t start(const Script& script, std::size_t k) const { return script[choice.first + 2 * k + 1].target; }
+    };
+
+    static std::uint32_t componentWord(std::size_t component) { return static_cast<std::uint32_t>(component << 16); }
+    static std::uint32_t numberWord(float number) { return std::bit_cast<std::uint32_t>(number); }
+
+    /// The choices between the songs. Nothing if one doesn't follow the rules, or if something else is done with a song than to stop it.
+    [[nodiscard]] std::optional<std::vector<Cases>> read(const Script& script) const
+    {
+        std::vector<Cases> out;
         std::set<std::size_t> known;
-        for (const Choice& choice : choices) {
-            std::vector<Script> cases;
-            for (std::size_t k = 0; k < count; ++k) {
-                const std::size_t start = script[choice.first + 2 * k + 1].target;
+        for (const Choice& choice : choicesOf(script, m_songs.size())) {
+            Cases one{choice, {}, {}};
+            for (std::size_t k = 0; k < choice.cases; ++k) {
+                const std::size_t start = one.start(script, k);
                 auto block = blockAt(script, start);
                 if (!block)
                     return std::nullopt;
                 for (std::size_t i = 0; i < block->size(); ++i)
                     known.insert(start + i);
-                cases.push_back(std::move(*block));
+                one.blocks.push_back(std::move(*block));
             }
-            auto more = follow(cases);
-            if (!more)
+            auto rules = rulesOf(one.blocks);
+            if (!rules)
                 return std::nullopt;
-            blocks.push_back(std::move(*more));
+            one.rules = std::move(*rules);
+            out.push_back(std::move(one));
         }
-        for (std::size_t i = 0; i < script.size(); ++i) // songs have no other lines than those that are understood
+        for (std::size_t i = 0; i < script.size(); ++i)
             if (script[i].hasComponent() && std::ranges::contains(m_songs, script[i].component()) && !known.contains(i)
                 && (script[i].code != kSend || script[i].words[1] != kStop))
                 return std::nullopt;
-        for (std::size_t c = 0; c < choices.size(); ++c)
-            for (std::size_t k = 0; k < count; ++k)
-                std::ranges::copy(blocks[c][k], out.begin() + static_cast<std::ptrdiff_t>(script[choices[c].first + 2 * k + 1].target));
-        std::vector<std::size_t> starts;
-        for (const auto& cases : blocks) {
-            starts.push_back(out.size());
-            out.append_range(cases.back());
-        }
-        // The lines that lead there, the last choice first: so the places of the others stay right.
-        for (std::size_t c = choices.size(); c-- > 0;) {
-            const std::size_t behind = choices[c].first + 2 * count;
-            Step compare = script[behind - 2];
-            compare.words.back() = std::bit_cast<std::uint32_t>(compare.number() + 1.0f);
-            insert(out, behind, {compare, Step{.code = kJumpIfEqual, .words = {}, .target = starts[c]}});
-            for (std::size_t& start : starts)
-                start += 2; // (they all are behind it)
-        }
-        if (!stopFresh(out))
+        std::set<std::size_t> stopped;
+        for (const std::size_t stop : stopsIn(script))
+            stopped.insert(script[stop].component());
+        if (!stopped.empty() && stopped.size() != m_songs.size())
             return std::nullopt;
         return out;
     }
 
-private:
+    [[nodiscard]] std::optional<std::vector<Rule>> rulesOf(const std::vector<Script>& blocks) const
+    {
+        std::vector<Rule> rules;
+        for (std::size_t i = 0; i < blocks[0].size(); ++i) {
+            const Step& first = blocks[0][i];
+            for (const Script& one : blocks)
+                if (one.size() != blocks[0].size() || one[i].code != first.code || one[i].words.size() != first.words.size())
+                    return std::nullopt;
+            const auto all = [&](const auto& rule) {
+                for (std::size_t k = 0; k < blocks.size(); ++k)
+                    if (!rule(blocks[k][i], k))
+                        return false;
+                return true;
+            };
+            if (all([&](const Step& step, std::size_t) { return step == first; }))
+                rules.push_back(Rule::Same);
+            else if (first.code == kSend && all([&](const Step& step, std::size_t k) { return step.component() == m_songs[k] && step.words[1] == first.words[1]; }))
+                rules.push_back(Rule::Song);
+            else if (first.code == kPush && all([&](const Step& step, std::size_t k) { return step.number() == first.number() + static_cast<float>(k); }))
+                rules.push_back(Rule::Counted);
+            else if (first.code == kPush && all([&](const Step& step, std::size_t k) { return step.number() == static_cast<float>((k + 1) % blocks.size()); }))
+                rules.push_back(Rule::Next);
+            else
+                return std::nullopt;
+        }
+        return rules;
+    }
+
+    /// The steps that tell a song to stop.
+    [[nodiscard]] std::vector<std::size_t> stopsIn(const Script& script) const
+    {
+        std::vector<std::size_t> out;
+        for (std::size_t i = 0; i < script.size(); ++i)
+            if (script[i].code == kSend && script[i].words[1] == kStop && std::ranges::contains(m_songs, script[i].component()))
+                out.push_back(i);
+        return out;
+    }
+
     /// Puts steps in at `place`. Jumps go where they went.
     static void insert(Script& script, std::size_t place, const Script& steps)
     {
@@ -224,66 +359,7 @@ private:
         script.insert(script.begin() + static_cast<std::ptrdiff_t>(place), moved.begin(), moved.end());
     }
 
-    /// What the cases are with one more, that included.
-    std::optional<std::vector<Script>> follow(const std::vector<Script>& cases) const
-    {
-        const std::size_t count = cases.size();
-        std::vector<Script> out = cases;
-        out.push_back(cases.back());
-        for (std::size_t i = 0; i < cases[0].size(); ++i) {
-            for (const Script& one : cases)
-                if (one.size() != cases[0].size() || one[i].code != cases[0][i].code || one[i].words.size() != cases[0][i].words.size())
-                    return std::nullopt;
-            const auto all = [&](const auto& rule) {
-                for (std::size_t k = 0; k < count; ++k)
-                    if (!rule(cases[k][i], k))
-                        return false;
-                return true;
-            };
-            if (all([&](const Step& step, std::size_t) { return step == cases[0][i]; }))
-                continue;
-            if (cases[0][i].code == kSend) { // the song itself
-                if (!all([&](const Step& step, std::size_t k) { return step.component() == m_songs[k] && step.words[1] == cases[0][i].words[1]; }))
-                    return std::nullopt;
-                out[count][i].words[0] = static_cast<std::uint32_t>(m_fresh << 16);
-                continue;
-            }
-            if (cases[0][i].code != kPush)
-                return std::nullopt;
-            const float first = cases[0][i].number();
-            const auto put = [&](std::size_t k, float number) { out[k][i].words[0] = std::bit_cast<std::uint32_t>(number); };
-            if (all([&](const Step& step, std::size_t k) { return step.number() == first + static_cast<float>(k); })) {
-                put(count, first + static_cast<float>(count));
-            } else if (all([&](const Step& step, std::size_t k) { return step.number() == static_cast<float>((k + 1) % count); })) { // the next one
-                put(count - 1, static_cast<float>(count));
-                put(count, 0.0f);
-            } else {
-                return std::nullopt;
-            }
-        }
-        return out;
-    }
-
-    /// Where every song is told to stop, the new one is as well.
-    bool stopFresh(Script& script) const
-    {
-        std::set<std::size_t> stopped;
-        std::size_t last = 0;
-        for (std::size_t i = 0; i < script.size(); ++i)
-            if (script[i].code == kSend && script[i].words[1] == kStop && std::ranges::contains(m_songs, script[i].component())) {
-                stopped.insert(script[i].component());
-                last = i;
-            }
-        if (stopped.empty())
-            return true;
-        if (stopped.size() != m_songs.size())
-            return false;
-        insert(script, last + 1, {Step{.code = kSend, .words = {static_cast<std::uint32_t>(m_fresh << 16), kStop}, .target = 0}});
-        return true;
-    }
-
     const std::vector<std::size_t>& m_songs;
-    std::size_t m_fresh;
 };
 
 // ---- The file --------------------------------------------------------------------------------------
@@ -292,7 +368,8 @@ private:
 class Splices {
 public:
     explicit Splices(ByteSpan file) : m_file(file) {}
-    void put(std::size_t from, std::size_t to, ByteBuffer bytes) { m_parts[from] = {to, std::move(bytes)}; }
+    /// Two at the same place come in the order in which they are put.
+    void put(std::size_t from, std::size_t to, ByteBuffer bytes) { m_parts.emplace(from, std::pair(to, std::move(bytes))); }
     void count(const AudioEntity::List& list, std::size_t count)
     {
         ByteBuffer bytes(2);
@@ -314,7 +391,7 @@ public:
 
 private:
     ByteSpan m_file;
-    std::map<std::size_t, std::pair<std::size_t, ByteBuffer>> m_parts; ///< From -> to, and what is there now.
+    std::multimap<std::size_t, std::pair<std::size_t, ByteBuffer>> m_parts; ///< From -> to, and what is there now.
 };
 
 /// "InGameMusic22" -> "InGameMusic23"
@@ -336,7 +413,7 @@ std::optional<MusicList> MusicList::read(ByteSpan graph, std::string_view bank)
     for (const SoundPlayer& player : *players)
         if (isBankName(player.bank, bank) && entity->components[player.component].type == kStereoOneShot)
             songs.emplace(player.component, player.sound);
-    if (songs.size() < 3)
+    if (songs.size() < kFewest)
         return std::nullopt;
 
     // The script that starts them says which number each has.
@@ -367,170 +444,284 @@ std::optional<MusicList> MusicList::read(ByteSpan graph, std::string_view bank)
     return list;
 }
 
-Result<ByteBuffer> MusicList::withSong(std::string_view sound) const
-{
-    const auto unknown = [](std::string_view what) {
-        return fail(ErrorCode::Unsupported, "the game's list of songs is made in a way that 26Viewer doesn't know ({}). A song can still take the place of another", what);
-    };
-    const auto entity = parseAudioEntity(m_graph);
-    if (!entity)
-        return std::unexpected(entity.error());
-    const std::size_t count = m_components.size();
-    const std::size_t fresh = entity->components.size();
-    const auto songAt = [&](std::size_t component) { return static_cast<std::size_t>(std::ranges::find(m_components, component) - m_components.begin()); };
-    const auto feedOf = [&](std::size_t link) { return songAt(loadScalar<std::uint16_t>(m_graph, link)); }; // count: no song
-
-    Splices splices(m_graph);
-    int mixers = 0, scripts = 0;
-    for (std::size_t c = 0; c < entity->components.size(); ++c) {
-        const AudioEntity::Component& component = entity->components[c];
-        if (component.type == kScript) {
-            const AudioEntity::List& words = component.lists.front();
-            const auto script = readScript(m_graph, words);
-            const auto longer = script ? NextCase(m_components, fresh).extend(*script) : std::nullopt;
-            if (!longer) {
-                // One that has nothing to do with songs may be anything.
-                if (!script || std::ranges::any_of(*script, [&](const Step& step) { return step.hasComponent() && songAt(step.component()) < count; })
-                    || !choicesOf(*script, count).empty())
-                    return unknown(component.name);
-                continue;
-            }
-            if (*longer == *script)
-                continue;
-            ByteBuffer bytes = writeScript(*longer);
-            if (bytes.size() / 4 > 0xFFFF)
-                return fail(ErrorCode::Unsupported, "the game's list of songs is full");
-            splices.count(words, bytes.size() / 4);
-            splices.put(words.first, words.end(), std::move(bytes));
-            ++scripts;
-            continue;
-        }
-        if (component.type == kSelector && component.lists.front().count == count) { // the draw: number, chance, 0, 1
-            const AudioEntity::List& items = component.lists.front();
-            const auto number = [&](std::size_t k) { return loadScalar<float>(m_graph, items.first + k * items.itemSize + 4); };
-            bool isCounted = true;
-            for (std::size_t k = 0; k < count; ++k)
-                isCounted = isCounted && number(k) == static_cast<float>(k);
-            if (!isCounted)
-                continue;
-            const ByteSpan last = ByteSpan(m_graph).subspan(items.end() - items.itemSize, items.itemSize);
-            ByteBuffer item(last.begin(), last.end());
-            storeScalar(item, 4, static_cast<float>(count));
-            splices.count(items, count + 1);
-            splices.put(items.end(), items.end(), std::move(item));
-            continue;
-        }
-        // Whatever hears the songs: a mixer with a channel for each.
-        std::size_t heard = 0;
-        for (const std::size_t link : component.links)
-            heard += feedOf(link) < count;
-        if (heard == 0)
-            continue;
-        const auto channels = std::ranges::find_if(component.lists, [&](const AudioEntity::List& list) {
-            return list.itemSize > 0 && std::ranges::any_of(component.links, [&](std::size_t link) { return link >= list.first && link < list.end() && feedOf(link) < count; });
-        });
-        if (heard != count || channels == component.lists.end())
-            return unknown(component.name);
-        const auto last = std::ranges::find_if(component.links, [&](std::size_t link) { return feedOf(link) == count - 1; });
-        if (*last < channels->first || *last >= channels->end())
-            return unknown(component.name);
-        const std::size_t item = channels->first + (*last - channels->first) / channels->itemSize * channels->itemSize;
-        const ByteSpan like = ByteSpan(m_graph).subspan(item, channels->itemSize);
-        ByteBuffer channel(like.begin(), like.end());
-        storeScalar(channel, *last - item, static_cast<std::uint16_t>(fresh));
-        splices.count(*channels, channels->count + 1);
-        splices.put(channels->end(), channels->end(), std::move(channel));
-        ++mixers;
-    }
-    if (mixers == 0 || scripts == 0)
-        return unknown("no mixer");
-
-    // The component that plays it, like the last one: behind all others, so that their numbers stay.
-    const AudioEntity::Component& last = entity->components[m_components.back()];
-    ByteBuffer out = splices.write(entity->poolOffset);
-    const std::size_t record = out.size();
-    out.append_range(ByteSpan(m_graph).subspan(last.offset, last.size));
-    const std::size_t pool = out.size();
-    out.append_range(ByteSpan(m_graph).subspan(entity->poolOffset));
-    storeScalar(out, 8, static_cast<std::uint32_t>(pool));
-    storeScalar(out, 0x10, static_cast<std::uint32_t>(fresh + 1));
-    std::size_t most = 0;
-    for (const std::size_t component : m_components) {
-        const std::string& name = entity->components[component].name;
-        const std::size_t digits = name.find_last_not_of("0123456789") + 1;
-        std::size_t number = 0;
-        std::from_chars(name.data() + digits, name.data() + name.size(), number);
-        most = std::max(most, number + 1);
-    }
-    return withNames(out, {{record + 4, nextName(last.name, most)}, {record + (last.soundNames.front() - last.offset), std::string(sound)}});
-}
-
-// ---- The plugin of Blur Map Builder ------------------------------------------------------------------
-
 namespace {
 
-constexpr std::string_view kTable = "local TRACKS =";
-
-/// Where the table is: "{ … }".
-std::optional<std::pair<std::size_t, std::size_t>> tableIn(std::string_view plugin)
+std::unexpected<Error> unknownList(std::string_view what)
 {
-    const std::size_t name = plugin.find(kTable);
-    const std::size_t open = name == std::string_view::npos ? name : plugin.find_first_not_of(' ', name + kTable.size());
-    if (open == std::string_view::npos || plugin[open] != '{')
-        return std::nullopt;
-    int depth = 0;
-    for (std::size_t i = open; i < plugin.size(); ++i) {
-        depth += plugin[i] == '{' ? 1 : plugin[i] == '}' ? -1 : 0;
-        if (depth == 0)
-            return std::pair(open, i + 1);
+    return fail(ErrorCode::Unsupported, "the game's list of songs is made in a way that 26Viewer doesn't know ({})", what);
+}
+
+/// Everything in a graph that has a place for each of its songs, by where it is.
+struct Places {
+    /// A script with something for the songs in it.
+    struct Scripted {
+        AudioEntity::List words;
+        Script script;
+    };
+    /// Something that hears the songs, with a channel for each.
+    struct Mixer {
+        AudioEntity::List channels;
+        std::vector<std::size_t> links; ///< Where each song's channel says whom it hears, in the order of the songs.
+
+        [[nodiscard]] std::size_t channelOf(std::size_t song) const
+        {
+            return channels.first + (links[song] - channels.first) / channels.itemSize * channels.itemSize;
+        }
+    };
+    std::vector<Scripted> scripts;
+    std::vector<Mixer> mixers;
+    std::vector<AudioEntity::List> draws; ///< An item for each song: its number, its chance, 0, 1.
+
+    static Result<Places> of(ByteSpan graph, const AudioEntity& entity, const std::vector<std::size_t>& songs)
+    {
+        Places places;
+        const std::size_t count = songs.size();
+        const auto isSong = [&](std::size_t component) { return std::ranges::contains(songs, component); };
+        for (std::size_t c = 0; c < entity.components.size(); ++c) {
+            const AudioEntity::Component& component = entity.components[c];
+            for (const std::size_t use : component.uses)
+                if (isSong(loadScalar<std::uint32_t>(graph, use)))
+                    return unknownList(component.name);
+            if (component.type == kScript) {
+                const AudioEntity::List& words = component.lists.front();
+                auto script = readScript(graph, words);
+                if (!script)
+                    return unknownList(component.name);
+                if (!choicesOf(*script, count).empty() || std::ranges::any_of(*script, [&](const Step& step) { return step.hasComponent() && isSong(step.component()); }))
+                    places.scripts.push_back({words, std::move(*script)});
+                continue;
+            }
+            if (component.type == kSelector && component.lists.front().count == count) {
+                const AudioEntity::List& items = component.lists.front();
+                bool isCounted = true;
+                for (std::size_t k = 0; k < count; ++k)
+                    isCounted = isCounted && loadScalar<float>(graph, items.first + k * items.itemSize + kNumberInDraw) == static_cast<float>(k);
+                if (isCounted)
+                    places.draws.push_back(items);
+                continue;
+            }
+            Mixer mixer;
+            mixer.links.resize(count);
+            std::size_t heard = 0;
+            for (const std::size_t link : component.links) {
+                const auto song = std::ranges::find(songs, std::size_t{loadScalar<std::uint16_t>(graph, link)});
+                if (song == songs.end())
+                    continue;
+                const auto list = std::ranges::find_if(component.lists, [&](const AudioEntity::List& one) { return link >= one.first && link < one.end(); });
+                if (list == component.lists.end() || (heard > 0 && list->first != mixer.channels.first))
+                    return unknownList(component.name);
+                mixer.channels = *list;
+                mixer.links[static_cast<std::size_t>(song - songs.begin())] = link;
+                ++heard;
+            }
+            if (heard == 0)
+                continue;
+            if (heard != count || std::ranges::contains(mixer.links, std::size_t{0}))
+                return unknownList(component.name);
+            places.mixers.push_back(std::move(mixer));
+        }
+        if (places.mixers.empty() || places.scripts.empty())
+            return unknownList("no mixer");
+        return places;
     }
-    return std::nullopt;
+
+    static constexpr std::size_t kNumberInDraw = 4; ///< Where an item of a draw has its number.
+};
+
+/// "InGameMusic22" -> "InGameMusic"
+std::string_view wordIn(std::string_view name) { return name.substr(0, name.find_last_not_of("0123456789") + 1); }
+
+/// "InGameMusic22" -> 22
+std::size_t numberIn(std::string_view name)
+{
+    const std::string_view digits = name.substr(wordIn(name).size());
+    std::size_t number = 0;
+    std::from_chars(digits.data(), digits.data() + digits.size(), number);
+    return number;
+}
+
+/// Whether something with this name is what a song has left behind: it is called like the other songs, with a number.
+bool isLeft(std::string_view name, std::string_view song) { return wordIn(name) == wordIn(song) && wordIn(name).size() < name.size(); }
+
+/// Whether something in the graph has to do with this component.
+bool isUsed(ByteSpan graph, const AudioEntity& entity, std::size_t number)
+{
+    return std::ranges::any_of(entity.components, [&](const AudioEntity::Component& one) {
+        if (std::ranges::any_of(one.links, [&](std::size_t link) { return loadScalar<std::uint16_t>(graph, link) == number; })
+            || std::ranges::any_of(one.uses, [&](std::size_t use) { return loadScalar<std::uint32_t>(graph, use) == number; }))
+            return true;
+        if (one.type != kScript)
+            return false;
+        const auto script = readScript(graph, one.lists.front());
+        return !script || std::ranges::any_of(*script, [&](const Step& step) { return step.hasComponent() && step.component() == number; });
+    });
+}
+
+/// What is left of a song that isn't the last component of its graph: something that does nothing, so that the others keep their
+/// numbers. The game's own graphs have such ones, too. The next song that is put in takes its place.
+ByteBuffer nothing(std::uint32_t name)
+{
+    ByteBuffer record(12);
+    storeScalar(record, 0, kVariable);
+    storeScalar(record, 4, name);
+    storeScalar(record, 8, 0.0f);
+    return record;
+}
+
+ByteBuffer slice(ByteSpan data, std::size_t from, std::size_t size)
+{
+    const ByteSpan part = data.subspan(from, size);
+    return {part.begin(), part.end()};
+}
+
+/// The file with these changes, and with its header as it has to be.
+ByteBuffer assembled(ByteSpan graph, const AudioEntity& entity, const Splices& splices, ByteSpan added, std::size_t components)
+{
+    ByteBuffer out = splices.write(entity.poolOffset);
+    out.append_range(added);
+    const std::size_t pool = out.size();
+    out.append_range(graph.subspan(entity.poolOffset));
+    storeScalar(out, 8, static_cast<std::uint32_t>(pool));
+    storeScalar(out, 0x10, static_cast<std::uint32_t>(components));
+    return out;
 }
 
 } // namespace
 
-std::optional<std::vector<MusicTrack>> readTracks(std::string_view plugin)
+Result<ByteBuffer> MusicList::withSong(std::string_view sound) const
 {
-    const auto table = tableIn(plugin);
-    if (!table)
-        return std::nullopt;
-    std::vector<MusicTrack> tracks;
-    const std::string_view text = plugin.substr(table->first + 1, table->second - table->first - 2);
-    for (std::size_t open = text.find('{'); open != std::string_view::npos; open = text.find('{', open + 1)) {
-        const std::size_t close = text.find('}', open);
-        if (close == std::string_view::npos)
-            return std::nullopt;
-        std::string_view line = text.substr(open + 1, close - open - 1);
-        while (line.ends_with(' '))
-            line.remove_suffix(1);
-        const auto skip = [&line] {
-            while (line.starts_with(' ') || line.starts_with(','))
-                line.remove_prefix(1);
-        };
-        MusicTrack track;
-        skip();
-        const auto title = std::from_chars(line.data(), line.data() + line.size(), track.title);
-        line.remove_prefix(static_cast<std::size_t>(title.ptr - line.data()));
-        skip();
-        const auto seconds = std::from_chars(line.data(), line.data() + line.size(), track.seconds);
-        if (title.ec != std::errc() || seconds.ec != std::errc())
-            return std::nullopt;
-        track.more = line.substr(static_cast<std::size_t>(seconds.ptr - line.data()));
-        tracks.push_back(std::move(track));
+    const auto entity = parseAudioEntity(m_graph);
+    if (!entity)
+        return std::unexpected(entity.error());
+    const auto places = Places::of(m_graph, *entity, m_components);
+    if (!places)
+        return std::unexpected(places.error());
+    const std::size_t count = m_components.size();
+    const AudioEntity::Component& last = entity->components[m_components.back()];
+
+    // Behind all others, so that their numbers stay, or where a song has left its place.
+    std::size_t number = 0;
+    for (const std::size_t component : m_components)
+        number = std::max(number, numberIn(entity->components[component].name) + 1);
+    const std::string name = nextName(last.name, number);
+    auto left = std::ranges::find_if(entity->components, [&](const AudioEntity::Component& one) { return one.type == kVariable && one.name == name; });
+    if (left != entity->components.end() && isUsed(m_graph, *entity, static_cast<std::size_t>(left - entity->components.begin())))
+        left = entity->components.end();
+    const auto fresh = static_cast<std::size_t>(left - entity->components.begin());
+
+    Splices splices(m_graph);
+    const SongCases cases(m_components);
+    for (const Places::Scripted& one : places->scripts) {
+        const auto longer = cases.longer(one.script, fresh);
+        if (!longer)
+            return unknownList("a script");
+        ByteBuffer bytes = writeScript(*longer);
+        if (bytes.size() / 4 > 0xFFFF)
+            return fail(ErrorCode::Unsupported, "the game's list of songs is full");
+        splices.count(one.words, bytes.size() / 4);
+        splices.put(one.words.first, one.words.end(), std::move(bytes));
     }
-    return tracks;
+    for (const AudioEntity::List& items : places->draws) {
+        ByteBuffer item = slice(m_graph, items.end() - items.itemSize, items.itemSize);
+        storeScalar(item, Places::kNumberInDraw, static_cast<float>(count));
+        splices.count(items, count + 1);
+        splices.put(items.end(), items.end(), std::move(item));
+    }
+    for (const Places::Mixer& mixer : places->mixers) {
+        const std::size_t like = mixer.channelOf(count - 1);
+        ByteBuffer channel = slice(m_graph, like, mixer.channels.itemSize);
+        storeScalar(channel, mixer.links.back() - like, static_cast<std::uint16_t>(fresh));
+        splices.count(mixer.channels, mixer.channels.count + 1);
+        splices.put(mixer.channels.end(), mixer.channels.end(), std::move(channel));
+    }
+    ByteBuffer record = slice(m_graph, last.offset, last.size); // like the last one
+    const bool isBehind = left == entity->components.end();
+    if (!isBehind)
+        splices.put(left->offset, left->offset + left->size, std::exchange(record, {}));
+    const ByteBuffer out = assembled(m_graph, *entity, splices, record, entity->components.size() + isBehind);
+    const auto now = parseAudioEntity(out);
+    if (!now)
+        return std::unexpected(now.error());
+    const AudioEntity::Component& song = now->components[fresh];
+    return withNames(out, {{song.offset + 4, name}, {song.soundNames.front(), std::string(sound)}});
 }
 
-std::string withTracks(std::string_view plugin, std::span<const MusicTrack> tracks)
+Result<ByteBuffer> MusicList::withoutSong(std::size_t place) const
 {
-    const auto table = tableIn(plugin);
-    if (!table)
-        return std::string(plugin);
-    std::string text = "{";
-    for (const MusicTrack& track : tracks)
-        text += std::format("{} {{ {}, {:.1f}{} }}", text.size() > 1 ? "," : "", track.title, track.seconds, track.more);
-    text += text.size() > 1 ? " }" : "}";
-    return std::string(plugin.substr(0, table->first)) + text + std::string(plugin.substr(table->second));
+    const std::size_t count = m_components.size();
+    if (place >= count)
+        return fail(ErrorCode::NotFound, "there is no song {} in the game's list", place + 1);
+    if (count <= kFewest)
+        return fail(ErrorCode::Unsupported, "the game's list has to keep at least {} songs, so {} stays", kFewest, m_songs[place]);
+    const auto entity = parseAudioEntity(m_graph);
+    if (!entity)
+        return std::unexpected(entity.error());
+    const auto places = Places::of(m_graph, *entity, m_components);
+    if (!places)
+        return std::unexpected(places.error());
+
+    // The component with the highest number goes: so no other one gets another number. If that isn't the one of this song, the song in it
+    // moves over, with all that belongs to it.
+    const std::size_t freed = std::ranges::max(m_components), hole = m_components[place];
+    const auto songAt = [&](std::size_t component) { return static_cast<std::size_t>(std::ranges::find(m_components, component) - m_components.begin()); };
+    std::vector<std::size_t> after = m_components;
+    std::ranges::replace(after, freed, hole);
+    after.erase(after.begin() + static_cast<std::ptrdiff_t>(place));
+
+    ByteBuffer graph = m_graph;
+    const auto move = [&](std::size_t from, std::size_t to, std::size_t size) {
+        std::ranges::copy(ByteSpan(m_graph).subspan(from, size), graph.begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    const AudioEntity::Component &mover = entity->components[freed], &gone = entity->components[hole];
+    constexpr std::size_t kName = 8; // the type and the name in front of a component: these stay where they are
+    if (mover.size != gone.size || mover.type != gone.type)
+        return unknownList(gone.name);
+    move(mover.offset + kName, gone.offset + kName, mover.size - kName);
+    for (const Places::Mixer& mixer : places->mixers) {
+        const std::size_t from = mixer.channelOf(songAt(freed)), to = mixer.channelOf(place);
+        if (mixer.links[songAt(freed)] - from != mixer.links[place] - to)
+            return unknownList("a mixer");
+        move(from, to, mixer.channels.itemSize);
+        storeScalar(graph, mixer.links[place], static_cast<std::uint16_t>(hole));
+    }
+    for (const AudioEntity::List& items : places->draws)
+        for (std::size_t k = place; k + 1 < count; ++k) {
+            const std::size_t to = items.first + k * items.itemSize;
+            move(to + items.itemSize, to, items.itemSize);
+            storeScalar(graph, to + Places::kNumberInDraw, static_cast<float>(k));
+        }
+
+    Splices splices(graph);
+    const SongCases cases(m_components);
+    for (const Places::Scripted& one : places->scripts) {
+        const auto shorter = cases.shorter(one.script, after, freed);
+        if (!shorter)
+            return unknownList("a script");
+        ByteBuffer bytes = writeScript(*shorter);
+        splices.count(one.words, bytes.size() / 4);
+        splices.put(one.words.first, one.words.end(), std::move(bytes));
+    }
+    for (const AudioEntity::List& items : places->draws) {
+        splices.count(items, count - 1);
+        splices.put(items.end() - items.itemSize, items.end(), {});
+    }
+    for (const Places::Mixer& mixer : places->mixers) {
+        const std::size_t channel = mixer.channelOf(songAt(freed));
+        splices.count(mixer.channels, mixer.channels.count - 1);
+        splices.put(channel, channel + mixer.channels.itemSize, {});
+    }
+    std::size_t components = entity->components.size();
+    const bool isLast = freed + 1 == components;
+    splices.put(mover.offset, mover.offset + mover.size, isLast ? ByteBuffer() : nothing(loadScalar<std::uint32_t>(m_graph, mover.offset + 4)));
+    // What earlier songs have left behind goes along, when it is at the end now.
+    if (isLast)
+        for (--components; components > 0; --components) {
+            const AudioEntity::Component& left = entity->components[components - 1];
+            if (left.type != kVariable || !isLeft(left.name, mover.name) || isUsed(m_graph, *entity, components - 1))
+                break;
+            splices.put(left.offset, left.offset + left.size, {});
+        }
+    return withoutUnusedNames(assembled(graph, *entity, splices, {}, components));
 }
 
 } // namespace viewer::games::blur

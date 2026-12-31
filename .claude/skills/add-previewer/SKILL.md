@@ -5,6 +5,9 @@ description: How to add a new way of previewing files in 26Viewer — an ImageDe
 
 # Adding a previewer
 
+First the rule before all others (`CLAUDE.md`, "26Viewer stands on its own"): build what was asked for and nothing besides, change only the game's own
+files that the action is about, and connect with another program or mod only when the user asked for that one.
+
 Pick the lightest option that works:
 
 | Need | Implement | Lives in |
@@ -30,18 +33,24 @@ Pick the lightest option that works:
 3. Add it to the Preview stack or as a new tab in `PreviewPane`'s constructor; keep the
    tab-selection logic in `applyResult()` consistent (`Tab` enum, `m_preferredTab`). One that takes long to
    make (video, sound, OpenGL) is made when a file needs it, like `m_video` and `modelView()`.
+   The popup "Loading …" is there already while `loadPreview()` works. If the view needs time after that
+   (the graphics card, a first picture, a sound that is decoded), it says so itself: skill `loading-popups`.
 4. Theming: never hard-code colours. Read `palette()` at paint time. Use what is there:
    `makeToggle()`, `Checkerboard`, `monospaceFont()`.
 5. Icons: `icons::theme(QIcon::ThemeIcon::…, fallback)` or an SVG in `resources/icons/`.
 6. Verify with screenshots in both themes (`build-and-run` skill, `--tab` option).
 7. Look at the time: Properties ▸ "Opened in", for the biggest file you can find, the first one after
-   starting the app and the ones after it.
+   starting the app and the ones after it. Then add a line for it to `tests/app/test_waiting.cpp` and
+   see how long the window doesn't answer: skill `optimize-loading`.
+8. Export: a new kind of file goes into `exporting::look()`, or it is only copied. Go through the list at the
+   end of the skill `avoid-known-bugs` before you say it is done.
 
 ## Keep it quick
 
 Every file somebody clicks goes through this code. Read `docs/ARCHITECTURE.md`, "Opening a file quickly", before you
 add a step. Above all: never open other files of the game to find out whether they matter (once, looking for a
-skeleton read all 24,000 animations of GTA V for every model, 14 seconds each time).
+skeleton read all 24,000 animations of GTA V for every model, 14 seconds each time). `applyResult()` only fills
+widgets; whatever takes longer than a tenth of a second there is felt.
 
 ## Limits
 

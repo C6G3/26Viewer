@@ -1,13 +1,15 @@
 #pragma once
 
 #include "AssetEditor.hpp"
-#include "Exporter.hpp"
+#include "Background.hpp"
 #include "Extractor.hpp"
+#include "History.hpp"
+#include "Importer.hpp"
 #include "Session.hpp"
 
-#include <QFutureWatcher>
 #include <QMainWindow>
 #include <QPointer>
+#include <QTimer>
 
 #include <functional>
 #include <map>
@@ -19,6 +21,7 @@ class QAbstractItemView;
 class QAction;
 class QLabel;
 class QMenu;
+class QMessageBox;
 class QMimeData;
 class QLineEdit;
 class QProgressBar;
@@ -28,6 +31,8 @@ class QTreeView;
 
 namespace viewer::app {
 
+struct AddOnNews;
+struct AddOnUse;
 struct BankEdit;
 enum class SoundAction;
 
@@ -81,12 +86,14 @@ public:
     /// Edit Mode unlocks replacing/restoring (off at every start).
     /// With `confirm`, the user must accept a warning before it turns on.
     void setEditMode(bool on, bool confirm = true);
+    /// Something is being opened, written, or taken out.
+    [[nodiscard]] bool isBusy() const;
     [[nodiscard]] bool editMode() const noexcept { return m_editMode; }
 
     /// Automation runs (--screenshot) pass false so they don't overwrite the
     /// user's remembered session.
     void setRememberSession(bool remember) noexcept { m_rememberSession = remember; }
-    /// Automation (--screenshot --dialog): opens "goto", "recent", "settings", "games"...
+    /// Automation (--screenshot --dialog): opens "goto", "recent", "settings", "games", "export"...
     void showForScreenshot(const QString& name);
     /// Automation (--screenshot): preview windows are rendered off-screen too.
     void setOffscreen(bool offscreen) noexcept { m_offscreen = offscreen; }
@@ -122,8 +129,11 @@ private:
     [[nodiscard]] static QString extrasKey(const Game* game);
     /// Opens it alongside the current session, or on its own.
     void openArchive(const std::filesystem::path& file);
-    /// Goes to the package (a car or a track in one file) that openArchive() opened, with everything in it unfolded.
+    /// Goes to the package (a car or a track in one file) that openArchive() opened, with everything in it unfolded, or shows
+    /// the single file.
     void showNewPackage();
+    /// The file or archive at this place on the disk, if it lies in one of the folders that are open. Null: it doesn't.
+    [[nodiscard]] const VfsNode* openFile(const std::filesystem::path& file) const;
     /// The package that is selected, or the one the open folder lies in; null when there is none.
     [[nodiscard]] const VfsNode* currentPackage() const;
     /// Previews what the files of a package make together: the car on its wheels, the whole track. What it needs of
@@ -155,11 +165,20 @@ private:
     void activateNode(const VfsNode* node);
     /// Opens `node` in a preview window (or brings its open window forward).
     PreviewWindow* openPreview(const VfsNode* node, bool properties = false);
-    /// Backspace: up to the parent folder.
-    void goBack();
+    /// Shows `folder` in the list; for the tree, see navigateTo.
+    void showFolder(const VfsNode* folder);
+    /// To the folder around the open one.
+    void goUp();
+    /// To the folder that was open before this one, or that he came back from.
+    void goInHistory(History::Way way);
+    /// Which of the three arrows lead somewhere, and where.
+    void updateNavigation();
     [[nodiscard]] const VfsNode* treeNode() const;
     /// See selectPath for the format.
     [[nodiscard]] QString locationOf(const VfsNode* node) const;
+    /// For people: "cache/root.pak/models/a.model", and with the name of the folder in front for one opened alongside. Go to Path
+    /// takes it.
+    [[nodiscard]] QString pathOf(const VfsNode* node) const;
     [[nodiscard]] const VfsNode* findLocation(const QString& location) const;
     [[nodiscard]] std::vector<PreviewWindow*> previewWindows() const;
     /// View ▸ Go to Path… (Ctrl+L): type or paste a path (suggestions as you
@@ -197,18 +216,20 @@ private:
     /// Whether `node` can be opened in the text editor; with `sniff`, files of
     /// unknown type are read to check that they look like text.
     [[nodiscard]] bool isEditableText(const VfsNode* node, bool sniff) const;
-    /// Opens `node` in a text editor window (or brings its open one forward).
-    void openTextEditor(const VfsNode* node);
+    /// Opens `node` in a text editor window (or brings its open one forward). False when it can't be edited as text; the user is told why,
+    /// unless it `isQuiet`.
+    bool openTextEditor(const VfsNode* node, bool isQuiet = false);
     [[nodiscard]] std::vector<TextEditorWindow*> editorWindows() const;
     /// Writes an editor's text into the game (asks for Edit Mode and confirmation).
     void saveEditedText(TextEditorWindow* editor, const QByteArray& bytes);
 
-    void extract(bool everything);
-    void extractNodes(const std::vector<const VfsNode*>& nodes);
-    void onExtractFinished();
-
-    /// Exports `nodes` (the whole game for the root) converted where possible (see Exporter).
+    // Taking files out (see Extractor)
+    /// As they are, or converted for other programs where that is possible: he is asked.
     void exportNodes(const std::vector<const VfsNode*>& nodes, QWidget* dialogParent = nullptr);
+    /// Writes them, after a question if something is there already.
+    void writeItems(std::vector<exporting::Item> items, const std::filesystem::path& folder, const exporting::Formats& formats, bool isExport,
+                    QWidget* parent);
+    void onExtractFinished();
 
     // Import: the user's own files, converted into what the game needs (MainWindowImport.cpp)
     void buildImportActions();
@@ -220,9 +241,15 @@ private:
     void importInto(const VfsNode* node, const QStringList& paths, QWidget* dialogParent = nullptr);
     void importSounds(const VfsNode* node, const QStringList& files, QWidget* parent);
     void importPicture(const VfsNode* node, const QStringList& files, QWidget* parent);
+    void importFont(const VfsNode* node, const QStringList& files, QWidget* parent);
     void importTextures(const VfsNode* node, const QStringList& files, QWidget* parent);
-    /// Pictures become textures where the folder has some; what nothing can be made of goes in as it is.
+    /// Pictures and fonts become those of the game where the folder has some; what nothing can be made of goes in as it is.
     void importIntoFolder(const VfsNode* folder, const QStringList& paths, QWidget* parent);
+    /// isRest: files with the same names have taken their places already.
+    void convertIntoFolder(const VfsNode* folder, const QStringList& paths, QWidget* parent, bool isRest = false);
+    /// Whether the user has said already what is to be done: typed the new name, or pressed Save. Then he is only asked when there is something
+    /// that he should know.
+    enum class Decided { No, Yes };
     /// Replaces, renames or deletes sounds of the bank shown in `window`, or has the game play them.
     void changeSounds(PreviewWindow* window, SoundAction action, const QList<int>& chosen);
     struct SoundQuestion {
@@ -231,6 +258,7 @@ private:
         QString done;      ///< For the status bar afterwards.
         QString source;    ///< The file or files that something comes from; empty when none does.
         QStringList facts{}; ///< More about it.
+        Decided decided = Decided::No;
     };
     /// Shows what happens to the bank `node` and to other files, and does it if the user agrees.
     void confirmSounds(const VfsNode* node, Result<BankEdit> edit, const SoundQuestion& question, QWidget* parent);
@@ -239,15 +267,22 @@ private:
     void replaceTexture(PreviewWindow* window, int index, QString file);
     /// Renames or removes textures of the file shown in `window`; `note` is shown when asking.
     void changeTextures(PreviewWindow* window, const QString& note,
-                        std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change);
+                        std::function<Result<DictionaryImport>(const Session&, const VfsNode&)> change, Decided decided);
     /// Shows the outcome of a texture dictionary change and asks to write it.
     /// Without a `source` it is the user's own change to the file.
     void confirmDictionaryImport(const VfsNode* node, Result<DictionaryImport> result, const QString& source,
-                                 QWidget* parent);
+                                 QWidget* parent, Decided decided = Decided::No);
     /// Turns Edit Mode on if it's off (the user confirms); false if it stays off.
     bool ensureEditMode();
     /// Whether the open files can be changed right now.
     [[nodiscard]] bool isReadyForChange() const;
+    /// A change is being written, or it is on the disk and the tree doesn't know of it yet. The tree says where the files lie in an archive, and that is
+    /// what a change changes. So until then nothing is read for another change, written or exported.
+    [[nodiscard]] bool isChanging() const;
+    /// The tree knows of the last change: the next one can come.
+    void settled();
+    /// Says at the pointer why nothing happens for now.
+    void sayWait(QWidget* asked) const;
 
     /// What dropping files somewhere does.
     struct Drop {
@@ -269,19 +304,19 @@ private:
 
     // Replacing assets (see AssetEditor)
     void replaceSelected();
-    /// Edit > Replace from Folder: every file of a folder laid out like the
-    /// selected folder / archive replaces the file at the same path.
-    void replaceFromFolder();
-    /// The folder or archive Replace from Folder works on (null: none).
-    [[nodiscard]] const VfsNode* batchTarget() const;
+    /// Import Folder, for one that is laid out like `target`, say a copy that was taken out of it: each file in there replaces the one at
+    /// the same path.
+    void replaceMatching(const VfsNode* target, const QString& folder, BatchReplace batch, QWidget* parent);
     /// Asks for a replacement file for `node`, then replaces it.
     void replaceWithDialog(const VfsNode* node, QWidget* dialogParent);
     void replaceNode(const VfsNode* node, const QString& file, QWidget* dialogParent = nullptr);
-    /// Confirms a checked replacement with the user (backup choice) and starts it.
+    /// Confirms a checked replacement with the user and starts it.
     /// `edited`: the new contents are the user's own edits rather than a file.
-    bool confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent);
-    /// Runs an edit in the background with `message` in the status bar; `select` is shown afterwards.
-    void startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job);
+    bool confirmAndReplace(ReplacePlan plan, bool edited, QWidget* dialogParent, Decided decided = Decided::No);
+    /// Runs an edit in the background, with `message` on a popup over `asked`, the window that it was started from (nothing: this one).
+    /// `select` is shown afterwards.
+    void showEditPace();
+    void startEdit(const QString& message, const QString& select, const QFuture<EditResult>& job, QWidget* asked = nullptr);
     void restoreOriginal();
     void onEditFinished();
     [[nodiscard]] const VfsNode* nodeAt(const QAbstractItemView* view, const QPoint& pos) const;
@@ -292,7 +327,7 @@ private:
     void populateRecentMenu();
     /// Shows/hides the red "not backed up" banners (folder list and preview windows).
     void updateBackupBanner();
-    /// Backs up `node`'s archive (or loose file) in the background.
+    /// Backs up the archive, the file or the add-on that `node` belongs to, in the background.
     void backupNode(const VfsNode* node);
 
     // Changing what archives hold (MainWindowArchives.cpp)
@@ -328,15 +363,21 @@ private:
     /// True if the archive around `node` may be changed where it is. For a game's own archive the user
     /// decides, and may go to a copy instead (false).
     bool settleOriginal(const VfsNode* node, QWidget* parent);
-    /// Asks before a change in these files on the disk. Gives those to be backed up first; nothing means the user
-    /// cancelled.
-    [[nodiscard]] std::optional<std::vector<std::filesystem::path>> confirmChanges(const std::vector<std::filesystem::path>& files,
-                                                                                   const QString& title, const QString& question,
-                                                                                   const QString& verb, QWidget* parent = nullptr);
+    /// Asks `question` in `box` before a change in these files on the disk. When one has no backup it says so, until the user doesn't want to
+    /// hear that any more. It never makes one. False: the user cancelled.
+    [[nodiscard]] bool askToChange(QMessageBox& box, const QString& question, const QString& verb, const std::vector<std::filesystem::path>& files,
+                                   Decided decided = Decided::No);
+    [[nodiscard]] bool confirmChanges(const std::vector<std::filesystem::path>& files, const QString& title, const QString& question,
+                                      const QString& verb, QWidget* parent = nullptr, Decided decided = Decided::No);
+    /// The same for what `plan` writes to.
+    [[nodiscard]] bool confirmArchiveChange(const ArchivePlan& plan, const QString& title, const QString& question, const QString& verb,
+                                            QWidget* parent = nullptr, Decided decided = Decided::No);
     struct LinkedQuestion {
         QString title; ///< Also what the button says.
         QString text;
-        QString select; ///< What is shown afterwards.
+        QString select;                              ///< What is shown afterwards.
+        std::shared_ptr<const AddOnNews> news = {}; ///< What add-ons don't know then, see offerAddOns.
+        Decided decided = Decided::No;
     };
     /// Makes changes in several files that belong together, if the user agrees: `change` is about `node`.
     void makeLinkedChange(const VfsNode* node, LinkedChange change, const LinkedQuestion& question, QWidget* parent);
@@ -344,10 +385,19 @@ private:
     [[nodiscard]] QString placeName(const std::filesystem::path& place) const;
     /// Another name for a bank of sounds: what plays its sounds follows.
     void renameBank(const VfsNode* node, const QString& name);
-    /// The same for one archive, the one around `node`. The value says whether to back it up first.
-    [[nodiscard]] std::optional<bool> confirmArchiveChange(const VfsNode* node, const QString& title,
-                                                           const QString& question, const QString& verb,
-                                                           QWidget* parent = nullptr);
+
+    // Add-ons that play a sound of the game which has another name now, or is gone (MainWindowAddOns.cpp)
+    /// What the user can be asked about afterwards. `location`: where the bank is then.
+    [[nodiscard]] static std::shared_ptr<const AddOnNews> newsFor(std::optional<AddOnNews> news, const QString& location);
+    /// Asks whether the add-ons are to be looked at. None of them has been opened yet.
+    void offerAddOns(const std::shared_ptr<const AddOnNews>& news);
+    /// Looks at them in the background. The windows can be used meanwhile, and the user can stop it.
+    void searchAddOns(const std::shared_ptr<const AddOnNews>& news);
+    /// Shows which of them play it, and changes them if the user agrees.
+    void changeAddOns(const AddOnNews& news, const std::vector<AddOnUse>& uses);
+    /// Does it as soon as the files are free and no other window asks something. Never when another game was opened meanwhile.
+    void whenFree(std::function<void()> then);
+    int m_waiting = 0; ///< So much is still to come this way.
 
     // Keeping up with the disk (MainWindowRefresh.cpp)
     struct RefreshJob;
@@ -369,6 +419,8 @@ private:
     void lookAtDisk(const std::filesystem::path& place, bool force);
     void startRefresh();
     void applyRefresh();
+    /// Whether the tree doesn't show yet what is on the disk.
+    [[nodiscard]] bool isRefreshing() const;
     /// The tree has changed: brings the folder list, the preview windows and the text editors along.
     void followTree(const RefreshJob& job, const VfsUpdate& done, const std::vector<const VfsNode*>& openFolders,
                     const std::map<const PreviewWindow*, const Archive*>& archives);
@@ -377,25 +429,38 @@ private:
     void showListContextMenu(const QPoint& globalPos);
     [[nodiscard]] std::vector<const VfsNode*> selectedNodes() const;
     void updateActions();
+    /// Shows one of the windows with tools, in front.
+    void showTools(QWidget* window);
+    /// All windows that are open beside this one.
+    [[nodiscard]] std::vector<QWidget*> otherWindows() const;
+    /// The menu with them: one that is behind the others comes to the front.
+    void fillWindowMenu(QMenu* menu);
+    /// Closes them all. An editor with changes asks first, and can stay.
+    void closeOthers();
+    /// What Explorer can show of a node: the file or folder itself, or the archive that it lies in.
+    [[nodiscard]] std::filesystem::path placeOnDisk(const VfsNode& node) const;
     void showAbout();
 
     const GameRegistry& m_games;
     ThemeManager& m_theme;
     std::shared_ptr<Session> m_session;
-    class AddOnWindow* m_addOnWindow = nullptr;
+    std::unique_ptr<class AddOnWindow> m_addOnWindow; ///< The windows with tools are made when they are asked for first, and then kept.
     QAction* m_addOnToolsAction = nullptr;
     QAction* m_addOnAction = nullptr; ///< See useAddOn.
-    class HashWindow* m_hashWindow = nullptr;
+    std::unique_ptr<class HashWindow> m_hashWindow;
     QAction* m_hashesAction = nullptr;
-    class McpWindow* m_mcpWindow = nullptr;
+    std::unique_ptr<class McpWindow> m_mcpWindow;
     class Updater* m_updater = nullptr;
-    class UpdateWindow* m_updateWindow = nullptr;
+    std::unique_ptr<class UpdateWindow> m_updateWindow;
     QAction* m_updatesAction = nullptr;
-    QFutureWatcher<LoadResult>* m_loadWatcher;
-    QFutureWatcher<ExtractSummary>* m_extractWatcher;
-    QFutureWatcher<EditResult>* m_editWatcher;
+    JobWatcher<LoadResult>* m_loadWatcher;
+    JobWatcher<ExtractSummary>* m_extractWatcher;
+    JobWatcher<EditResult>* m_editWatcher;
     QString m_extractTarget;
-    bool m_exporting = false; ///< The running extraction job is an Export.
+    bool m_exporting = false;             ///< The running extraction job is an Export.
+    QPointer<QWidget> m_extractParent;    ///< The window it was started from.
+    QPointer<QWidget> m_editAsked;        ///< And the one of the running edit.
+    QTimer m_editPace;                    ///< Looks how far that is.
     QString m_pendingSelect; ///< Selected once the next session finishes loading.
     std::filesystem::path m_toShow; ///< The file being opened, see showNewPackage.
     bool m_toShowFinished = false;  ///< And whether to show what it makes, see showFinished.
@@ -406,6 +471,8 @@ private:
     };
     std::optional<Reopen> m_reopen; ///< What to reopen after a restore closed the session.
     std::filesystem::path m_openAfterEdit; ///< Opened alongside once the running edit is done.
+    std::shared_ptr<const AddOnNews> m_newsForAddOns; ///< Of the running edit, see offerAddOns.
+    std::function<void()> m_afterEdit;                ///< What comes next, once the running edit has worked.
     std::set<std::filesystem::path> m_changeableOriginals; ///< The game's own archives the user decided to change.
     QStringList m_shownWarnings; ///< About archives opened alongside: each is shown once, not after every edit.
 
@@ -424,10 +491,11 @@ private:
     BusyOverlay* m_busy = nullptr; ///< "Opening Blur…" popup over the window while a game or archive opens.
     QToolButton* m_cancel;
     QToolButton* m_unreadable = nullptr; ///< In the status bar: how many archives don't open.
-    QFutureWatcher<MountResult>* m_mountWatcher;
+    JobWatcher<MountResult>* m_mountWatcher;
 
     FolderWatcher* m_folderWatcher = nullptr;
-    QFutureWatcher<std::shared_ptr<RefreshJob>>* m_refreshWatcher = nullptr;
+    JobWatcher<std::shared_ptr<RefreshJob>>* m_refreshWatcher = nullptr;
+    bool m_isSettling = false;                          ///< See isChanging(): the change is written, and the tree is about to follow.
     std::shared_ptr<RefreshJob> m_nextRefresh;          ///< Noted so far.
     std::shared_ptr<RefreshJob> m_found;                ///< Waits until the tree may change.
     std::vector<std::unique_ptr<VfsNode>> m_goneNodes;  ///< Left the tree with the last refresh.
@@ -437,15 +505,13 @@ private:
     QAction* m_openGameAction = nullptr;
     QAction* m_openArchiveAction = nullptr;
     QAction* m_openFolderAction = nullptr;
-    QAction* m_extractAction = nullptr;
-    QAction* m_extractAllAction = nullptr;
     QAction* m_exportAction = nullptr;
+    QAction* m_exportAllAction = nullptr;
     struct ImportActions {
         QMenu* menu = nullptr;           ///< With the two below.
         QAction* files = nullptr;
         QAction* folder = nullptr;
         QToolButton* button = nullptr;   ///< Files at once, both behind its arrow.
-        QToolButton* add = nullptr;      ///< "Add": as they are.
     };
     ImportActions m_import;
     /// What is being dragged over the window and what is under it, looked up once (it needs a look into the files).
@@ -460,20 +526,22 @@ private:
     QAction* m_copyPathAction = nullptr;
     QAction* m_revealAction = nullptr;
     QAction* m_replaceAction = nullptr;
-    QAction* m_replaceFolderAction = nullptr;
     QAction* m_restoreAction = nullptr;
     ArchiveActions m_archiveActions;
     QAction* m_editTextAction = nullptr;
     QAction* m_finishedAction = nullptr; ///< See showFinished.
-    QAction* m_reopenAction = nullptr;
     QMenu* m_recentMenu = nullptr;
     QAction* m_editModeAction = nullptr;
     QAction* m_backAction = nullptr;
+    QAction* m_forwardAction = nullptr;
+    QAction* m_upAction = nullptr;
+    History m_history;
+    std::filesystem::path m_historySource; ///< What was open when it was made.
+    bool m_isInHistory = false;            ///< A step through it isn't one more to remember.
     QAction* m_refreshAction = nullptr;
     QAction* m_autoRefreshAction = nullptr;
     QAction* m_openAction = nullptr;
     QAction* m_propertiesAction = nullptr;
-    QLabel* m_editModeBadge = nullptr;
     bool m_editMode = false;
     bool m_rememberSession = true;
     bool m_offscreen = false;

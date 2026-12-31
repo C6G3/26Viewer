@@ -31,7 +31,7 @@ ByteBuffer bytesOf(std::string_view text)
 
 /// A program in a folder, with what a user keeps beside it.
 struct Program {
-    fs::path root = fs::temp_directory_path() / std::format("26viewer-update-{}", std::rand()), folder = root / "26Viewer", zip = root / "new.zip";
+    fs::path root = test::tempPath(std::format("update_{}", std::rand())), folder = root / "26Viewer", zip = root / "new.zip";
 
     Program()
     {

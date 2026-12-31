@@ -2,6 +2,7 @@
 
 #include "Background.hpp"
 #include "QtConvert.hpp"
+#include "Steady.hpp"
 
 #include <QColorDialog>
 #include <QComboBox>
@@ -52,6 +53,8 @@ PaintField::PaintField(QWidget* parent) : QWidget(parent), m_choose(new QPushBut
     layout->addWidget(m_choose);
     layout->addWidget(m_reset);
     setFocusProxy(m_choose);
+    show(0, {}); // (with a swatch)
+    makeRoomFor(m_choose, {tr("Its own colour"), QStringLiteral("#DDDDDD")});
     refresh();
 }
 
@@ -96,7 +99,7 @@ void PaintField::refresh()
         show(m_paint, QColor::fromRgb(*m_paint).name().toUpper());
     else
         show(m_own, tr("Its own colour"));
-    m_reset->setVisible(m_paint.has_value());
+    m_reset->setEnabled(m_paint.has_value());
 }
 
 // ---- the kind of picture, and what is in it --------------------------------------------------------------------
@@ -157,7 +160,7 @@ PicturePanel::PicturePanel(QWidget* parent)
     m_state->setWordWrap(true);
     auto* row = new QHBoxLayout;
     row->addWidget(m_state, 1);
-    row->addWidget(m_recapture);
+    row->addWidget(m_recapture, 0, Qt::AlignBottom); // (there it stays when the text beside it has more lines)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(sectionTitle(tr("Picture"), this));
@@ -222,17 +225,17 @@ void PicturePanel::save()
     m_isBusy = true;
     say(tr("Putting it into the add-on…"));
     inBackground(this, [portrait = m_portrait, picture = m_new] { return portrait->save(picture); },
-                 [this, portrait = m_portrait, round = ++m_round](Result<std::filesystem::path> kept) {
+                 [this, portrait = m_portrait, round = ++m_round](Result<void> done) {
                      if (portrait == m_portrait)
                          show(m_nowFrame, portrait->now());
                      if (round == m_round) {
                          m_isBusy = false;
                          say({});
                      }
-                     if (kept)
-                         emit saved(*kept);
+                     if (done)
+                         emit saved();
                      else
-                         QMessageBox::warning(this, window()->windowTitle(), toQString(kept.error().message));
+                         QMessageBox::warning(this, window()->windowTitle(), toQString(done.error().message));
                  });
 }
 

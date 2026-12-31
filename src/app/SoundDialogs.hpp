@@ -4,7 +4,6 @@
 
 #include <QString>
 
-#include <map>
 #include <optional>
 #include <vector>
 
@@ -23,9 +22,14 @@ struct SoundUse {
 /// Nothing: cancelled.
 [[nodiscard]] std::optional<SoundUse> askSoundUse(QWidget* parent, const BankContents& contents, const std::vector<std::size_t>& sounds);
 
-/// Asks what is to be played in the place of `sounds`, which are to be deleted: for each another sound, or nothing for silence.
-/// Those that nothing plays are only confirmed. Nothing at all: cancelled.
-[[nodiscard]] std::optional<std::map<std::size_t, std::optional<std::size_t>>> askSubstitutes(QWidget* parent, const BankContents& contents,
-                                                                                             const std::vector<std::size_t>& sounds);
+/// A sound that goes away while something still plays it.
+struct LeavingSound {
+    SoundInfo sound;
+    QString player; ///< Who that is.
+};
+/// Asks `question`: what is to be played in the place of these sounds. That is another one of the `others`, or nothing for silence.
+/// Nothing at all: cancelled.
+[[nodiscard]] std::optional<Substitutes> askSubstitutes(QWidget* parent, const QString& question, const std::vector<LeavingSound>& leaving,
+                                                        const std::vector<SoundInfo>& others);
 
 } // namespace viewer::app

@@ -161,8 +161,13 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
     const auto tableBytes = loadScalar<std::uint32_t>(*tableHeader, 4);
     pak->m_tableOffset = tableOffset;
     pak->m_records = count;
-    if (count == 0)
-        return pak; // empty archive
+    if (count == 0) { // empty archive
+        const auto head = pak->digestOfHead(file);
+        if (!head)
+            return std::unexpected(head.error());
+        pak->m_head = *head;
+        return pak;
+    }
     const std::uint32_t stride = tableBytes / count;
     const bool strideOk = stride * count == tableBytes
                           && (pak->m_version == 1 ? stride >= 32 : (stride == 40 || stride == 64));
@@ -227,6 +232,10 @@ Result<std::unique_ptr<PakArchive>> PakArchive::open(const std::filesystem::path
         pak->m_entries.push_back(std::move(entry));
         pak->m_slots.push_back(slot);
     }
+    const auto head = pak->digestOfHead(file);
+    if (!head)
+        return std::unexpected(head.error());
+    pak->m_head = *head;
     pak->findEmptyFolders();
     pak->lookAtPlace();
     return pak;
@@ -301,6 +310,35 @@ Result<ByteBuffer> PakArchive::read(std::size_t index) const
     if (raw->size() != size)
         return fail(ErrorCode::InvalidFormat, "{} bytes are stored, not {}", raw->size(), size);
     return raw;
+}
+
+Result<ByteBuffer> PakArchive::readStart(std::size_t index, std::size_t count) const
+{
+    if (index >= m_entries.size())
+        return fail(ErrorCode::NotFound, "entry {} out of range", index);
+    const Slot& slot = m_slots[index];
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(m_entries[index].size, count));
+    if (want == m_entries[index].size)
+        return read(index); // all of it
+    // Packed data is hardly ever larger than what comes out of it, but its own head comes before that.
+    constexpr std::size_t kHead = 1024;
+    const std::uint64_t at = slot.dataOffset + (m_version < 2 ? 4 : 0);
+    if (m_storage == Storage::ChunkedDeflate) {
+        const auto sizes = m_file->read(at, std::min<std::size_t>(slot.storedSize, 8));
+        if (!sizes)
+            return std::unexpected(sizes.error());
+        if (sizes->size() < 8)
+            return fail(ErrorCode::InvalidFormat, "truncated chunk header");
+        if (loadScalar<std::uint32_t>(*sizes, 0) < want) // more than one chunk is needed
+            return Archive::readStart(index, count);
+        const auto packed = loadScalar<std::uint32_t>(*sizes, 4);
+        const bool isPlain = packed == kPlainChunk;
+        const auto part = std::min<std::size_t>({slot.storedSize - 8u, isPlain ? want : packed, want + kHead});
+        auto raw = m_file->read(at + 8, part);
+        return !raw || isPlain ? raw : compression::inflateStart(*raw, want, /*isRaw=*/true);
+    }
+    auto raw = m_file->read(at, m_storage == Storage::Stored ? want : std::min<std::size_t>(slot.storedSize, want + kHead));
+    return !raw || m_storage == Storage::Stored ? raw : compression::inflateStart(*raw, want);
 }
 
 Result<std::shared_ptr<const ByteSource>> PakArchive::openEntry(std::size_t index) const

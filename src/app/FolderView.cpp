@@ -20,34 +20,24 @@ namespace viewer::app {
 
 namespace {
 
-/// Files below `parent` in the (filtered) model.
-int countFiles(const QSortFilterProxyModel& model, const QModelIndex& parent)
-{
-    int files = 0;
-    for (int row = 0; row < model.rowCount(parent); ++row) {
-        const QModelIndex index = model.index(row, 0, parent);
-        const VfsNode* node = VfsModel::nodeFromIndex(model.mapToSource(index));
-        const int inside = countFiles(model, index);
-        files += inside == 0 && node && node->isReadable() ? 1 : inside;
-    }
-    return files;
-}
+constexpr QSize kHeaderIcon(20, 20);
 
 } // namespace
 
 FolderView::FolderView(VfsModel* model, QWidget* parent)
-    : QWidget(parent), m_model(model), m_proxy(new VfsFilterModel(this)), m_up(new QToolButton(this)),
+    : QWidget(parent), m_model(model), m_proxy(new VfsFilterModel(this)), m_navigation(new QHBoxLayout),
       m_title(new QLabel(this)), m_path(new QLabel(this)), m_banner(new BackupBanner(this)),
       m_stack(new QStackedWidget(this)), m_list(new QTreeView(this)), m_empty(new QLabel(this))
 {
     m_proxy->setSourceModel(model);
 
-    // Header: [Up]  Title
-    //               Game › cache › root.pak  ·  812 items
+    // Header: [Back] [Forward] [Up]  Title
+    //                                Game › cache › root.pak  ·  812 items
     QFont titleFont = m_title->font();
     titleFont.setPointSizeF(titleFont.pointSizeF() * 1.35);
     titleFont.setWeight(QFont::DemiBold);
     m_title->setFont(titleFont);
+    m_title->setObjectName("folderTitle");
     m_title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // long names must not widen the pane
     m_path->setTextFormat(Qt::RichText);
     m_path->setTextInteractionFlags(Qt::TextBrowserInteraction);
@@ -59,22 +49,14 @@ FolderView::FolderView(VfsModel* model, QWidget* parent)
             emit navigateRequested(m_crumbs[i]);
     });
 
-    m_up->setIcon(icons::theme(QIcon::ThemeIcon::GoUp, QStyle::SP_FileDialogToParent));
-    m_up->setIconSize(QSize(20, 20));
-    m_up->setAutoRaise(true);
-    m_up->setToolTip(tr("Up one level  (Backspace)"));
-    connect(m_up, &QToolButton::clicked, this, [this] {
-        if (m_folder && !m_model->isRoot(m_folder))
-            emit navigateRequested(m_folder->parent());
-    });
-
     auto* titles = new QVBoxLayout;
     titles->setSpacing(2);
     titles->addWidget(m_title);
     titles->addWidget(m_path);
     m_titleRow = new QHBoxLayout;
     m_titleRow->setSpacing(6);
-    m_titleRow->addWidget(m_up, 0, Qt::AlignTop);
+    m_navigation->setSpacing(0);
+    m_titleRow->addLayout(m_navigation);
     m_titleRow->addLayout(titles, 1);
 
     auto* header = new QVBoxLayout;
@@ -85,6 +67,7 @@ FolderView::FolderView(VfsModel* model, QWidget* parent)
     header->addWidget(m_banner);
 
     // List
+    m_list->setObjectName("folderList");
     m_list->setModel(m_proxy);
     m_list->setUniformRowHeights(true);
     m_list->setSortingEnabled(true);
@@ -124,6 +107,7 @@ FolderView::FolderView(VfsModel* model, QWidget* parent)
     });
     connect(m_proxy, &QAbstractItemModel::modelReset, this, [this] {
         restoreHeaderState(m_headerState);
+        searchAgain();
         updateRoot();
     });
 
@@ -157,15 +141,27 @@ void FolderView::setFolder(const VfsNode* folder)
 void FolderView::refresh()
 {
     const int place = m_list->verticalScrollBar()->value();
+    searchAgain();
     updateRoot();
     m_list->verticalScrollBar()->setValue(place);
+}
+
+void FolderView::addNavigation(const QList<QAction*>& actions)
+{
+    for (QAction* action : actions) {
+        auto* button = new QToolButton(this);
+        button->setDefaultAction(action);
+        button->setIconSize(kHeaderIcon);
+        button->setAutoRaise(true);
+        m_navigation->addWidget(button, 0, Qt::AlignTop);
+    }
 }
 
 void FolderView::addHeaderButton(QAction* action, bool withText)
 {
     auto* button = new QToolButton(this);
     button->setDefaultAction(action);
-    button->setIconSize(m_up->iconSize());
+    button->setIconSize(kHeaderIcon);
     button->setAutoRaise(!withText);
     if (withText)
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -184,15 +180,24 @@ void FolderView::setPlaceholder(const QString& title, const QString& text)
 
 void FolderView::setFilterText(const QString& text)
 {
-    if (text == m_proxy->filterRegularExpression().pattern())
+    if (text == m_proxy->search())
         return;
-    m_proxy->setFilterFixedString(text);
+    m_list->collapseAll(); // rows that leave a tree with everything open take a hundred times as long
+    m_proxy->setSearch(text);
     updateRoot();
+}
+
+void FolderView::searchAgain()
+{
+    if (m_proxy->search().isEmpty())
+        return;
+    m_list->collapseAll();
+    m_proxy->setSearch(m_proxy->search());
 }
 
 void FolderView::updateRoot()
 {
-    const bool searching = !m_proxy->filterRegularExpression().pattern().isEmpty();
+    const bool searching = !m_proxy->search().isEmpty();
     m_list->setRootIsDecorated(searching);
     m_list->setItemsExpandable(searching);
 
@@ -202,7 +207,7 @@ void FolderView::updateRoot()
         m_stack->setCurrentWidget(m_empty);
     } else if (!root.isValid() || m_proxy->rowCount(root) == 0) {
         // A filtered-out folder has no matches below it.
-        m_empty->setText(searching ? tr("No files here match “%1”.").arg(m_proxy->filterRegularExpression().pattern())
+        m_empty->setText(searching ? tr("No files here match “%1”.").arg(m_proxy->search())
                                    : tr("This folder is empty."));
         m_stack->setCurrentWidget(m_empty);
     } else {
@@ -219,7 +224,6 @@ void FolderView::updateRoot()
 void FolderView::updateHeader()
 {
     m_crumbs.clear();
-    m_up->setEnabled(m_folder && !m_model->isRoot(m_folder));
     if (!m_folder) {
         m_title->setText(m_placeholderTitle);
         m_path->clear();
@@ -244,8 +248,8 @@ void FolderView::updateHeader()
 
     const QModelIndex root = m_proxy->mapFromSource(m_model->indexForNode(m_folder));
     QString count;
-    if (!m_proxy->filterRegularExpression().pattern().isEmpty())
-        count = tr("%n match(es)", nullptr, root.isValid() ? countFiles(*m_proxy, root) : 0);
+    if (!m_proxy->search().isEmpty())
+        count = tr("%n match(es)", nullptr, m_proxy->found(m_folder));
     else
         count = tr("%n item(s)", nullptr, root.isValid() ? m_proxy->rowCount(root) : 0);
     m_path->setText(parts.join(QStringLiteral(" › ")) + QStringLiteral("&nbsp;&nbsp;·&nbsp;&nbsp;") + count);

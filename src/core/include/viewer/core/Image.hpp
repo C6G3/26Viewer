@@ -135,6 +135,10 @@ Result<Image> decodePng(ByteSpan file);
 
 /// Reads a .jpg file (its colours grey or YCbCr, as nearly all are).
 Result<Image> decodeJpeg(ByteSpan file);
+/// A .jpg file of the picture. It has no transparency: see-through pixels are laid on white.
+Result<ByteBuffer> encodeJpeg(const Image& image, int quality = 95);
+/// A .bmp file of the picture: 24 bits per pixel when all of it is solid, else 32 with the transparency.
+[[nodiscard]] ByteBuffer encodeBmp(const Image& image);
 
 /// Reads a .png or .jpg file, whichever it is by its first bytes.
 Result<Image> decodePicture(ByteSpan file);

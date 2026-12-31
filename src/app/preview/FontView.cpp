@@ -4,6 +4,7 @@
 
 #include <QLabel>
 #include <QLineEdit>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QScrollArea>
 #include <QSettings>
@@ -153,7 +154,7 @@ void FontCanvas::resizeEvent(QResizeEvent* event)
         setMinimumHeight(wanted);
 }
 
-void FontCanvas::paintEvent(QPaintEvent*)
+void FontCanvas::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     painter.fillRect(rect(), palette().color(QPalette::Base));
@@ -168,6 +169,10 @@ void FontCanvas::paintEvent(QPaintEvent*)
     double y = kMargin;
     for (const double size : kSampleSizes) {
         y += size;
+        if (y - size > event->rect().bottom() || y + size * 0.25 < event->rect().top()) { // out of sight
+            y += size * 0.25;
+            continue;
+        }
         painter.setPen(QPen(faint, 1));
         painter.drawLine(QPointF(kMargin, y - size * 0.2), QPointF(width() - kMargin, y - size * 0.2)); // baseline
         painter.setPen(Qt::NoPen);
@@ -177,15 +182,17 @@ void FontCanvas::paintEvent(QPaintEvent*)
     }
     y += kMargin;
 
-    // Every character, with its code.
-    const int columns = std::max(1, (width() - 2 * kMargin) / kCell);
+    // The characters that are in sight, with their codes. (A font can have tens of thousands.)
+    const auto columns = static_cast<std::size_t>(std::max(1, (width() - 2 * kMargin) / kCell));
+    constexpr int kRow = kCell + kCodeHeight;
     QFont small = font();
     small.setPointSizeF(std::max(6.5, small.pointSizeF() * 0.8));
     painter.setFont(small);
-    for (std::size_t i = 0; i < m_font->glyphs.size(); ++i) {
+    const auto rowAt = [y](int place) { return static_cast<std::size_t>(std::max(0.0, (place - y) / kRow)); };
+    const std::size_t end = std::min(m_font->glyphs.size(), (rowAt(event->rect().bottom()) + 1) * columns);
+    for (std::size_t i = rowAt(event->rect().top()) * columns; i < end; ++i) {
         const Font::Glyph& g = m_font->glyphs[i];
-        const QRectF cell(kMargin + static_cast<double>(i % columns) * kCell,
-                          y + static_cast<double>(i / columns) * (kCell + kCodeHeight), kCell, kCell + kCodeHeight);
+        const QRectF cell(kMargin + static_cast<double>(i % columns) * kCell, y + static_cast<double>(i / columns) * kRow, kCell, kRow);
         painter.setPen(QPen(faint, 1));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(cell.adjusted(0.5, 0.5, -0.5, -0.5));
@@ -209,9 +216,13 @@ void FontCanvas::paintEvent(QPaintEvent*)
 // ---- FontView ------------------------------------------------------------------------------
 
 FontView::FontView(QWidget* parent)
-    : QWidget(parent), m_info(new QLabel(this)), m_sample(new QLineEdit(this)), m_scroll(new QScrollArea(this)),
-      m_canvas(new FontCanvas)
+    : QWidget(parent), m_info(new QLabel(this)), m_notes(new QLabel(this)), m_sample(new QLineEdit(this)),
+      m_scroll(new QScrollArea(this)), m_canvas(new FontCanvas)
 {
+    m_notes->setForegroundRole(QPalette::PlaceholderText);
+    m_notes->setContentsMargins(8, 0, 8, 6);
+    m_notes->setWordWrap(true);
+    m_notes->hide();
     m_info->setForegroundRole(QPalette::PlaceholderText);
     m_sample->setPlaceholderText(tr("Type your own sample text"));
     m_sample->setClearButtonEnabled(true);
@@ -227,12 +238,14 @@ FontView::FontView(QWidget* parent)
 
     auto* top = new QHBoxLayout;
     top->setContentsMargins(8, 6, 8, 6);
+    top->setSpacing(8);
     top->addWidget(m_sample, 1);
     top->addWidget(m_info);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addLayout(top);
+    layout->addWidget(m_notes);
     layout->addWidget(m_scroll, 1);
 }
 
@@ -243,6 +256,12 @@ void FontView::setTypeface(std::shared_ptr<const Font> font)
                                .arg(toQString(font->name))
                                .arg(font->kerning.size())
                          : QString());
+    QStringList notes;
+    if (font)
+        for (const std::string& note : font->notes)
+            notes << toQString(note);
+    m_notes->setText(notes.join(QLatin1Char(' ')));
+    m_notes->setVisible(!notes.isEmpty());
     m_canvas->setTypeface(std::move(font));
 }
 

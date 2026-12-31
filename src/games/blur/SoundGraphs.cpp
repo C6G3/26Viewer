@@ -14,6 +14,7 @@ namespace {
 
 constexpr std::string_view kLanguage = "[LNG]";
 constexpr std::string_view kBank = ".baf";
+constexpr std::size_t kEntityName = 0x0C; ///< Of a graph, in its header.
 
 /// "X.dat,Bank.baf,Other.baf,;", or "X.dat,nil,;" for a graph that needs none.
 struct Line {
@@ -112,6 +113,37 @@ Result<ByteBuffer> withNames(ByteSpan graph, const std::map<std::size_t, std::st
             out.push_back(std::byte{0});
         }
         storeScalar(out, place, static_cast<std::uint32_t>(offset));
+    }
+    return out;
+}
+
+ByteBuffer withoutUnusedNames(ByteSpan graph)
+{
+    ByteBuffer out(graph.begin(), graph.end());
+    const auto entity = parseAudioEntity(graph);
+    if (!entity)
+        return out;
+    std::vector<std::size_t> places{kEntityName};
+    for (const AudioEntity::Component& component : entity->components) {
+        places.push_back(component.offset + 4);
+        if (component.bankName)
+            places.push_back(component.bankName);
+        places.append_range(component.soundNames);
+    }
+    std::multimap<std::size_t, std::size_t> named; // where in the texts -> what names it
+    for (const std::size_t place : places)
+        named.emplace(loadScalar<std::uint32_t>(graph, place), place);
+    const ByteSpan pool = graph.subspan(entity->poolOffset);
+    out.resize(entity->poolOffset);
+    for (std::size_t at = 0; at < pool.size();) {
+        const std::size_t next = std::min(at + cstringAt(pool, at).size() + 1, pool.size());
+        const auto first = named.lower_bound(at), last = named.lower_bound(next);
+        const std::size_t now = out.size() - entity->poolOffset;
+        for (auto it = first; it != last; ++it)
+            storeScalar(out, it->second, static_cast<std::uint32_t>(now + it->first - at));
+        if (first != last)
+            out.append_range(pool.subspan(at, next - at));
+        at = next;
     }
     return out;
 }

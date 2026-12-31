@@ -5,6 +5,7 @@
 
 #include <QList>
 #include <QMainWindow>
+#include <QPointer>
 
 #include <functional>
 #include <memory>
@@ -53,8 +54,6 @@ public:
     /// Opens (or brings forward) the Textures window for this file, at texture `index` if one is given.
     void showTextures(int index = -1);
 
-    /// Enables Replace (Edit Mode).
-    void setEditMode(bool on);
     void setEditNotice(const EditNotice& notice);
     void setBackupInProgress(bool running);
     /// Decides about files that are dropped on the window (see filesDropped).
@@ -63,10 +62,10 @@ public:
     void setImportCheck(std::function<bool(const VfsNode*)> check) { m_importCheck = std::move(check); }
 
 signals:
+    /// Another file of its kind is to take this one's place: the user picks it.
     void replaceRequested();
     /// Files that the drop check welcomed: they replace this window's file, or go into it.
     void filesDropped(const QStringList& files);
-    void extractRequested();
     /// "Show in List": reveal the file in the main window.
     void revealRequested();
     void backupRequested();
@@ -74,7 +73,7 @@ signals:
     void editRequested();
     /// Something is to be done with these sounds of the shown bank.
     void soundsRequested(SoundAction action, const QList<int>& sounds);
-    /// From the Textures window: replace texture `index` / import a folder.
+    /// From the textures, in here or in their own window: replace texture `index` / import a folder.
     void replaceTextureRequested(int index, const QString& file);
     void importTexturesRequested(const QStringList& files);
     void renameTextureRequested(int index, const QString& name);
@@ -82,8 +81,6 @@ signals:
     /// The Export… / Import… buttons.
     void exportRequested();
     void importRequested(bool folder);
-    /// The Hashes… button: the game's names <-> numbers window.
-    void hashesRequested();
     /// F5: look whether the file has changed.
     void refreshRequested();
     /// Another file that this one uses was clicked: open it.
@@ -97,21 +94,22 @@ protected:
 
 private:
     void updateTitle();
+    void updateActions();
+    /// What the user does with textures goes to the main window.
+    void listenTo(TextureBrowser* textures);
     /// Which buttons make sense for the file, and the open Textures window.
     void followNode();
 
     PreviewPane* m_pane;
+    QPointer<TextureBrowser> m_textures; ///< Its own window; closed with this one.
     QString m_location;
-    bool m_editMode = false;
     std::function<DropAnswer(const QStringList&)> m_dropCheck;
 
     QAction* m_revealAction;
-    QAction* m_extractAction;
-    QAction* m_replaceAction;
     QAction* m_exportAction;
     QAction* m_importAction;
-    QAction* m_texturesAction; ///< Shown for files holding textures (UI packs, models).
-    QAction* m_hashesAction;   ///< Shown when the game has a hash tool.
+    QAction* m_importFolderAction;
+    QAction* m_texturesAction; ///< For models with textures in them. (A pack of textures shows them in here.)
     std::function<bool(const VfsNode*)> m_importCheck;
 };
 

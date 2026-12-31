@@ -1,9 +1,7 @@
 #include "Theme.hpp"
 
-#include <QActionGroup>
 #include <QApplication>
 #include <QFontDatabase>
-#include <QMenu>
 #include <QSettings>
 #include <QStyle>
 #include <QStyleFactory>
@@ -54,9 +52,6 @@ void ThemeManager::setMode(Mode mode, bool persist)
     m_mode = mode;
     if (persist)
         QSettings().setValue(kSettingsKey, mode == Mode::Light ? "light" : mode == Mode::Dark ? "dark" : "system");
-    if (m_group)
-        for (QAction* action : m_group->actions())
-            action->setChecked(m_group->actions().indexOf(action) == static_cast<int>(mode));
     apply();
 }
 
@@ -77,25 +72,6 @@ void ThemeManager::apply()
             app->setStyle(QStyleFactory::create("Fusion"));
     }
     emit appearanceChanged(isDark());
-}
-
-void ThemeManager::populateMenu(QMenu* menu)
-{
-    m_group = new QActionGroup(menu);
-    const std::pair<Mode, QString> entries[] = {
-        {Mode::System, tr("Use &System Setting")},
-        {Mode::Light, tr("&Light")},
-        {Mode::Dark, tr("&Dark")},
-    };
-    for (const auto& [mode, label] : entries) {
-        QAction* action = menu->addAction(label);
-        action->setCheckable(true);
-        action->setChecked(mode == m_mode);
-        m_group->addAction(action);
-        connect(action, &QAction::triggered, this, [this, mode] { setMode(mode); });
-        if (mode == Mode::System)
-            menu->addSeparator();
-    }
 }
 
 } // namespace viewer::app

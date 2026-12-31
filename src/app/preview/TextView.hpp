@@ -2,8 +2,12 @@
 
 #include "viewer/core/Text.hpp"
 
+#include <QFont>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QWidget>
+
+#include <memory>
 
 class QCheckBox;
 class QComboBox;
@@ -23,6 +27,8 @@ public:
 
     [[nodiscard]] int gutterWidth() const;
     void paintGutter(QPaintEvent* event);
+    /// Shows another document, which stays the caller's.
+    void show(QTextDocument* document);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -44,11 +50,15 @@ public:
     /// Shows the bar with the selection (if any) as the search text.
     void open(bool replace);
     bool findNext(bool backwards = false);
+    /// Whether there are no words to look for yet.
+    [[nodiscard]] bool isEmpty() const;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    /// Searches from where the current match starts: the words, or how to look for them, have changed.
+    void searchAgain();
     void replaceOne();
     void replaceAll();
     [[nodiscard]] QTextDocument::FindFlags flags(bool backwards) const;
@@ -69,8 +79,19 @@ class TextView : public QWidget {
 public:
     explicit TextView(QWidget* parent = nullptr);
 
-    /// Shows `text`. `info` describes it (encoding, line endings) in the bar. With `keepView`, the cursor and the
+    /// What texts look like now: for prepare(), to be asked for in the window's thread.
+    struct Look {
+        QFont font;
+        bool isDark = false;
+    };
+    [[nodiscard]] static Look look();
+    /// A text the way an editor keeps it, coloured. A long one takes a second, in which no window should have to wait: a thread of Qt's
+    /// pool can do it. (In others it takes several times as long.)
+    [[nodiscard]] static std::shared_ptr<QTextDocument> prepare(const QString& text, TextSyntax syntax, const Look& look);
+
+    /// Shows a prepared text. `info` describes it (encoding, line endings) in the bar. With `keepView`, the cursor and the
     /// lines in sight stay where they are: the same file, read again.
+    void setText(std::shared_ptr<QTextDocument> text, TextSyntax syntax, const QString& info, bool keepView = false);
     void setText(const QString& text, TextSyntax syntax, const QString& info, bool keepView = false);
     void clear();
     [[nodiscard]] QString text() const;
@@ -92,9 +113,12 @@ protected:
 
 private:
     void applyWrap(bool wrap);
+    /// F3: opens the bar when there is nothing to look for yet.
+    void findNext(bool backwards);
 
     CodeEditor* m_editor;
-    SyntaxHighlighter* m_highlighter;
+    std::shared_ptr<QTextDocument> m_document;
+    QPointer<SyntaxHighlighter> m_highlighter; ///< The document's; null when it has no colours.
     FindBar* m_findBar;
     QComboBox* m_syntax;
     QToolButton* m_wrap;

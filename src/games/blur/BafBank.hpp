@@ -18,6 +18,8 @@ public:
     PackedSound pack(const AudioClip& clip, const SoundInfo* inPlaceOf) const override;
     /// Lays the data out like the game does: "DATA" + size before each sound, 2 KiB-aligned in streaming banks.
     Result<ByteBuffer> rebuild(ByteSpan original, const BankChange& change) const override;
+    /// New songs come behind the others, and other names or the last ones going leave the rest where it is.
+    Result<std::optional<FilePatch>> patch(const ByteSource& original, const BankChange& change) const override;
 };
 
 namespace baf {

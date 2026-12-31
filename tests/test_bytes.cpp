@@ -43,6 +43,7 @@ TEST_CASE("Extraction paths cannot escape the output folder")
     CHECK(sanitizeRelativePath("../../windows/system32/evil.dll") == std::filesystem::path("windows/system32/evil.dll"));
     CHECK(sanitizeRelativePath("C:/x.txt") == std::filesystem::path("C_/x.txt"));
     CHECK(sanitizeRelativePath("a/./b//c.txt") == std::filesystem::path("a/b/c.txt"));
+    CHECK(sanitizeRelativePath("a/what?/<b>|\"c\"*.txt") == std::filesystem::path("a/what_/_b___c__.txt")); // Windows takes none of these
 }
 
 TEST_CASE("FILETIME conversion")

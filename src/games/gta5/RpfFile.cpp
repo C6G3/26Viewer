@@ -640,6 +640,7 @@ Result<void> RpfFile::Writer::apply(Node& node, Item& top, const ArchiveChange& 
             return ok;
         item->name = change.name;
         return {};
+    case ArchiveChange::Kind::Patch: return fail(ErrorCode::Unsupported, "'{}' can only be written as a whole", change.path);
     }
     return {};
 }
@@ -989,7 +990,7 @@ Result<ReplaceReport> RpfFile::compact()
         }
     }
     m_reader.reset();
-    fs::rename(fresh, m_path, ec); // takes the old file's place
+    ec = viewer::moveTo(fresh, m_path); // takes the old file's place
     const bool replaced = !ec;
     if (!replaced)
         fs::remove(fresh, ec);

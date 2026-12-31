@@ -18,6 +18,12 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace test {
 
 /// Little-endian byte builder for synthetic test files.
@@ -207,11 +213,21 @@ inline viewer::ByteBuffer sampleData(std::size_t size, unsigned seed = 1)
     return out;
 }
 
+/// A place in the system's temp dir that no other test has. (Several can run at the same time, each in a process of its own.)
+inline std::filesystem::path tempPath(const std::string& name)
+{
+#ifdef _WIN32
+    const int process = _getpid();
+#else
+    const int process = getpid();
+#endif
+    return std::filesystem::temp_directory_path() / ("26viewer_test_" + std::to_string(process) + "_" + name);
+}
+
 /// A file in the system temp dir, removed when the guard dies.
 struct TempFile {
     std::filesystem::path path;
-    explicit TempFile(const std::string& name, viewer::ByteSpan data)
-        : path(std::filesystem::temp_directory_path() / ("26viewer_test_" + name))
+    explicit TempFile(const std::string& name, viewer::ByteSpan data) : path(tempPath(name))
     {
         std::ofstream(path, std::ios::binary)
             .write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -227,8 +243,7 @@ struct TempFile {
 /// when the guard dies.
 struct TempDir {
     std::filesystem::path path;
-    explicit TempDir(const std::string& name)
-        : path(std::filesystem::temp_directory_path() / ("26viewer_test_" + name))
+    explicit TempDir(const std::string& name) : path(tempPath(name))
     {
         std::filesystem::remove_all(path);
         std::filesystem::create_directories(path / "sub");

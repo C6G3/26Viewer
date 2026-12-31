@@ -1,5 +1,7 @@
 #include "HashWindow.hpp"
 
+#include "Background.hpp"
+#include "BusyOverlay.hpp"
 #include "QtConvert.hpp"
 #include "Theme.hpp"
 
@@ -18,8 +20,8 @@
 namespace viewer::app {
 
 HashWindow::HashWindow(QWidget* parent)
-    : QDialog(parent), m_about(new QLabel(this)), m_query(new QLineEdit(this)), m_results(new QTreeWidget(this)),
-      m_copy(new QPushButton(tr("&Copy Value"), this)), m_typing(new QTimer(this))
+    : ToolWindow(parent), m_about(new QLabel(this)), m_query(new QLineEdit(this)), m_results(new QTreeWidget(this)),
+      m_copy(new QPushButton(tr("&Copy Value"), this)), m_typing(new QTimer(this)), m_busy(new BusyOverlay(m_results, BusyOverlay::Kind::Popup))
 {
     setWindowTitle(tr("Hashes"));
     m_about->setWordWrap(true);
@@ -82,13 +84,25 @@ void HashWindow::lookup()
 {
     m_typing->stop();
     m_results->clear();
+    m_busy->stop();
+    ++m_round;
     const HashTool* tool = m_session ? m_session->content.hashTool() : nullptr;
     const std::string query = m_query->text().toStdString(); // UTF-8
     if (!tool || query.empty())
         return;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const auto matches = tool->lookup(query, m_session->vfs.hashToolContext());
-    QApplication::restoreOverrideCursor();
+    // The texts of the game are read for it, which takes seconds when they aren't in memory yet.
+    m_busy->start(tr("Looking it up…"));
+    inBackground(this, [session = m_session, reading = m_session->reading, tool, query] { return tool->lookup(query, session->vfs.hashToolContext()); },
+                 [this, round = m_round](const std::vector<HashMatch>& matches) {
+                     if (round != m_round) // something else is asked for by now
+                         return;
+                     m_busy->stop();
+                     showMatches(matches);
+                 });
+}
+
+void HashWindow::showMatches(const std::vector<HashMatch>& matches)
+{
     const QFont fixed = monospaceFont();
     for (const HashMatch& m : matches) {
         auto* item = new QTreeWidgetItem(m_results, {toQString(m.kind), toQString(m.value), toQString(m.note)});

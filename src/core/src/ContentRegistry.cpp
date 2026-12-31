@@ -43,6 +43,11 @@ void ContentRegistry::addFontDecoder(std::shared_ptr<const FontDecoder> decoder)
     m_fontDecoders.push_back(std::move(decoder));
 }
 
+void ContentRegistry::addSheetFontFormat(std::shared_ptr<const SheetFontFormat> format)
+{
+    m_sheetFontFormats.push_back(std::move(format));
+}
+
 void ContentRegistry::addDrawingDecoder(std::shared_ptr<const DrawingDecoder> decoder)
 {
     m_drawingDecoders.push_back(std::move(decoder));
@@ -182,6 +187,14 @@ const FontDecoder* ContentRegistry::findFontDecoder(std::string_view extension, 
     return nullptr;
 }
 
+const SheetFontFormat* ContentRegistry::findSheetFontFormat(std::string_view extension, ByteSpan table) const
+{
+    for (const auto& f : m_sheetFontFormats | std::views::reverse)
+        if (f->canRead(extension, table))
+            return f.get();
+    return nullptr;
+}
+
 const DrawingDecoder* ContentRegistry::findDrawingDecoder(std::string_view extension, ByteSpan data) const
 {
     for (const auto& d : m_drawingDecoders | std::views::reverse)
@@ -318,6 +331,13 @@ void registerBuiltinContent(ContentRegistry& registry)
                             "yaml", "yml", "toml", "bms", "fx", "fxh", "hlsl", "glsl", "bat", "cmd"})
         t.add({ext, "Text document (." + std::string(ext) + ")", FileCategory::Text});
     t.add({"glb", "glTF model", FileCategory::Model});
+    t.add({"ttf", "TrueType font", FileCategory::Font});
+    t.add({"otf", "OpenType font", FileCategory::Font});
+    t.add({"ttc", "Font collection", FileCategory::Font});
+    t.add({"otc", "Font collection", FileCategory::Font});
+    t.add({"woff", "Web font", FileCategory::Font});
+    t.add({"woff2", "Web font", FileCategory::Font});
+    t.add({"pfb", "PostScript font", FileCategory::Font});
     t.add({"bik", "Bink video", FileCategory::Video});
     t.add({"bk2", "Bink 2 video", FileCategory::Video});
     t.add({"wav", "Wave audio", FileCategory::Audio});
@@ -335,6 +355,7 @@ void registerBuiltinContent(ContentRegistry& registry)
     registry.addMeshDecoder(std::make_shared<GlbDecoder>());
     registry.addTextureDictionary(std::make_shared<GlbPictures>());
     registry.addSoundBankFormat(audio::wavFormat());
+    registry.addFontDecoder(std::make_shared<fonts::OutlineFontDecoder>());
 }
 
 bool looksLikeText(ByteSpan data) noexcept

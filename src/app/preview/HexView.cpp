@@ -57,6 +57,7 @@ void HexView::setData(QByteArray data)
     verticalScrollBar()->setValue(0);
     updateScrollBar();
     viewport()->update();
+    emit dataChanged();
     emit cursorChanged();
 }
 
@@ -131,7 +132,7 @@ bool HexView::findNext(const QByteArray& needle)
 {
     if (needle.isEmpty() || m_data.isEmpty())
         return false;
-    const qint64 from = selectionLength() > 0 ? selectionStart() + 1 : m_cursor + 1;
+    const qint64 from = selectionLength() > 0 ? selectionStart() + 1 : m_cursor; // (it may stand at a match, as at the start)
     qint64 at = m_data.indexOf(needle, from);
     if (at < 0)
         at = m_data.indexOf(needle, 0); // wrap around
@@ -379,18 +380,25 @@ void HexView::paintEvent(QPaintEvent*)
 
 HexPanel::HexPanel(QWidget* parent)
     : QWidget(parent), m_view(new HexView(this)), m_goTo(new QLineEdit(this)), m_find(new QLineEdit(this)),
-      m_status(new QLabel(this))
+      m_told(new QLabel(this)), m_status(new QLabel(this))
 {
     m_goTo->setPlaceholderText(tr("Go to offset (Ctrl+G)"));
     m_goTo->setToolTip(tr("Decimal (1024) or hex (0x400, 400h)"));
     m_goTo->setClearButtonEnabled(true);
-    m_goTo->setMaximumWidth(200);
+    m_goTo->setFixedWidth(200); // (left to itself, it grows with the x that comes with the first letter)
     m_find->setPlaceholderText(tr("Find bytes or \"text\" (Ctrl+F, F3 next)"));
     m_find->setToolTip(tr("Hex bytes (4B 41 50 32) or text in quotes (\"KAP2\")"));
     m_find->setClearButtonEnabled(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_status->setFont(m_view->font());
     m_status->setContentsMargins(4, 0, 4, 2);
+
+    // What came of it stands under the boxes, in a line that is always there: nothing moves.
+    m_told->setForegroundRole(QPalette::PlaceholderText);
+    m_told->setFixedHeight(m_told->fontMetrics().height());
+    m_told->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_told->setContentsMargins(4, 0, 4, 0);
+    m_status->setFixedHeight(m_status->sizeHint().height());
 
     auto* bar = new QHBoxLayout;
     bar->setContentsMargins(0, 0, 0, 0);
@@ -400,12 +408,16 @@ HexPanel::HexPanel(QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(4);
     layout->addLayout(bar);
+    layout->addWidget(m_told);
     layout->addWidget(m_view, 1);
     layout->addWidget(m_status);
 
     connect(m_goTo, &QLineEdit::returnPressed, this, &HexPanel::goTo);
     connect(m_find, &QLineEdit::returnPressed, this, &HexPanel::find);
+    for (QLineEdit* box : {m_goTo, m_find})
+        connect(box, &QLineEdit::textEdited, m_told, &QLabel::clear);
     connect(m_view, &HexView::cursorChanged, this, &HexPanel::updateStatus);
+    connect(m_view, &HexView::dataChanged, m_told, &QLabel::clear);
     connect(m_view, &HexView::goToRequested, this, [this] {
         m_goTo->setFocus();
         m_goTo->selectAll();
@@ -460,9 +472,10 @@ void HexPanel::goTo()
 {
     const auto offset = parseOffset(m_goTo->text());
     if (!offset || *offset >= m_view->data().size()) {
-        m_status->setText(tr("No offset %1 in this file (%2 bytes)").arg(m_goTo->text()).arg(m_view->data().size()));
+        m_told->setText(tr("No offset %1 in this file (%2 bytes)").arg(m_goTo->text()).arg(m_view->data().size()));
         return;
     }
+    m_told->clear();
     m_view->select(*offset);
     m_view->setFocus();
 }
@@ -472,8 +485,13 @@ void HexPanel::find()
     const QByteArray needle = parseNeedle(m_find->text());
     if (needle.isEmpty())
         return;
+    const qint64 before = m_view->cursor();
     if (!m_view->findNext(needle))
-        m_status->setText(tr("Not found: %1").arg(QString::fromLatin1(needle.toHex(' ').toUpper())));
+        m_told->setText(tr("Not found: %1").arg(QString::fromLatin1(needle.toHex(' ').toUpper())));
+    else if (m_view->cursor() <= before)
+        m_told->setText(tr("Wrapped around: this is the first one"));
+    else
+        m_told->clear();
 }
 
 void HexPanel::updateStatus()

@@ -1,36 +1,24 @@
-#include "Exporter.hpp"
+#include "Importer.hpp"
 
-#include "MediaFiles.hpp"
 #include "QtConvert.hpp"
-#include "SettingsDialog.hpp"
 #include "SoundBanks.hpp"
 
-#include "viewer/core/Mesh.hpp"
+#include "viewer/core/FontImport.hpp"
 #include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
+#include "viewer/core/Vfs.hpp"
 
-#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QPromise>
-#include <QThreadPool>
-#include <QtConcurrent/QtConcurrentMap>
-#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <bit>
-#include <cctype>
-#include <cmath>
 #include <cstring>
 #include <map>
-#include <ranges>
 #include <set>
-#include <unordered_set>
 
 namespace viewer::app {
 
@@ -38,169 +26,18 @@ namespace {
 
 QString tr(const char* text)
 {
-    return QCoreApplication::translate("Exporter", text);
-}
-
-std::string lower(std::string s)
-{
-    for (char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
+    return QCoreApplication::translate("Importer", text);
 }
 
 Result<ByteBuffer> head(const Session& session, const VfsNode& node)
 {
-    return session.vfs.read(node, 4096);
-}
-
-/// `relative` with its extension replaced (or removed when `extension` is empty).
-std::filesystem::path withExtension(const std::filesystem::path& relative, const char* extension)
-{
-    std::filesystem::path p = relative;
-    p.replace_extension(extension);
-    return p;
+    return session.vfs.readStart(node);
 }
 
 QImage toQImage(const Image& img)
 {
     return QImage(img.rgba.data(), static_cast<int>(img.width), static_cast<int>(img.height),
                   static_cast<qsizetype>(img.width) * 4, QImage::Format_RGBA8888);
-}
-
-/// Writes a texture in the picture format the user chose.
-Result<int> exportTexture(const ImageDecoder& decoder, ByteSpan data, std::string_view ext,
-                          const std::filesystem::path& base, ImageExport format, bool& converted)
-{
-    if (format == ImageExport::Dds) {
-        if (ext == "dds") { // already one: copy it as is
-            converted = false;
-            if (auto ok = writeFile(withExtension(base, ".dds"), data); !ok)
-                return std::unexpected(ok.error());
-            return 1;
-        }
-        // The game's own pixels and mip-maps, unchanged — the best source for
-        // importing later. Formats we can't read directly go out uncompressed.
-        Result<ByteBuffer> dds = std::unexpected(Error{});
-        if (auto s = decoder.surfaces(data))
-            dds = image::writeDds(*s);
-        if (!dds) {
-            auto img = decoder.decode(data);
-            if (!img)
-                return std::unexpected(img.error());
-            auto s = image::encodeSurfaces(*img, image::PixelFormat::A8R8G8B8, 1);
-            if (!s)
-                return std::unexpected(s.error());
-            dds = image::writeDds(*s);
-            if (!dds)
-                return std::unexpected(dds.error());
-        }
-        if (auto ok = writeFile(withExtension(base, ".dds"), *dds); !ok)
-            return std::unexpected(ok.error());
-        return 1;
-    }
-
-    auto img = decoder.decode(data);
-    if (!img)
-        return std::unexpected(img.error());
-    QImage image = toQImage(*img);
-    const char* qtFormat = "PNG";
-    const char* extension = ".png";
-    int quality = -1;
-    if (format == ImageExport::Jpg) {
-        image = image.convertToFormat(QImage::Format_RGB888); // JPEG has no transparency
-        qtFormat = "JPG";
-        extension = ".jpg";
-        quality = 95;
-    } else if (format == ImageExport::Bmp) {
-        qtFormat = "BMP";
-        extension = ".bmp";
-    }
-    const auto dest = withExtension(base, extension);
-    std::error_code ec;
-    std::filesystem::create_directories(dest.parent_path(), ec);
-    if (!image.save(toQString(dest), qtFormat, quality))
-        return fail(ErrorCode::Io, "could not write {}", toQString(dest).toStdString());
-    return 1;
-}
-
-/// Writes one converted item; returns how many files were written.
-Result<int> exportOne(const Session& session, const ExtractItem& item, const std::filesystem::path& outputDir,
-                      const ExportOptions& options, bool& converted)
-{
-    const VfsNode& node = *item.node;
-    const std::string ext = extensionOf(node.name());
-    const auto relative = sanitizeRelativePath(item.relativePath);
-    converted = true;
-
-    // Audio bank → folder of .wav files
-    if (const SoundBankFormat* format = bankFormat(session, node)) {
-        auto source = Vfs::source(node);
-        if (!source)
-            return std::unexpected(source.error());
-        auto bank = format->open(*source);
-        if (!bank)
-            return std::unexpected(bank.error());
-        const auto names = audio::soundFileNames((*bank)->sounds());
-        const auto folder = outputDir / withExtension(relative, "");
-        int written = 0;
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            auto clip = (*bank)->decode(i);
-            if (!clip)
-                return std::unexpected(clip.error());
-            if (auto ok = writeFile(folder / (names[i] + ".wav"), audio::encodeWav(*clip)); !ok)
-                return std::unexpected(ok.error());
-            ++written;
-        }
-        return written;
-    }
-
-    auto data = session.vfs.read(node);
-    if (!data)
-        return std::unexpected(data.error());
-
-    // Model → .obj, and the textures stored in it → <name>_textures/*.png
-    if (const MeshDecoder* decoder = session.content.findMeshDecoder(ext, *data)) {
-        if (auto mesh = decoder->decodeWith(*data, session.vfs.decompileContext(node))) {
-            const std::string obj = mesh::toObj(*mesh);
-            if (auto ok = writeFile(outputDir / mesh::objPath(relative), asBytes(obj)); !ok)
-                return std::unexpected(ok.error());
-            int written = 1;
-            if (!mesh->textures.empty()) {
-                std::filesystem::path folder = outputDir / withExtension(relative, "");
-                folder += "_textures";
-                std::error_code ec;
-                std::filesystem::create_directories(folder, ec);
-                for (const Mesh::Texture& t : mesh->textures) {
-                    const auto file = folder / sanitizeRelativePath(t.name + ".png");
-                    const auto picture = mesh::textureImage(t);
-                    if (!picture)
-                        return std::unexpected(picture.error());
-                    if (!toQImage(*picture).save(toQString(file), "PNG"))
-                        return fail(ErrorCode::Io, "could not write {}", toQString(file).toStdString());
-                    ++written;
-                }
-            }
-            return written;
-        }
-    }
-    // Texture → picture
-    if (const ImageDecoder* decoder = session.content.findImageDecoder(ext, *data))
-        return exportTexture(*decoder, *data, ext, outputDir / relative, options.images, converted);
-
-    // Decompiled → .txt (e.g. Blur's audio entities)
-    if (const TextDecompiler* decompiler = session.content.findDecompiler(ext, *data)) {
-        if (auto text = decompiler->decompileWith(*data, session.vfs.decompileContext(node))) {
-            if (auto ok = writeFile(textPath(node, outputDir / relative), asBytes(*text)); !ok)
-                return std::unexpected(ok.error());
-            return 1;
-        }
-    }
-
-    // No converter: as is.
-    converted = false;
-    if (auto ok = writeFile(outputDir / relative, *data); !ok)
-        return std::unexpected(ok.error());
-    return 1;
 }
 
 /// A texture's file, its decoder and its stored pixels.
@@ -229,64 +66,7 @@ Result<LoadedTexture> loadTexture(const Session& session, const VfsNode& node)
 
 } // namespace
 
-QFuture<ExtractSummary> startExport(std::shared_ptr<Session> session, std::vector<ExtractItem> items,
-                                    std::filesystem::path outputDir, ExportOptions options)
-{
-    // Converting can take far more memory than the file (a level's textures and
-    // meshes): fewer at a time than Extract, and files of 4 MB or more on their own.
-    return runItems(std::move(session), std::move(items),
-                    [outputDir = std::move(outputDir), options](const Session& job,
-                                                                const ExtractItem& item) -> Result<ItemDone> {
-                        ItemDone done;
-                        auto written = exportOne(job, item, outputDir, options, done.converted);
-                        if (!written)
-                            return std::unexpected(written.error());
-                        done.files = *written;
-                        return done;
-                    },
-                    {.threads = AppSettings::load().exportThreads, .exclusiveSize = 4ull << 20});
-}
-
-std::vector<ExtractItem> planExport(const Session& session, const std::vector<const VfsNode*>& selection)
-{
-    const auto isOneThing = [&](const VfsNode& node) {
-        if (!node.isBundle())
-            return node.isFile();
-        const auto start = head(session, node);
-        return start && session.content.findMeshDecoder(extensionOf(node.name()), *start) != nullptr;
-    };
-    std::vector<ExtractItem> items;
-    std::unordered_set<const VfsNode*> seen; // a file may be selected and inside a selected folder
-    for (const VfsNode* root : selection) {
-        std::vector<const VfsNode*> stack;
-        if (root)
-            stack.push_back(root);
-        while (!stack.empty()) {
-            const VfsNode* node = stack.back();
-            stack.pop_back();
-            if (!isOneThing(*node)) {
-                for (const auto& child : node->children() | std::views::reverse)
-                    stack.push_back(child.get());
-            } else if (seen.insert(node).second) {
-                items.push_back({node, node->pathRelativeTo(root->parent())});
-            }
-        }
-    }
-    return items;
-}
-
-bool hasTextures(const Session& session, const std::vector<ExtractItem>& items)
-{
-    // Pictures that any program opens are copied as they are.
-    constexpr std::string_view kOrdinary[] = {"png", "jpg", "jpeg", "tga", "bmp"};
-    return std::ranges::any_of(items, [&](const ExtractItem& item) {
-        const std::string extension = extensionOf(item.node->name());
-        const FileTypeInfo* type = session.content.fileTypes().find(extension);
-        return type && type->category == FileCategory::Texture && !std::ranges::contains(kOrdinary, extension);
-    });
-}
-
-ImportKind importKind(const Session& session, const VfsNode& node)
+ImportKind importKind(const Session& session, const VfsNode& node, const QStringList& files)
 {
     if (!node.isFile() || !Vfs::canReplace(node))
         return ImportKind::None;
@@ -298,9 +78,35 @@ ImportKind importKind(const Session& session, const VfsNode& node)
     if (const ImageDecoder* decoder = session.content.findImageDecoder(extensionOf(node.name()), *h);
         decoder && decoder->canRebuild())
         return ImportKind::Texture;
-    if (textureDictionary(session, node))
-        return ImportKind::TextureDictionary;
+    if (textureDictionary(session, node)) {
+        const bool areFonts = !files.isEmpty() && std::ranges::all_of(files, [](const QString& file) { return mediaKindOf(file) == MediaKind::Font; });
+        return areFonts && fonts::importTarget(session.vfs, session.content, node) ? ImportKind::SheetFonts : ImportKind::TextureDictionary;
+    }
+    if (const auto target = fonts::importTarget(session.vfs, session.content, node))
+        return target->sheets ? ImportKind::SheetFonts : ImportKind::Font;
     return ImportKind::None;
+}
+
+MediaKind mediaFor(ImportKind kind)
+{
+    switch (kind) {
+    case ImportKind::SoundBank: return MediaKind::Sound;
+    case ImportKind::Texture:
+    case ImportKind::TextureDictionary: return MediaKind::Picture;
+    case ImportKind::Font:
+    case ImportKind::SheetFonts: return MediaKind::Font;
+    case ImportKind::None: break;
+    }
+    return MediaKind::Other;
+}
+
+QList<MediaKind> importMedia(const Session& session, const VfsNode& node)
+{
+    const ImportKind kind = importKind(session, node);
+    QList<MediaKind> media{mediaFor(kind)};
+    if (kind == ImportKind::TextureDictionary && fonts::importTarget(session.vfs, session.content, node))
+        media << MediaKind::Font;
+    return media;
 }
 
 Result<TextureTarget> textureTarget(const Session& session, const VfsNode& node)
@@ -323,7 +129,7 @@ Result<TextureTarget> textureTarget(const Session& session, const VfsNode& node)
 Result<Picture> loadPicture(const std::filesystem::path& file)
 {
     Picture picture;
-    if (lower(file.extension().string()) == ".dds") {
+    if (toLower(file.extension().string()) == ".dds") {
         auto bytes = readFile(file);
         if (!bytes)
             return std::unexpected(bytes.error());
@@ -497,12 +303,16 @@ Result<image::Surfaces> freeTexture(const Picture& picture, const DictionaryText
                      .arg(w)
                      .arg(h);
     if (picture.dds && picture.dds->layers == 1) {
-        if (picture.dds->mipCount == 1 && std::max(w, h) > 64)
+        if (picture.dds->mipCount == 1 && std::max(w, h) > 64 && (!old || old->mipCount > 1))
             notes << tr("%1: the .dds has no smaller copies (mip-maps), so it will flicker in the distance.").arg(name);
         return *picture.dds;
     }
-    return pack::texture(picture.image, old ? pack::formatInPlaceOf(old->format, picture.image)
-                                            : pack::usualFormat(picture.image));
+    const image::PixelFormat format = old ? pack::formatInPlaceOf(old->format, picture.image) : pack::usualFormat(picture.image);
+    if (w % 4 == 0 && h % 4 == 0)
+        return pack::texture(picture.image, format);
+    const std::uint32_t wide = (w + 3) / 4 * 4, high = (h + 3) / 4 * 4;
+    notes << tr("%1: scaled to %2×%3, because a texture's sides have to divide by 4.").arg(name).arg(wide).arg(high);
+    return pack::texture(image::resized(picture.image, wide, high), format);
 }
 
 /// The textures of a file that can be written anew, with their pixels.
@@ -626,14 +436,14 @@ Result<DictionaryImport> planDictionaryImport(const Session& session, const VfsN
         return importFreely(*d, pictures);
     std::map<std::string, std::size_t> byName; // lower-case texture name -> index
     for (std::size_t i = 0; i < d->textures.size(); ++i)
-        byName.try_emplace(lower(d->textures[i].name), i);
+        byName.try_emplace(toLower(d->textures[i].name), i);
 
     DictionaryImport result;
     result.data = std::move(d->data);
     std::vector<bool> done(d->textures.size(), false);
     for (const std::filesystem::path& path : pictures) {
         const QString file = toQString(path.filename());
-        const auto it = byName.find(lower(toQString(path.stem()).toStdString()));
+        const auto it = byName.find(toLower(toQString(path.stem()).toStdString()));
         if (it == byName.end()) {
             result.unmatched << file;
             continue;
@@ -728,16 +538,18 @@ QString withoutExtension(const QString& path)
     return dot > path.lastIndexOf(QLatin1Char('/')) ? path.first(dot) : path;
 }
 
-/// The files in a folder that are textures of their own, by where they are ("a/b/logo", in small letters).
-std::map<QString, const VfsNode*> texturesIn(const Session& session, const VfsNode& folder)
+/// The files in a folder whose place a picture or a font can take, by where they are ("a/b/logo", in small letters).
+std::map<QString, const VfsNode*> targetsIn(const Session& session, const VfsNode& folder, MediaKind kind)
 {
-    std::map<QString, const VfsNode*> textures;
+    const bool isFont = kind == MediaKind::Font;
+    std::map<QString, const VfsNode*> targets;
     for (const VfsNode* file : Vfs::collectFiles(folder)) {
         const FileTypeInfo* type = session.content.fileTypes().find(extensionOf(file->name()));
-        if (type && type->category == FileCategory::Texture && importKind(session, *file) == ImportKind::Texture)
-            textures.emplace(withoutExtension(toQString(file->pathRelativeTo(&folder))).toLower(), file);
+        if (type && type->category == (isFont ? FileCategory::Font : FileCategory::Texture)
+            && importKind(session, *file) == (isFont ? ImportKind::Font : ImportKind::Texture))
+            targets.emplace(withoutExtension(toQString(file->pathRelativeTo(&folder))).toLower(), file);
     }
-    return textures;
+    return targets;
 }
 
 /// `picture` stored like `like`, in the same pixel format if that is good for it.
@@ -752,23 +564,49 @@ Result<ByteBuffer> textureLike(const Session& session, const VfsNode& like, cons
     return buildTextureImport(session, like, picture, format, notes);
 }
 
+/// The font in `file` in the place of `like`, or as a new one that is stored as `like` is.
+Result<ByteBuffer> fontLike(const Session& session, const VfsNode& like, const std::filesystem::path& file, bool isNew, QStringList& notes)
+{
+    fonts::Import made;
+    const auto keepNotes = [&] {
+        for (const std::string& note : made.notes)
+            notes << toQString(note);
+    };
+    if (isNew) {
+        auto data = fonts::newFont(session.vfs, session.content, like, file, made.notes);
+        keepNotes();
+        return data;
+    }
+    auto import = fonts::importFont(session.vfs, session.content, {&like, nullptr, {}}, file);
+    if (!import)
+        return std::unexpected(import.error());
+    made = std::move(*import);
+    keepNotes();
+    return std::move(made.files.front().second);
+}
+
 } // namespace
 
 FolderImport planFolderImport(const Session& session, const VfsNode& folder, const QStringList& paths, Progress& progress)
 {
+    constexpr MediaKind kKinds[] = {MediaKind::Picture, MediaKind::Font};
     FolderImport result;
-    const auto textures = texturesIn(session, folder);
+    std::map<MediaKind, std::map<QString, const VfsNode*>> targets;
+    for (const MediaKind kind : kKinds)
+        if (std::ranges::any_of(paths, [kind](const QString& path) { return hasMedia(path, kind); }))
+            targets[kind] = targetsIn(session, folder, kind);
     struct Source {
         QString file;
+        MediaKind kind = MediaKind::Other;
         QString place;         ///< Where it belongs in the folder, without its extension.
         bool isPicked = false; ///< By itself, not with a folder around it.
     };
-    std::vector<Source> pictures;
+    std::vector<Source> sources;
     for (const QString& path : paths) {
         const QFileInfo info(path);
         if (!info.isDir()) {
-            if (mediaKindOf(path) == MediaKind::Picture)
-                pictures.push_back({path, info.completeBaseName(), true});
+            if (const MediaKind kind = mediaKindOf(path); targets.contains(kind))
+                sources.push_back({path, kind, info.completeBaseName(), true});
             else
                 result.asTheyAre << path;
             continue;
@@ -776,27 +614,29 @@ FolderImport planFolderImport(const Session& session, const VfsNode& folder, con
         for (const MediaKind kind : {MediaKind::Other, MediaKind::Sound})
             result.leftOut += static_cast<int>(mediaFiles({path}, kind).size());
         // Laid out like the folder here, or like one that is in it.
-        for (const QString& file : mediaFiles({path}, MediaKind::Picture)) {
-            const QString place = withoutExtension(QDir(path).relativeFilePath(file));
-            const QString within = info.fileName() + QLatin1Char('/') + place;
-            pictures.push_back({file, textures.contains(within.toLower()) ? within : place, false});
-        }
+        for (const MediaKind kind : kKinds)
+            for (const QString& file : mediaFiles({path}, kind)) {
+                const QString place = withoutExtension(QDir(path).relativeFilePath(file));
+                const QString within = info.fileName() + QLatin1Char('/') + place;
+                sources.push_back({file, kind, targets[kind].contains(within.toLower()) ? within : place, false});
+            }
     }
-    progress.total = static_cast<int>(pictures.size());
-    std::set<QString> done;
-    for (const Source& source : pictures) {
+    progress.total = static_cast<int>(sources.size());
+    std::set<std::pair<MediaKind, QString>> done;
+    for (const Source& source : sources) {
         if (progress.isCancelled)
             return {};
         ++progress.done;
         const QString name = QFileInfo(source.file).fileName();
-        const auto there = textures.find(source.place.toLower());
-        const bool isNew = there == textures.end();
+        const auto& known = targets[source.kind];
+        const auto there = known.find(source.place.toLower());
+        const bool isNew = there == known.end();
         // Something new is stored the way the others in this folder are.
         const VfsNode* like = !isNew ? there->second : nullptr;
         if (isNew && source.isPicked)
-            for (const auto& [place, texture] : textures)
+            for (const auto& [place, file] : known)
                 if (!like && !place.contains(QLatin1Char('/')))
-                    like = texture;
+                    like = file;
         if (!like) {
             if (source.isPicked)
                 result.asTheyAre << source.file;
@@ -804,18 +644,23 @@ FolderImport planFolderImport(const Session& session, const VfsNode& folder, con
                 ++result.leftOut;
             continue;
         }
-        if (!done.insert(source.place.toLower()).second) {
-            result.failed << tr("%1: another picture for this texture was used").arg(name);
+        if (!done.insert({source.kind, source.place.toLower()}).second) {
+            result.failed << tr("%1: another file for this one was used").arg(name);
             continue;
         }
-        const auto picture = loadPicture(toPath(source.file));
         QStringList notes;
-        auto data = picture ? textureLike(session, *like, *picture, notes) : Result<ByteBuffer>(std::unexpected(picture.error()));
+        const auto convert = [&]() -> Result<ByteBuffer> {
+            if (source.kind == MediaKind::Font)
+                return fontLike(session, *like, toPath(source.file), isNew, notes);
+            const auto picture = loadPicture(toPath(source.file));
+            return picture ? textureLike(session, *like, *picture, notes) : std::unexpected(picture.error());
+        };
+        auto data = convert();
         if (!data) {
             result.failed << QStringLiteral("%1: %2").arg(name, toQString(data.error().message));
             continue;
         }
-        if (!isNew) // (what is new isn't a change of `like`)
+        if (!isNew || source.kind == MediaKind::Font) // (a new texture isn't a change of `like`)
             for (const QString& note : notes)
                 result.notes << QStringLiteral("%1: %2").arg(name, note);
         const QString path = isNew ? source.place + QLatin1Char('.') + toQString(extensionOf(like->name())) : toQString(like->pathRelativeTo(&folder));

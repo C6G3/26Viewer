@@ -1,5 +1,6 @@
 #include "UpdateWindow.hpp"
 
+#include "Steady.hpp"
 #include "Updater.hpp"
 
 #include <QCheckBox>
@@ -51,8 +52,13 @@ UpdateWindow::UpdateWindow(Updater& updater, QWidget* parent)
     m_status->setFont(large);
     m_status->setTextFormat(Qt::RichText);
     m_details->setWordWrap(true);
+    makeRoomFor(m_details, 2);
     m_progress->setRange(0, 1000);
     m_progress->setTextVisible(false);
+    QSizePolicy always = m_progress->sizePolicy(); // (what is under it stays in its place when it comes and goes)
+    always.setRetainSizeWhenHidden(true);
+    m_progress->setSizePolicy(always);
+    makeRoomFor(m_action, {tr("Cancel"), tr("&Install and Restart"), tr("&Check Now"), tr("Open the &Download Page"), tr("&Download")});
     connect(m_action, &QPushButton::clicked, this, &UpdateWindow::act);
 
     auto* texts = new QVBoxLayout;
@@ -109,7 +115,6 @@ void UpdateWindow::refresh()
     const State state = m_updater.state();
     const Release* next = m_updater.newer();
     const QString own = Updater::ownVersion().toString();
-    const bool byHand = Updater::copy() == Updater::Copy::Other;
 
     m_status->setText(state == State::Checking ? tr("Looking for updates…")
                       : next                   ? tr("<span style='color:#1F9D55'>●</span> 26Viewer %1 is available").arg(next->version.toString())
@@ -131,8 +136,8 @@ void UpdateWindow::refresh()
     m_action->setText(state == State::Downloading ? tr("Cancel")
                       : state == State::Ready     ? tr("&Install and Restart")
                       : !next                     ? tr("&Check Now")
-                      : byHand                    ? tr("Open the &Download Page")
-                                                  : tr("&Download"));
+                      : m_updater.canDownload()   ? tr("&Download")
+                                                  : tr("Open the &Download Page"));
     m_action->setDefault(true);
     refreshList();
 }
@@ -186,10 +191,10 @@ void UpdateWindow::act()
     default:
         if (const Release* next = m_updater.newer(); !next)
             m_updater.check();
-        else if (Updater::copy() == Updater::Copy::Other)
-            QDesktopServices::openUrl(next->page);
-        else
+        else if (m_updater.canDownload())
             m_updater.download();
+        else
+            QDesktopServices::openUrl(next->page);
     }
 }
 

@@ -1,6 +1,8 @@
 #include "McpWindow.hpp"
 
+#include "Icons.hpp"
 #include "QtConvert.hpp"
+#include "Steady.hpp"
 #include "Theme.hpp"
 
 #include <QApplication>
@@ -83,7 +85,7 @@ QLabel* wrappingLabel(QWidget* parent)
 } // namespace
 
 McpWindow::McpWindow(QWidget* parent)
-    : QDialog(parent), m_program(wrappingLabel(this)), m_target(wrappingLabel(this)),
+    : ToolWindow(parent), m_program(wrappingLabel(this)), m_target(wrappingLabel(this)),
       m_allowEdits(new QCheckBox(tr("Allow &edits"), this)), m_test(new QPushButton(tr("&Test Connection"), this)),
       m_status(wrappingLabel(this)), m_tools(new QTreeWidget(this)), m_timeout(new QTimer(this))
 {
@@ -129,12 +131,13 @@ McpWindow::McpWindow(QWidget* parent)
     m_otherHint->setText(tr("Cursor (<i>.cursor/mcp.json</i>), Windsurf, Cline and most other apps take the same "
                             "\"mcpServers\" block as Claude Desktop. Apps that ask for a command line take this:"));
 
-    m_test->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
+    m_test->setIcon(icons::theme(QIcon::ThemeIcon::MediaPlaybackStart, QStyle::SP_MediaPlay));
     m_test->setToolTip(tr("Start the server the way an assistant would and see what it offers"));
     connect(m_test, &QPushButton::clicked, this, &McpWindow::test);
     auto* testRow = new QHBoxLayout;
-    testRow->addWidget(m_test);
+    testRow->addWidget(m_test, 0, Qt::AlignTop);
     testRow->addWidget(m_status, 1);
+    makeRoomFor(m_status, 3);
 
     m_tools->setColumnCount(2);
     m_tools->setHeaderLabels({tr("Tool"), tr("What it does")});
@@ -185,6 +188,8 @@ QPlainTextEdit* McpWindow::addPage(QTabWidget* tabs, const QString& title, QLabe
     text->setFont(monospaceFont());
     auto* copy = new QPushButton(tr("&Copy"), page);
     copy->setToolTip(tr("Copy to the clipboard"));
+    copy->setEnabled(false);
+    connect(text, &QPlainTextEdit::textChanged, copy, [text, copy] { copy->setEnabled(!text->toPlainText().isEmpty()); });
     connect(copy, &QPushButton::clicked, this, [text] { QApplication::clipboard()->setText(text->toPlainText()); });
     auto* row = new QHBoxLayout;
     row->addStretch(1);

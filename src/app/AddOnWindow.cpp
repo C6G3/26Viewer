@@ -1,8 +1,11 @@
 #include "AddOnWindow.hpp"
 
+#include "Background.hpp"
+#include "BusyOverlay.hpp"
 #include "GamePickerDialog.hpp"
 #include "Icons.hpp"
 #include "QtConvert.hpp"
+#include "Steady.hpp"
 
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Trash.hpp"
@@ -33,6 +36,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
 #include <QTabWidget>
@@ -81,8 +85,9 @@ class JobWindow final : public QDialog {
 public:
     explicit JobWindow(QWidget* parent, int jobs = 1) : QDialog(parent), m_jobs(jobs), m_text(new QLabel(this)), m_bar(new QProgressBar(this))
     {
+        setObjectName(QStringLiteral("jobWindow")); // (for the tests: it asks nothing)
         setWindowTitle(windowName());
-        setWindowModality(Qt::WindowModal);
+        setWindowModality(Qt::ApplicationModal); // (what it works on may be open in any of the windows)
         setMinimumWidth(420);
         m_bar->setTextVisible(false);
         m_bar->setRange(0, jobs > 1 ? jobs : 0); // (how far a single one is, nobody knows)
@@ -109,6 +114,7 @@ public:
         const AddOnTools::Progress progress = [this, heading](const std::string& step) {
             QMetaObject::invokeMethod(this, [this, text = heading + QLatin1Char('\n') + toQString(step)] { m_text->setText(text); }, Qt::QueuedConnection);
         };
+        const InputGate gate(*this);
         QFutureWatcher<Result<AddOnResult>> watcher;
         QEventLoop loop;
         QObject::connect(&watcher, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
@@ -223,7 +229,7 @@ std::optional<AddOnResult> changeAddOn(QWidget* parent, const AddOnTools& tools,
 }
 
 AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
-    : QDialog(parent), m_games(games), m_pages(new QTabWidget(this)), m_showroom(new ShowroomPage(m_pages)), m_result(wrappingLabel(this)),
+    : ToolWindow(parent), m_games(games), m_pages(new QTabWidget(this)), m_showroom(new ShowroomPage(m_pages)), m_result(wrappingLabel(this)),
       m_show(new QPushButton(tr("&Show in 26Viewer"), this)), m_reveal(new QPushButton(tr("Show in &Explorer"), this))
 {
     setWindowTitle(windowName());
@@ -234,6 +240,7 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     m_pages->addTab(buildNew(), tr("New Add-on"));
     m_pages->addTab(m_showroom, tr("Showroom"));
     connect(m_showroom, &ShowroomPage::saved, this, &AddOnWindow::showSaved);
+    connect(m_showroom, &ShowroomPage::backedUp, this, &AddOnWindow::backedUp);
     // Both pages have one place for what cars mirror.
     connect(&m_style->reflections(), &ReflectionsField::changed, this, [this] { m_showroom->style().reflections().setReflections(m_style->reflections().reflections()); });
     connect(&m_showroom->style().reflections(), &ReflectionsField::changed, this,
@@ -247,12 +254,19 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     connect(m_reveal, &QPushButton::clicked, this, [this] {
         QProcess::startDetached(QStringLiteral("explorer.exe"), {QStringLiteral("/select,"), nativePath(m_made)});
     });
+    // It has its room from the start, so that the buttons above it don't move when there is a result.
+    m_result->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    auto* said = new QScrollArea(this);
+    said->setWidget(m_result);
+    said->setWidgetResizable(true);
+    said->setFrameShape(QFrame::NoFrame);
+    said->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    said->setFixedHeight(3 * fontMetrics().lineSpacing() + 4);
     auto* results = new QHBoxLayout;
-    results->addWidget(m_result, 1);
-    results->addWidget(m_show);
-    results->addWidget(m_reveal);
-    m_show->hide();
-    m_reveal->hide();
+    results->addWidget(said, 1);
+    results->addWidget(m_show, 0, Qt::AlignTop);
+    results->addWidget(m_reveal, 0, Qt::AlignTop);
+    setMade({});
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::hide);
@@ -345,6 +359,7 @@ QWidget* AddOnWindow::buildList()
     m_list->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     m_list->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_listBusy = new BusyOverlay(m_list, BusyOverlay::Kind::Popup);
 
     auto* elsewhere = new QPushButton(tr("From Somewhere &Else"), page);
     elsewhere->setToolTip(tr("Pack or unpack an add-on that lies anywhere on this PC. The result goes to the add-ons of the game; the "
@@ -433,6 +448,7 @@ QWidget* AddOnWindow::buildConverter()
     form->addRow(tr("Preview paint:"), m_style);
     m_convertedForm = addForm(page, form, /*asFile=*/true);
     m_convert = new QPushButton(tr("&Convert"), page);
+    makeRoomFor(m_convert, {tr("&Convert %1 Files").arg(888)});
     connect(m_convert, &QPushButton::clicked, this, &AddOnWindow::convertFiles);
 
     auto* row = new QHBoxLayout;
@@ -479,6 +495,11 @@ QWidget* AddOnWindow::buildNew()
     auto* form = new QFormLayout;
     form->addRow(tr("Name:"), m_name);
     form->addRow(tr("Base model:"), choice);
+    m_startShown = new QLineEdit(page);
+    m_startShown->setReadOnly(true);
+    m_startShown->setAccessibleName(tr("Selected"));
+    m_startShown->setPlaceholderText(tr("Click a car in the list, or Browse"));
+    form->addRow(tr("Selected:"), m_startShown);
     m_newForm = addForm(page, form, /*asFile=*/false);
     m_create = new QPushButton(tr("C&reate"), page);
     connect(m_create, &QPushButton::clicked, this, &AddOnWindow::create);
@@ -506,8 +527,7 @@ void AddOnWindow::setSession(std::shared_ptr<Session> session)
     m_hasStarts = false;
     m_starts->clear();
     m_result->clear();
-    m_show->hide();
-    m_reveal->hide();
+    setMade({});
     if (!m_tools) {
         hide();
         return;
@@ -572,12 +592,26 @@ void AddOnWindow::showInShowroom(const std::filesystem::path& place, const QStri
 
 void AddOnWindow::refreshList()
 {
-    if (!m_tools)
+    const int round = ++m_listRound;
+    if (!m_tools || !m_isOpen) {
+        m_list->clear();
+        m_listBusy->stop();
         return;
+    }
+    // Every one of them is opened for it, and that whenever the user comes to this window.
+    m_listBusy->start(tr("Looking at the add-ons…"));
+    inBackground(this, [tools = m_tools, install = m_install] { return tools->list(install); }, [this, round](const std::vector<AddOn>& addOns) {
+        if (round != m_listRound)
+            return;
+        m_listBusy->stop();
+        showList(addOns);
+    });
+}
+
+void AddOnWindow::showList(const std::vector<AddOn>& addOns)
+{
     m_list->clear();
-    if (!m_isOpen)
-        return;
-    for (const AddOn& addOn : m_tools->list(m_install)) {
+    for (const AddOn& addOn : addOns) {
         auto* item = new QTreeWidgetItem(m_list, {toQString(addOn.name), toQString(addOn.about),
                                                   QLocale().formattedDataSize(static_cast<qint64>(addOn.size), 1, QLocale::DataSizeTraditionalFormat)});
         item->setIcon(0, addOn.isPacked ? icons::archive() : icons::folder());
@@ -750,6 +784,19 @@ QTreeWidgetItem* AddOnWindow::addStartItem(const AddOnStart& start)
     return item;
 }
 
+/// "Chiron  ·  F:\\Blur\\addons\\chiron", or for a car of the game "Dodge Viper ACR  ·  a car of the game".
+QString AddOnWindow::aboutStart(const QTreeWidgetItem* item) const
+{
+    const QVariant id = item ? item->data(0, kStartRole) : QVariant();
+    if (!id.isValid())
+        return {};
+    std::filesystem::path place = toPath(id.toString());
+    std::error_code ec;
+    if (!place.is_absolute() && m_tools && std::filesystem::exists(m_tools->folder(m_install) / place, ec))
+        place = m_tools->folder(m_install) / place;
+    return item->text(0) + QStringLiteral("  ·  ") + (place.is_absolute() ? nativePath(place) : tr("a car of the game"));
+}
+
 void AddOnWindow::chooseStart(QTreeWidgetItem* item)
 {
     m_starts->setCurrentItem(item);
@@ -820,6 +867,12 @@ void AddOnWindow::updateButtons()
     m_convert->setText(files > 1 ? tr("&Convert %1 Files").arg(files) : tr("&Convert"));
     m_remove->setEnabled(!m_files->selectedItems().isEmpty());
     const QTreeWidgetItem* start = m_starts->currentItem();
+    const QString startText = aboutStart(start);
+    if (m_startShown->text() != startText) {
+        m_startShown->setText(startText);
+        m_startShown->setCursorPosition(0);
+        m_startShown->setToolTip(startText);
+    }
     m_create->setEnabled(isReady(m_newForm) && !m_name->text().trimmed().isEmpty() && start && start->data(0, kStartRole).isValid());
 }
 
@@ -904,6 +957,13 @@ void AddOnWindow::create()
     refreshList();
 }
 
+void AddOnWindow::setMade(const std::filesystem::path& place)
+{
+    m_made = place;
+    m_show->setEnabled(!place.empty());
+    m_reveal->setEnabled(!place.empty());
+}
+
 void AddOnWindow::showResults(const std::vector<AddOnResult>& made, int failed)
 {
     if (made.size() == 1 && failed == 0) {
@@ -920,11 +980,9 @@ void AddOnWindow::showResults(const std::vector<AddOnResult>& made, int failed)
             notes += QStringLiteral("<p><b>%1</b><br>%2.</p>").arg(toQString(result.path.filename()).toHtmlEscaped(), toQString(note).toHtmlEscaped());
     m_result->setText(text.trimmed());
     m_result->setToolTip(notes);
+    setMade(made.empty() ? std::filesystem::path() : made.back().path);
     if (made.empty())
         return;
-    m_made = made.back().path;
-    m_show->show();
-    m_reveal->show();
     m_hasStarts = false; // they are something to start from, too
     for (const AddOnResult& result : made)
         emit changed(result.path, {});
@@ -932,30 +990,23 @@ void AddOnWindow::showResults(const std::vector<AddOnResult>& made, int failed)
 
 void AddOnWindow::showResult(const AddOnResult& result, const std::filesystem::path& from)
 {
-    m_made = result.path;
+    setMade(result.path);
     QString text = tr("<b>%1</b> is ready.").arg(toQString(result.path.filename()).toHtmlEscaped());
     for (const std::string& note : result.notes)
         text += QStringLiteral("<br>") + toQString(note).toHtmlEscaped() + QLatin1Char('.');
     m_result->setText(text);
     m_result->setToolTip({});
-    m_show->show();
-    m_reveal->show();
     m_hasStarts = false; // it is something to start from, too
     if (m_pages->currentIndex() == 2)
         loadStarts();
     emit changed(result.path, from);
 }
 
-void AddOnWindow::showSaved(const std::filesystem::path& path, const QString& what, const std::filesystem::path& kept)
+void AddOnWindow::showSaved(const std::filesystem::path& path, const QString& what)
 {
-    m_made = path;
-    QString text = tr("<b>%1</b> has its new %2.").arg(toQString(path.filename()).toHtmlEscaped(), what);
-    if (!kept.empty())
-        text += QStringLiteral("<br>") + tr("The first one is kept: %1").arg(nativePath(kept).toHtmlEscaped());
-    m_result->setText(text);
+    setMade(path);
+    m_result->setText(tr("<b>%1</b> has its new %2.").arg(toQString(path.filename()).toHtmlEscaped(), what));
     m_result->setToolTip({});
-    m_show->show();
-    m_reveal->show();
     emit changed(path, {});
 }
 

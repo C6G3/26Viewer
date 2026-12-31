@@ -209,30 +209,27 @@ TEST_CASE("MCP server: says what is wrong with a call instead of ignoring it")
     CHECK(fs::exists(out / "more.ini"));
 }
 
-TEST_CASE("MCP server: edits need --allow-edits and a backup")
+TEST_CASE("MCP server: an edit says when there is no backup, and never makes one")
 {
     Folder folder;
     mcp::Server server({folder.path, true, "1"});
-    const json::Value edit{json::Object{{"path", "data/notes.txt"}, {"find", "Viper ACR"}, {"replace", "My Car"}}};
+    const fs::path file = folder.path / "data" / "notes.txt";
 
-    auto [refused, refusedError] = tool(server, "edit_text", edit);
-    CHECK(refusedError);
-    CHECK(refused.find("no backup") != std::string::npos);
-    CHECK(readFile(folder.path / "data" / "notes.txt").value().size() == 30); // untouched
+    auto [done, doneError] = tool(server, "edit_text", json::Object{{"path", "data/notes.txt"}, {"find", "Viper ACR"}, {"replace", "My Car"}});
+    INFO(done);
+    CHECK_FALSE(doneError);
+    CHECK(done.find("line 2") != std::string::npos);
+    CHECK(done.contains("note: notes.txt has no backup"));
+    CHECK(findBackup(file, folder.path).empty());
+    const ByteBuffer now = readFile(file).value();
+    CHECK(std::string(reinterpret_cast<const char*>(now.data()), now.size()) == "first line\nthe My Car\nlast\n");
 
     auto [folderOnly, folderError] = tool(server, "backup", json::Object{{"path", "data"}});
     CHECK(folderError);
     CHECK(folderOnly.find("'data' is a folder") != std::string::npos);
-    auto [backedUp, backupError] = tool(server, "backup", json::Object{{"path", "data/notes.txt"}});
-    CHECK_FALSE(backupError);
-    CHECK(fs::exists(findBackup(folder.path / "data" / "notes.txt", folder.path)));
-
-    auto [done, doneError] = tool(server, "edit_text", edit);
-    INFO(done);
-    CHECK_FALSE(doneError);
-    CHECK(done.find("line 2") != std::string::npos);
-    const ByteBuffer now = readFile(folder.path / "data" / "notes.txt").value();
-    CHECK(std::string(reinterpret_cast<const char*>(now.data()), now.size()) == "first line\nthe My Car\nlast\n");
+    CHECK_FALSE(tool(server, "backup", json::Object{{"path", "data/notes.txt"}}).second);
+    CHECK(fs::exists(findBackup(file, folder.path)));
+    CHECK_FALSE(tool(server, "edit_text", json::Object{{"path", "data/notes.txt"}, {"find", "My Car"}, {"replace", "Your Car"}}).first.contains("no backup"));
 
     // Text that occurs twice must be pinned down (or `all`).
     auto [twice, twiceError] =
@@ -342,7 +339,7 @@ TEST_CASE("MCP server: lists, exports and replaces the pictures in a file")
     CHECK(fs::exists(out / "man_one_2.png"));
     CHECK(ask("pictures", {{"out_dir", textOf(out)}, {"filter", "nothing"}}).second);
 
-    // Twice as big, each 2x2 of one colour, one of them see-through: comes out half the size.
+    // Twice as big, each 2x2 of one colour, one of them see-through. Packs are written anew, so it stays as large as it is.
     Image big{8, 8, {}, "", 1, 1};
     for (std::uint32_t y = 0; y < 8; ++y)
         for (std::uint32_t x = 0; x < 8; ++x)
@@ -351,22 +348,16 @@ TEST_CASE("MCP server: lists, exports and replaces the pictures in a file")
     const fs::path source = folder.path / "new badge.png";
     (void)writeFile(source, image::encodePng(big).value());
     const json::Object badge{{"name", "MAN_one"}, {"source", textOf(source)}};
-    auto [refused, refusedError] = ask("replace_picture", badge);
-    CHECK(refusedError);
-    CHECK(refused.find("no backup") != std::string::npos);
-    CHECK(readFile(folder.path / "menu.bpr").value() == pack); // untouched
-
     REQUIRE_FALSE(ask("backup", {}).second);
     auto [done, doneError] = ask("replace_picture", badge);
     INFO(done);
     CHECK_FALSE(doneError);
-    CHECK(done.starts_with("man_one is now new badge.png (4x4 A8R8G8B8, 2 level(s); in 2 places)\nnote: shrunk from 8x8\n"
+    CHECK(done.starts_with("man_one is now new badge.png (8x8 A8R8G8B8, 2 level(s); in 2 places)\nnote: it was 4x4 A8R8G8B8\n"
                            "note: the new picture is see-through in places; the old one was solid everywhere\nwrote menu.bpr"));
     REQUIRE_FALSE(ask("pictures", {{"out_dir", textOf(out)}}).second);
     for (const char* name : {"man_one.png", "man_one_2.png"}) {
         const Image now = image::decodePng(readFile(out / name).value()).value();
-        REQUIRE(now.rgba.size() == 64);
-        CHECK(now.rgba == image::halfSize(big).rgba);
+        CHECK(now.rgba == big.rgba);
     }
     CHECK(image::decodePng(readFile(out / "other.png").value()).value().rgba[0] == 5); // the rest is as it was
 
@@ -383,24 +374,27 @@ TEST_CASE("MCP server: lists, exports and replaces the pictures in a file")
     big.height = 6;
     (void)writeFile(source, image::encodePng(big).value());
     CHECK(problem(badge)
-          == "man_one: the new picture is 8x6; it has to be 4x4, or 2, 4, 8… times as big both ways");
+          == "man_one: a picture of 8x6 can't become a texture: its sides must be multiples of 4 (best 256, 512, 1024, 2048)");
 
     REQUIRE_FALSE(ask("restore_file", {}).second);
     CHECK(readFile(folder.path / "menu.bpr").value() == pack);
 
-    // A file that is one picture: no name is needed.
+    // A file that is one picture: no name is needed. It keeps its size.
     big.height = 8;
     (void)writeFile(source, image::encodePng(big).value());
-    const auto black = image::encodeSurfaces(Image{8, 8, std::vector<std::uint8_t>(256, 0), "", 1, 1}, image::PixelFormat::BC3, 2);
+    const auto black = image::encodeSurfaces(Image{4, 4, std::vector<std::uint8_t>(64, 0), "", 1, 1}, image::PixelFormat::A8R8G8B8, 2);
     (void)writeFile(folder.path / "one.dds", image::writeDds(black.value()).value());
     mcp::Server again({folder.path, true, "1"}); // the folder is listed at the start
     CHECK(tool(again, "pictures", json::Object{{"path", "one.dds"}}).first
-          == "one.dds: 1 picture(s)\n  one  8x8 DXT5 (BC3), 2 level(s)\n");
+          == "one.dds: 1 picture(s)\n  one  4x4 A8R8G8B8, 2 level(s)\n");
     REQUIRE_FALSE(tool(again, "backup", json::Object{{"path", "one.dds"}}).second);
     CHECK(tool(again, "replace_picture", json::Object{{"path", "one.dds"}, {"source", textOf(source)}})
-              .first.starts_with("one is now new badge.png (8x8 DXT5 (BC3), 2 level(s))\nwrote one.dds"));
-    const Image now = image::decodeDds(readFile(folder.path / "one.dds").value()).value();
-    CHECK(std::abs(now.rgba[2] - 200) < 10);
+              .first.starts_with("one is now new badge.png (4x4 A8R8G8B8, 2 level(s))\nnote: shrunk from 8x8\n"));
+    CHECK(image::decodeDds(readFile(folder.path / "one.dds").value())->rgba == image::halfSize(big).rgba);
+    big.height = 6;
+    (void)writeFile(source, image::encodePng(big).value());
+    CHECK(tool(again, "replace_picture", json::Object{{"path", "one.dds"}, {"source", textOf(source)}}).first
+          == "one: the new picture is 8x6; it has to be 4x4, or 2, 4, 8… times as big both ways");
 }
 
 TEST_CASE("MCP server: reads from another folder, but never writes there")

@@ -6,6 +6,23 @@
 
 namespace viewer::app {
 
+namespace {
+
+/// What the tree shows of something that was opened: an archive on its own is shown itself, not the unnamed folder around it.
+const VfsNode& topOf(const Vfs& vfs)
+{
+    const auto& children = vfs.root().children();
+    return vfs.directory().empty() && children.size() == 1 && children.front()->isContainer() ? *children.front() : vfs.root();
+}
+
+/// An archive with what it holds, or any other file.
+Result<const VfsNode*> mount(Vfs& vfs, const std::filesystem::path& file, const ContentRegistry& content)
+{
+    return content.findArchiveFormat(file) ? vfs.mountArchive(file, content) : vfs.mountFile(file, content);
+}
+
+} // namespace
+
 QString Session::title() const
 {
     if (game)
@@ -15,9 +32,7 @@ QString Session::title() const
 
 const VfsNode& Session::top() const
 {
-    // An archive on its own is shown itself, not the unnamed folder around it.
-    const auto& children = vfs.root().children();
-    return vfs.directory().empty() && children.size() == 1 ? *children.front() : vfs.root();
+    return topOf(vfs);
 }
 
 bool Session::isBeingRead() const noexcept
@@ -26,6 +41,17 @@ bool Session::isBeingRead() const noexcept
         return true;
     std::atomic_thread_fence(std::memory_order_acquire); // what the jobs did is done
     return false;
+}
+
+std::shared_ptr<const void> Session::keep(const VfsNode* node) const
+{
+    const VfsNode* root = node;
+    while (root && root->parent())
+        root = root->parent();
+    for (const auto& extra : extras)
+        if (root == &extra->vfs->root())
+            return std::make_shared<const std::pair<std::shared_ptr<const char>, std::shared_ptr<Extra>>>(reading, extra);
+    return reading;
 }
 
 std::vector<std::filesystem::path> Session::extraSources() const
@@ -59,10 +85,10 @@ Result<std::unique_ptr<Session>> openArchiveSession(const GameRegistry& games, c
     for (const auto& g : games.games())
         g->registerContent(session->content);
 
-    auto node = session->vfs.mountArchive(file, session->content);
+    auto node = mount(session->vfs, file, session->content);
     if (!node)
         return std::unexpected(node.error());
-    session->report.archives = 1;
+    session->report.archives = session->vfs.archiveCount();
     session->report.files = (*node)->fileCount();
     return session;
 }
@@ -89,12 +115,12 @@ Result<std::unique_ptr<Session::Extra>> mountExtra(const ContentRegistry& conten
         extra->top = &extra->vfs->root();
         return extra;
     }
-    auto node = extra->vfs->mountArchive(source, content);
+    auto node = mount(*extra->vfs, source, content);
     if (!node)
         return std::unexpected(node.error());
-    extra->report.archives = 1;
+    extra->report.archives = extra->vfs->archiveCount();
     extra->report.files = (*node)->fileCount();
-    extra->top = *node; // show the archive itself, not an unnamed folder around it
+    extra->top = &topOf(*extra->vfs);
     return extra;
 }
 

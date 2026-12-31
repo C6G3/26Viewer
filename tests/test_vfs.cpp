@@ -1,12 +1,16 @@
 #include "TestUtil.hpp"
 
 #include "viewer/core/Hash.hpp"
+#include "viewer/core/Pack.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
 #include "viewer/core/Vfs.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <thread>
 
 using namespace viewer;
 namespace fs = std::filesystem;
@@ -135,6 +139,40 @@ TEST_CASE("Loose files: a new one takes the place of the old one in one step")
     CHECK_FALSE(vfs.replace(file, asBytes("third")));
     CHECK(textOf(readFile(path)) == "new contents");
     CHECK(fs::exists(dir.path / "a.txt.new" / "in the way"));
+    fs::permissions(path, fs::perms::owner_write, fs::perm_options::add); // so that it can be cleared away
+}
+
+TEST_CASE("A file that something looks into for a moment is replaced a moment later")
+{
+    const TempDir dir("vfs_busy");
+    const fs::path path = dir.path / "a.txt";
+    REQUIRE(writeFile(path, asBytes("original")));
+    std::ifstream scanner(path, std::ios::binary); // on Windows nobody can move the file as long as this is open
+    REQUIRE(scanner);
+    std::jthread later([&scanner] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        scanner.close();
+    });
+    REQUIRE(replaceFile(path, asBytes("new")));
+    CHECK(fs::file_size(path) == 3);
+    CHECK_FALSE(fs::exists(dir.path / "a.txt.new"));
+    CHECK(moveTo(dir.path / "nothing", dir.path / "something")); // an error, at once
+}
+
+TEST_CASE("Changes in a folder on the disk, also of files that are read-only")
+{
+    const TempDir dir("vfs_folder_change");
+    const fs::path path = dir.path / "sub" / "a.txt";
+    REQUIRE(writeFile(path, asBytes("original")));
+    fs::permissions(path, fs::perms::owner_write, fs::perm_options::remove);
+    const ByteBuffer data(5, std::byte{'x'});
+    const auto done = pack::change(PlaceChange{dir.path / "sub", {{.kind = ArchiveChange::Kind::Write, .path = "a.txt", .name = {}, .data = data},
+                                                                 {.kind = ArchiveChange::Kind::Write, .path = "more/b.txt", .name = {}, .data = data}}},
+                                   ContentRegistry{});
+    REQUIRE(done);
+    CHECK(readFile(path).value() == data);
+    CHECK(readFile(dir.path / "sub" / "more" / "b.txt").value() == data);
+    CHECK((fs::status(path).permissions() & fs::perms::owner_write) == fs::perms::none);
     fs::permissions(path, fs::perms::owner_write, fs::perm_options::add); // so that it can be cleared away
 }
 

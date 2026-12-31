@@ -37,6 +37,7 @@ is what lets new games reuse everything that isn't specific to them.
 | Bundle | An archive that also is one thing to look at, such as a car in one file (`Archive::isBundle()`). See below. |
 | `ImageDecoder` / `StructureParser` | Turn file bytes into an `Image` (RGBA8) or a `StructureNode` tree. |
 | `TextureDictionaryFormat` | Files with several textures. `canRebuild()`: they can be written anew, so textures may change size, come and go. |
+| `FontDecoder`, `SheetFontFormat` | Fonts: outlines, which a game's format may also be able to write (`writes()`), and letters that are pictures on sheets with a table. See below. |
 | `FileTypeRegistry` | Extension → description + `FileCategory` (drives icons and previewers). |
 | `ContentRegistry` | Holds all of the above for a session. Built-ins first, then the game's; lookups go newest-first so a game can override a global handler. |
 | `Game` | A game module: `info()`, `detectInstall(dir)`, `suggestInstallPaths()`, `registerContent(registry)`; `loadOrder(path)` when a file can be in several places, `modCopyOf(file)` when changed archives belong somewhere else, `addOnTools()` when a plugin brings add-ons into it. |
@@ -95,6 +96,23 @@ the game back byte for byte.
 Add-ons come from anywhere, so everything that reads one runs inside `guarded()`: whatever is wrong with it becomes an error with a
 reason. A test breaks an add-on at random places a few hundred times over (`BLUR_DAMAGE=5000` for a longer look).
 
+### Export: one way out for all
+
+`core/Export.hpp` turns files into ones that other programs open, for the app, the CLI and the MCP server. `look()` says what a file can become (`Kind`),
+from its name and first bytes (`Vfs::readStart` unpacks no more than those). `formatsOf()` lists the formats for a kind, `setTargets()` gives every file its name
+without two getting the same, and `write()` does it. **What can't be converted is an error**, never a copy that looks as if it had worked; what nothing can be made
+of is `Kind::Plain`, and the window says so before anything is written. A model as `.obj` is three things that name each other: `mesh::toObj`
+gives the shape, the `.mtl` and which pictures belong to it.
+
+A new decoder is exported by itself once `look()` knows its kind.
+
+### Fonts
+
+`Font` holds outlines, whatever they come from. FreeType and HarfBuzz, which come with Qt, read `.ttf`, `.otf`, `.woff`… (`fonts::read`) and draw letters as pixels
+(`fonts::draw`); `fonts::toTrueType` writes a `.ttf`. Into a game a font goes through `core/FontImport.hpp`: `importTarget()` finds out whether a file
+is a font of the game's own format or belongs to letters on sheets, and `importFont()` makes the changed files. A format takes size and
+baseline from the font whose place it takes (`capitalOf`), and keeps characters that the new one lacks.
+
 ### Global vs game-specific
 
 Anything that more than one game could use goes in `src/core` (or a future
@@ -147,8 +165,8 @@ What happens after a double-click, and what must stay out of it:
    `vehicles.meta` and `vehshare.ytd` on threads of their own while it reads the model.
    `Mesh::textureFiles` says which packs it asked for and what it took from each.
 3. Back on the UI thread the views are filled, and the model goes to the graphics card (only the
-   textures that are drawn).
-4. Later, when they are looked at: the structure (`showStructure()`), the wireframe (`makeEdges()`),
+   textures that are drawn), see below.
+4. Later, when they are looked at: the structure (`showStructure()`), the wireframe (`EdgesOnCard`),
    which vertex follows which bone (when an animation is chosen).
 
 **Never go through a whole game for one file.** GTA V has 400,000 files. Looking for something in all of them
@@ -157,6 +175,22 @@ goes by name (`Vfs::findAllByName`, an index made once) or by extension, without
 lists say is read once and kept (`VehicleTextures`).
 
 The Properties tab says how long each step took ("Opened in").
+
+### A model on its way to the graphics card
+
+A track is a GB in 2,900 textures and 14 million vertices. Handing that over takes two seconds, and getting rid of it another one.
+
+| Part | Does |
+|---|---|
+| `ModelOutline` | Worked out in the background, with the file: what each part is coloured with, where it is, and in which piece it goes over |
+| `ModelOnCard`, `EdgesOnCard` | The buffers and textures. `bring()` and `free()` go in steps of a hundredth of a second, and ask `GoOn` between them |
+| `BackgroundGraphics` | A second OpenGL context beside that of the view, for the thread pool. Also loads the driver when a game opens (`warmUp()`) |
+| `ModelCanvas` | Hands over a small model with the first picture, a large one in the background; `work()` says what is still missing |
+
+**The driver has one lock for everybody.** Whoever takes it again and again starves the windows, even from another thread. So the steps wait for
+the windows (`Application::letWindowsGoFirst()`, from `Application::notify()`) and for the graphics card (`CardMark`): the driver would do that by itself, but
+with the lock in its hand. Contexts are only made and removed in the thread of the windows. Without a second context (a very old driver) a large model
+goes over at once, as before.
 
 ## Editing (replace / restore)
 
@@ -176,13 +210,20 @@ The Properties tab says how long each step took ("Opened in").
 - App side: everything that writes is gated behind **Edit Mode**
   (`MainWindow::setEditMode`, off at start-up, confirmation required). In Edit
   Mode the preview shows a red banner for items whose archive/loose file has no
-  backup, with *Back Up Now* (`startBackup`). `AssetEditor` validates
+  backup, with *Back Up Now* (`startBackup`). The same goes for add-ons. `AssetEditor` validates
   replacements (same extension; must still decode if the type has a decoder);
-  the confirmation offers *Back Up & Replace* when no backup exists. After an
+  without a backup the question says so (`askToChange`), until the user has ticked *Do not show this backup reminder again*. After an
   edit `MainWindow::refreshAfterEdit` reads what was written (`EditResult::files`) and reselects the item. Restore
   Original on a file inside an archive puts back just that file from the
   archive's backup (`startRestoreFile`, a normal replace); on an archive or a
   loose file it closes the session, copies the whole backup back, then reopens.
+- **Import** (`Importer`, `MainWindowImport.cpp`) turns what the user has into what the file needs, by what it is (`ImportKind`): songs go into a bank, pictures into a
+  texture or a pack, fonts into a font. The same goes for files dropped on it, and for a whole folder (`planFolderImport`).
+- **One change after the other.** The tree says where the files lie in an archive, and that is what a change changes. `MainWindow::isChanging()` is true from the
+  beginning of a change until the tree has followed it; until then nothing is read for another change, written or exported. And an archive's object that
+  only knows what the archive was like when it was opened refuses to write when it isn't like that any more (`PakArchive::checkUnchanged`).
+- **Nobody can move a file while a virus scanner looks into it**, and they look into everything that was just written. `moveTo()` waits for up to two
+  seconds; use it for every file that takes the place of another.
 - **Changing what an archive holds**: formats whose `Archive::canChange()` is true take a list of
   `ArchiveChange`s (write, add folder, remove, rename) and make all of them or none. `Vfs::change(folder, …)`
   is the way there; `core/Pack.hpp` turns files, folders and pictures from the disk into such changes, and a
@@ -288,7 +329,31 @@ per-game install paths, last session (`[session] kind/game/path/selection`,
 - Archives are opened once and read concurrently, so `Archive::read` must not mutate shared state.
 - Worker lambdas capture the `shared_ptr<Session>`, never raw pointers to it, and a copy of `Session::reading`
   when they use the tree.
-- Only the UI thread touches widgets/models; results come back via `QFutureWatcher`.
+- Only the UI thread touches widgets/models; results come back via `QFutureWatcher` or `inBackground()` (`Background.hpp`).
+- A window that may be closed meanwhile gives its job `Session::keep(node)`, and nobody waits for the job. `main` waits for the thread pool at the very end.
+- `runBusy()` is for what the user has to wait for: it locks all windows, and after 0.3 s a dialog says why.
+- What is large is shared with `shareLarge()`: whoever lets go of it last, it is freed in the background.
+
+## Loading popups and windows
+
+`BusyOverlay` is the popup of a window or a part of one: a card that covers what isn't there yet (`Cover`), a card over something that can be used on (`Popup`), or
+a line at the bottom for a job beside everything else (`Note`, `BusyOverlay::of(window)`). It shows up after a quarter of a second. Which one is for what, with
+recipes: `.claude/skills/loading-popups`.
+
+Windows that can stay open have no parent, because Windows keeps one in front of its parent for good. `MainWindow::otherWindows()` knows all of them, for the
+menu *Window* and for closing them with the main one; `bringUp()` (`Windows.hpp`) brings one to the front when the user asks for it.
+
+## Windows that keep still
+
+Nothing may move under the mouse because a text changes: people click where a button was a moment ago.
+
+- What is only sometimes there keeps its room or is greyed out, instead of coming and going.
+- `Steady.hpp` gives labels and buttons the room for the longest text they will ever show.
+- `ToolWindow` is the base of windows that ask nothing (*Hashes*, *Addon Tools*…). In a plain `QDialog`, Enter in a field presses some button.
+- `SeekSlider` is the time line: a click goes there. Other sliders only move by a page.
+
+`tests/app` uses the windows as a person would, off-screen: it clicks buttons, answers dialogs, compares where everything is before and after
+(`test::places`), and looks for buttons that do nothing. For that, everything but `main()` is in the library `viewer_gui`.
 
 ## Theming
 
@@ -303,19 +368,33 @@ per-game install paths, last session (`[session] kind/game/path/selection`,
   choose from costs half a second when it is first used.
 - File-type icons are SVGs with mid-saturation accents that work on both backgrounds.
 
-## Adding a game
+## Add a game
 
-1. **Research** the formats: hex-dump headers, prototype a reader in
-   `tools/research/<game>_*.py`, and verify it over *every* archive the game ships.
-   Document the result in `docs/formats/<game>.md`.
-2. **Create the module** `src/games/<game>/`:
-   - `CMakeLists.txt`: `add_library(viewer_game_<game> STATIC …)` linking `viewer::core`.
-   - `<Game>Game.cpp`: a `Game` subclass and
-     `void viewer::games::<game>::registerModule(GameRegistry& r) { r.add(std::make_unique<…>()); }`.
-   - One `ArchiveFormat` + `Archive` per container format.
-   - Optional `ImageDecoder` / `StructureParser` for game-specific files.
-   - `registerContent()` registers all of the above and the game's file types.
-3. **Enable it**: `-DVIEWER_GAMES="blur;gta5;<game>"` (or change the default in `CMakeLists.txt`).
-4. **Test it**: synthetic-archive tests in `tests/` (see `test_blur_pak.cpp`) or in the module's own `tests/tests.cmake`,
-   plus `26viewer-cli verify <install>` against the real game.
-5. **Document**: add a row to the README's supported games table.
+`<game>` is a short name for the game, for example `blur`.
+
+1. Find out how the formats of the game are made. Write a small program in Python for this, `tools/research/<game>_….py`.
+2. Read all archives of the game with this program. Make sure that there are no errors.
+3. Write a description of the formats into `docs/formats/<game>.md`.
+4. Make the folder `src/games/<game>` with these files:
+
+   | File | Contents |
+   | --- | --- |
+   | `CMakeLists.txt` | `add_library(viewer_game_<game> STATIC …)` with the library `viewer::core` |
+   | `<Game>Game.cpp` | a class that comes from `Game`, and the function `registerModule` |
+   | one file for each type of archive | a class that comes from `ArchiveFormat`, and one that comes from `Archive` |
+
+   `registerModule` tells 26Viewer that the game is there:
+
+   ```cpp
+   void viewer::games::<game>::registerModule(GameRegistry& r)
+   {
+       r.add(std::make_unique<…>());
+   }
+   ```
+
+5. In the function `registerContent()` of your class, register the archives and all types of files.
+6. If the game has its own pictures or tables, add an `ImageDecoder` or a `StructureParser`, and register it there too.
+7. Add the game to the build: `-DVIEWER_GAMES="blur;gta5;<game>"`. To add it for all builds, change `CMakeLists.txt`.
+8. Write tests that make small archives themselves. `tests/test_blur_pak.cpp` is an example. Put them into `tests`, or into `tests/tests.cmake` of the module.
+9. Do a test with the game: `26viewer-cli verify "[game folder]"`.
+10. Add the game to the tables of the README.

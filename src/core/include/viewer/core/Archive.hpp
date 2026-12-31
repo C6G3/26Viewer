@@ -48,6 +48,20 @@ struct ReplaceReport {
     std::vector<std::string> warnings;
 };
 
+/// Other contents for a file that is there, told by what is different in them: a bank with all the music of a game gets one more song, say, without
+/// anybody reading or writing the rest of it.
+struct FilePatch {
+    struct Piece {
+        std::uint64_t at = 0;
+        ByteBuffer data;
+    };
+    std::uint64_t size = 0;    ///< Of the file afterwards.
+    std::vector<Piece> pieces; ///< In the order of their places, and none on top of another. Behind the old end, what no piece says is 0.
+
+    /// The whole file.
+    [[nodiscard]] ByteBuffer appliedTo(ByteBuffer original) const;
+};
+
 /// One change to what an archive holds (see Archive::change).
 struct ArchiveChange {
     enum class Kind {
@@ -55,11 +69,13 @@ struct ArchiveChange {
         AddFolder, ///< Makes an empty folder.
         Remove,    ///< Takes out a file, or a folder with everything in it.
         Rename,    ///< Gives the file or folder at `path` the name `name`.
+        Patch,     ///< Changes some places of the file at `path`. Only for archives that canPatch(); pack::change() takes care of the others.
     };
     Kind kind = Kind::Write;
     std::string path; ///< Inside the archive, with forward slashes.
     std::string name; ///< Rename: the new name, without a path.
     ByteBuffer data;  ///< Write: the file's contents.
+    FilePatch patch{};
 };
 
 /// An opened archive. Implementations must allow read() from several threads
@@ -74,6 +90,10 @@ public:
 
     /// Returns the fully decompressed contents of entry `index`.
     [[nodiscard]] virtual Result<ByteBuffer> read(std::size_t index) const = 0;
+
+    /// The first `count` bytes of entry `index`, or all if it has fewer: enough to tell what it is. The default unpacks
+    /// the whole entry for them; formats override this.
+    [[nodiscard]] virtual Result<ByteBuffer> readStart(std::size_t index, std::size_t count) const;
 
     /// Random access to entry `index` without necessarily loading all of it.
     /// The default reads the whole entry once; formats override this for
@@ -107,7 +127,8 @@ public:
 
     /// Writes new contents for entry `index` into the archive file on disk,
     /// keeping the entry's name. Encodes the data the same way the original
-    /// was stored. This object is NOT updated: re-open the archive afterwards.
+    /// was stored. This object is NOT updated: re-open the archive afterwards. A format whose object only knows what the
+    /// archive was like when it was opened refuses the next change until then.
     /// Callers are responsible for backups (see Vfs::replace).
     [[nodiscard]] virtual Result<ReplaceReport> replace(std::size_t /*index*/, ByteSpan /*data*/) const
     {
@@ -121,6 +142,9 @@ public:
     /// True if this format implements change(): files and folders can be added,
     /// renamed and taken out.
     [[nodiscard]] virtual bool canChange() const noexcept { return false; }
+
+    /// True if change() knows what to do with a Patch.
+    [[nodiscard]] virtual bool canPatch() const noexcept { return false; }
 
     /// Makes all of `changes` in the archive file on disk, or none when one of
     /// them can't be made. As with replace(), re-open the archive afterwards.

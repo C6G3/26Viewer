@@ -1,117 +1,163 @@
-# Building
+# Build 26Viewer
 
-## Prerequisites (Windows)
+This guide is for developers. A user does not build the program: the [Releases](https://github.com/C6G3/26Viewer/releases) contain all files.
 
-1. Install [MSYS2](https://www.msys2.org/) to `C:\msys64` (the default).
-2. In an **MSYS2 UCRT64** shell, install the toolchain and libraries:
+## Install the tools
+
+1. Install [MSYS2](https://www.msys2.org/) into `C:\msys64`. This is its usual folder.
+2. Open the terminal **MSYS2 UCRT64**.
+3. Install the compiler and the libraries:
 
    ```bash
-   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-imageformats mingw-w64-ucrt-x86_64-qt6-multimedia mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
+   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-harfbuzz mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-imageformats mingw-w64-ucrt-x86_64-qt6-multimedia mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-catch
    ```
 
-Tested with GCC 15.2, CMake 4.2, Qt 6.10.1. Minimums: C++23 compiler
-(`std::expected`, `std::print`), CMake 3.25, Qt 6.8. The GTA V module needs GCC 15
-(`#embed`); leave it out of `VIEWER_GAMES` for an older one.
+If MSYS2 is in a different folder, change the preset `mingw-base` in `CMakePresets.json`. As an alternative, make a file `CMakeUserPresets.json` with your
+own preset. Git ignores this file.
 
-If MSYS2 lives elsewhere, edit the `mingw-base` preset in `CMakePresets.json`
-(or create a git-ignored `CMakeUserPresets.json` that overrides it).
+| Tool | Oldest version | Version of our tests |
+| --- | --- | --- |
+| GCC | 15 | 15.2 |
+| CMake | 3.25 | 4.2 |
+| Qt | 6.8 | 6.10.1 |
 
-## Build, test, run
+An older GCC is possible without the GTA V module. See [Settings of the build](#settings-of-the-build). C++23 is always necessary.
 
-The presets put `C:\msys64\ucrt64\bin` on `PATH` for you, so these work from
-PowerShell, cmd or Git Bash:
+## Build the program, and do the tests
+
+Use these commands in PowerShell, `cmd` or Git Bash:
 
 ```bash
-cmake --preset debug            # configure → build/debug
-cmake --build --preset debug    # compile
-ctest --preset debug            # unit tests
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
 ```
 
-Binaries land in `build/<preset>/bin/`. When launching them directly (outside
-the presets), `C:\msys64\ucrt64\bin` must be on `PATH` so the Qt DLLs are found.
+| Command | What it does |
+| --- | --- |
+| `cmake --preset debug` | Prepares the folder `build/debug`. |
+| `cmake --build --preset debug` | Builds all programs. They are then in `build/debug/bin`. |
+| `ctest --preset debug` | Does all tests that do not use a game. |
 
-Integration tests against real files (optional), with a Blur or GTA V install:
+The presets add `C:\msys64\ucrt64\bin` to `PATH`. If you start a program without the presets, add this folder to `PATH` first. If you do not, Windows
+does not find the Qt files.
+
+### Tests with a game
+
+Write the folder of your game into a variable before you start the tests:
 
 ```bash
 BLUR_DIR="[Blur folder]" ctest --preset debug
 GTA5_DIR="[GTA V folder]" ctest --preset debug
 ```
 
-For a whole GTA V install there are the commands `verify`, `media` and `decompile` of the
-CLI; give them one archive or a filter (`x64e.rpf`, `.awc`), or they read 126 GB.
+These tests read the files of the game, and do not change them. GTA V has 126 GB of files. To examine only some of them, use the
+[commands](CLI.md) `verify`, `media` and `decompile`. Add one archive or a part of a name, for example `x64e.rpf` or `.awc`.
 
-### Options
+### Tests of the windows
 
-| CMake option | Default | Meaning |
-|---|---|---|
-| `VIEWER_GAMES` | `blur;gta5` | Game modules to compile in (`;`-separated). |
-| `VIEWER_BUILD_APP` | `ON` | Qt desktop application. |
-| `VIEWER_BUILD_CLI` | `ON` | `26viewer-cli`. |
-| `VIEWER_BUILD_TESTS` | `ON` | Catch2 tests. |
+`viewer_app_tests` uses the windows of 26Viewer, but you do not see them. To get a picture of each window, write a folder into the variable `VIEWER_SHOTS`.
 
-A build folder remembers its options. If it was made before a game was added, that game
-is missing from the app; tell it once (with the quotes). `release` always has the games that are released:
+Some tests start only when you write their name:
+
+| Name | Variables | What it does |
+| --- | --- | --- |
+| `"How long the window doesn't answer"` | `BLUR_DIR` | Shows for how much time the window stops in each step, and what the cause is. |
+| `"How long the window doesn't answer in 3D"` | `BLUR_DIR`, `QT_QPA_PLATFORM=windows` | Does the same for cars and tracks, with the graphics card of this PC. |
+| `"Views in 3D come and go at any moment"` | `BLUR_DIR`, `QT_QPA_PLATFORM=windows` | Opens, turns and closes 3D models. `VIEWER_STEPS` sets how many times. |
+| `"[.windows]"` | `QT_QPA_PLATFORM=windows` | Examines the messages that Windows sends for a mouse. |
+
+### Settings of the build
+
+| Setting | Usual value | Function |
+| --- | --- | --- |
+| `VIEWER_GAMES` | `blur;gta5` | The games that 26Viewer can open. Write `;` between them. |
+| `VIEWER_BUILD_APP` | `ON` | Builds `26Viewer.exe`. |
+| `VIEWER_BUILD_CLI` | `ON` | Builds `26viewer-cli.exe`. |
+| `VIEWER_BUILD_TESTS` | `ON` | Builds the tests. |
+
+A build folder keeps its settings. If a game is missing in 26Viewer, set the games again, with the quotation marks:
 
 ```bash
 cmake --preset debug "-DVIEWER_GAMES=blur;gta5"
 ```
 
-## Packaging (dist/)
+The preset `release` always contains all games of a release.
 
-```bash
-cmake --preset release
-cmake --build --preset release
-cmake --install build/release
-```
+## Make the files for a user
 
-`dist/release/` is then self-contained: `cmake/Deploy.cmake` runs
-`windeployqt6` and copies every MinGW/MSYS2 DLL the binaries need (resolved
-with `file(GET_RUNTIME_DEPENDENCIES)`).
-
-To share it, make the installer and the zip in one go (`pacman -S mingw-w64-ucrt-x86_64-nsis` once, for the
-installer):
-
-```bash
-cmake --build --preset release --target installer
-```
-
-`dist/` then has `26Viewer-<version>-windows-x64-setup.exe` and `26Viewer-<version>-windows-x64.zip` (updates look for releases with these
-names, see [Architecture](ARCHITECTURE.md#updates)). The installer is
-for the current user and needs no administrator (`packaging/26Viewer.nsi`).
-
-## Making a release
-
-GitHub builds releases (`.github/workflows/build.yml`):
-
-1. Set the new version in `CMakeLists.txt` (`project(26Viewer VERSION 0.3.0 …)`), commit and push.
-2. Tag that commit and push the tag:
+1. Build the program:
 
    ```bash
-   git tag v0.3.0
-   git push origin v0.3.0
+   cmake --preset release
+   cmake --build --preset release
    ```
 
-3. The workflow builds, runs the tests, makes the installer and the zip, checks that the tag
-   matches the version, and publishes **26Viewer v0.3.0** on the repository's
-   Releases page with `26Viewer-0.3.0-windows-x64-setup.exe` and `26Viewer-0.3.0-windows-x64.zip`. What the
-   release says is in `docs/releases/v0.3.0.md`. If anything fails, nothing is published:
-   fix it, delete the tag (`git push --delete origin v0.3.0`, `git tag -d v0.3.0`)
-   and tag again. With `[skip tests]` in the commit's message GitHub builds and publishes without the tests, for a commit that was
-   tested on your PC.
+2. Install the tool that makes the setup program. You do this only one time:
 
-## UI screenshots from the command line
+   ```bash
+   pacman -S mingw-w64-ucrt-x86_64-nsis
+   ```
+
+3. Make the files:
+
+   ```bash
+   cmake --build --preset release --target installer
+   ```
+
+The folder `dist` then contains these files:
+
+| File | Function |
+| --- | --- |
+| `26Viewer-<version>-windows-x64-setup.exe` | Installs 26Viewer for one user. The rights of an administrator are not necessary. |
+| `26Viewer-<version>-windows-x64.zip` | Contains 26Viewer for use without installation. |
+
+Do not change these names. The [updates](ARCHITECTURE.md#updates) of 26Viewer find a release by them.
+
+`cmake --install build/release` makes only the folder `dist/release`. This folder contains all files that 26Viewer uses, also the Qt files.
+
+## Make a release
+
+GitHub makes the release (`.github/workflows/build.yml`).
+
+1. Write the new version into `CMakeLists.txt`, for example `project(26Viewer VERSION 0.12.0 …)`.
+2. Write the changes into `docs/releases/v0.12.0.md`. GitHub shows this text on the page of the release.
+3. Commit the files, and push them to `main`.
+4. Add a tag with the name of the version, and push it:
+
+   ```bash
+   git tag v0.12.0
+   git push origin v0.12.0
+   ```
+
+GitHub then builds 26Viewer, does the tests, and makes sure that the tag agrees with the version. After that, it makes the release with the two files.
+
+If `[skip tests]` is in the message of the commit, GitHub does not do the tests. Use this only for a commit that you examined on your PC.
+
+If there is an error, GitHub does not make a release:
+
+1. Correct the error, and commit the change.
+2. Delete the tag:
+
+   ```bash
+   git push --delete origin v0.12.0
+   git tag -d v0.12.0
+   ```
+
+3. Do step 4 of the procedure above again.
+
+## Make pictures of the window
 
 ```bash
 build/release/bin/26Viewer.exe "[Blur folder]" --select "cache/root.pak/graphics/textures/flags/amboyflag.texture" --theme dark --screenshot docs/images/screenshot-dark.png
 ```
 
-The window is rendered off-screen, so nothing flashes on the desktop. `--wait 6000` takes the picture that many
-milliseconds later, for example to see what the window makes of files that change meanwhile.
+This command saves a picture of the window, and closes 26Viewer. You do not see a window. With `--wait 6000`, it makes the picture after 6 seconds.
 
-## Troubleshooting
+## If the build has a problem
 
-| Symptom | Fix |
-|---|---|
-| `undefined reference to std::__open_terminal` | Link `stdc++exp` (already done in `cmake/ProjectOptions.cmake`). |
-| App starts then exits silently | Qt DLLs not found: add `C:\msys64\ucrt64\bin` to `PATH` or use `dist/`. |
-| `Could not find a package configuration file provided by "Qt6"` | Install `qt6-base` or point `CMAKE_PREFIX_PATH` at your Qt. |
+| What you see | What to do |
+| --- | --- |
+| `undefined reference to std::__open_terminal` | Add the library `stdc++exp`. `cmake/ProjectOptions.cmake` does this. |
+| 26Viewer starts, and then closes without a message. | Windows does not find the Qt files. Add `C:\msys64\ucrt64\bin` to `PATH`, or use the program in `dist/release`. |
+| `Could not find a package configuration file provided by "Qt6"` | Install `qt6-base`, or write the folder of your Qt into `CMAKE_PREFIX_PATH`. |

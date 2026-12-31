@@ -4,12 +4,15 @@
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Concurrent Network Svg OpenGLWidgets Multimedia MultimediaWidgets)
 qt_standard_project_setup()
 
-qt_add_executable(viewer_app WIN32
-    main.cpp
+# Everything but main(): the tests of the windows (tests/app) are made of it, too.
+qt_add_library(viewer_gui STATIC
     AddOnWindow.cpp
     AddOnWindow.hpp
+    Application.cpp
+    Application.hpp
     AssetEditor.cpp
     AssetEditor.hpp
+    Background.cpp
     Background.hpp
     BackupBanner.cpp
     BackupBanner.hpp
@@ -17,8 +20,6 @@ qt_add_executable(viewer_app WIN32
     BusyOverlay.hpp
     Extractor.cpp
     Extractor.hpp
-    Exporter.cpp
-    Exporter.hpp
     FolderView.cpp
     FolderView.hpp
     FolderWatcher.cpp
@@ -27,26 +28,36 @@ qt_add_executable(viewer_app WIN32
     GamePickerDialog.hpp
     HashWindow.cpp
     HashWindow.hpp
+    History.cpp
+    History.hpp
     McpWindow.cpp
     McpWindow.hpp
     Icons.cpp
     Icons.hpp
+    Importer.cpp
+    Importer.hpp
     ImportExportDialogs.cpp
     ImportExportDialogs.hpp
     MainWindow.cpp
     MainWindow.hpp
+    MainWindowAddOns.cpp
     MainWindowArchives.cpp
     MainWindowImport.cpp
     MainWindowRefresh.cpp
     MainWindowUpdates.cpp
+    Media.cpp
+    Media.hpp
     MediaFiles.cpp
     MediaFiles.hpp
     MenuBar.cpp
     MenuBar.hpp
+    NameLists.hpp
     PicturePanel.cpp
     PicturePanel.hpp
     PreviewWindow.cpp
     PreviewWindow.hpp
+    SeekSlider.cpp
+    SeekSlider.hpp
     SettingsDialog.cpp
     SettingsDialog.hpp
     QtConvert.hpp
@@ -56,6 +67,8 @@ qt_add_executable(viewer_app WIN32
     Session.hpp
     ShowroomPage.cpp
     ShowroomPage.hpp
+    SideButtons.cpp
+    SideButtons.hpp
     SongReader.cpp
     SongReader.hpp
     SoundBanks.cpp
@@ -64,11 +77,15 @@ qt_add_executable(viewer_app WIN32
     SoundDialogs.hpp
     SoundPanel.cpp
     SoundPanel.hpp
+    Steady.cpp
+    Steady.hpp
     TextEditorWindow.cpp
     TextEditorWindow.hpp
     TextureBrowser.cpp
     TextureBrowser.hpp
     ToggleButton.hpp
+    ToolWindow.cpp
+    ToolWindow.hpp
     Updater.cpp
     Updater.hpp
     UpdateWindow.cpp
@@ -77,8 +94,14 @@ qt_add_executable(viewer_app WIN32
     Theme.hpp
     VfsModel.cpp
     VfsModel.hpp
+    Windows.cpp
+    Windows.hpp
     preview/AnimationSupport.cpp
     preview/AnimationSupport.hpp
+    preview/AnimationView.cpp
+    preview/AnimationView.hpp
+    preview/BackgroundGraphics.cpp
+    preview/BackgroundGraphics.hpp
     preview/Checkerboard.cpp
     preview/Checkerboard.hpp
     preview/DetailsPanel.cpp
@@ -89,6 +112,10 @@ qt_add_executable(viewer_app WIN32
     preview/HexView.hpp
     preview/ImageView.cpp
     preview/ImageView.hpp
+    preview/ModelCanvas.cpp
+    preview/ModelCanvas.hpp
+    preview/ModelOnCard.cpp
+    preview/ModelOnCard.hpp
     preview/ModelView.cpp
     preview/ModelView.hpp
     preview/PreviewPane.cpp
@@ -101,15 +128,12 @@ qt_add_executable(viewer_app WIN32
     preview/TextView.hpp
     preview/TextureFileList.cpp
     preview/TextureFileList.hpp
-    preview/TexturePackView.cpp
-    preview/TexturePackView.hpp
     preview/VideoView.cpp
     preview/VideoView.hpp
 )
-set_target_properties(viewer_app PROPERTIES OUTPUT_NAME "26Viewer")
 
 file(GLOB _type_icons CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/resources/icons/types/*.svg")
-qt_add_resources(viewer_app "app_resources"
+qt_add_resources(viewer_gui "app_resources"
     PREFIX "/"
     BASE "${PROJECT_SOURCE_DIR}/resources"
     FILES
@@ -119,12 +143,17 @@ qt_add_resources(viewer_app "app_resources"
         "${PROJECT_SOURCE_DIR}/resources/icons/textures.svg"
         ${_type_icons})
 
-target_compile_definitions(viewer_app PRIVATE
+target_include_directories(viewer_gui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(viewer_gui PUBLIC
     VIEWER_VERSION="${PROJECT_VERSION}"
     QT_DISABLE_DEPRECATED_UP_TO=0x060800)
-target_link_libraries(viewer_app PRIVATE
+target_link_libraries(viewer_gui PUBLIC
     viewer::core viewer::games viewer::options
     Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Svg Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets)
+
+qt_add_executable(viewer_app WIN32 main.cpp)
+set_target_properties(viewer_app PROPERTIES OUTPUT_NAME "26Viewer")
+target_link_libraries(viewer_app PRIVATE viewer_gui)
 
 if(WIN32)
     get_target_property(_qmake Qt6::qmake IMPORTED_LOCATION)

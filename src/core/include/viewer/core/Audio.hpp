@@ -115,6 +115,14 @@ public:
         (void)change;
         return std::unexpected(Error{ErrorCode::Unsupported, "this audio format can't be rebuilt yet"});
     }
+    /// The same as rebuild(), told by what is different. Only a little of `original` is read for it. Nothing when more of the bank would have to move:
+    /// then it takes a rebuild().
+    [[nodiscard]] virtual Result<std::optional<FilePatch>> patch(const ByteSource& original, const BankChange& change) const
+    {
+        (void)original;
+        (void)change;
+        return std::nullopt;
+    }
     /// The bank with other sounds in the place of some, which aren't packed yet: sound i becomes `replacements[i]` when that
     /// holds one.
     [[nodiscard]] Result<ByteBuffer> replaceSounds(ByteSpan original, std::span<const std::optional<AudioClip>> replacements) const;

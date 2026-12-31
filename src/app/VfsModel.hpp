@@ -9,6 +9,7 @@
 #include <QIcon>
 #include <QSortFilterProxyModel>
 
+#include <unordered_map>
 #include <vector>
 
 namespace viewer::app {
@@ -76,11 +77,18 @@ private:
 [[nodiscard]] VfsModel::Root mainRoot(const Session& session);
 [[nodiscard]] VfsModel::Root extraRoot(const Session::Extra& extra);
 
-/// Sorting (folders first) and recursive name filtering.
+/// Sorting (folders first), and searching in the names of files.
 class VfsFilterModel : public QSortFilterProxyModel {
     Q_OBJECT
 public:
     explicit VfsFilterModel(QObject* parent = nullptr);
+
+    /// Leaves only the files with `text` in their names, in any case, and the folders around them. Nothing: all there is. It looks
+    /// through the tree once, at this moment: to be called again when that has changed.
+    void setSearch(const QString& text);
+    [[nodiscard]] const QString& search() const noexcept { return m_search; }
+    /// How many such files are below `folder`.
+    [[nodiscard]] int found(const VfsNode* folder) const;
 
     /// Hides files, leaving folders and archives (the navigation tree).
     void setContainersOnly(bool on);
@@ -90,7 +98,11 @@ protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
 
 private:
+    int find(const VfsNode& node);
+
     bool m_containersOnly = false;
+    QString m_search;
+    std::unordered_map<const VfsNode*, int> m_found; ///< The files that match, and the folders around them with how many are in them.
 };
 
 } // namespace viewer::app

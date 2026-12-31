@@ -1,6 +1,7 @@
 #include "SoundDialogs.hpp"
 
 #include "QtConvert.hpp"
+#include "Steady.hpp"
 
 #include <QComboBox>
 #include <QCoreApplication>
@@ -36,28 +37,18 @@ QString withPlayer(const BankContents& contents, std::size_t index)
     return players.empty() ? nameOf(contents, index) : tr("%1  —  played by %2").arg(nameOf(contents, index), toQString(players.front()->name));
 }
 
-/// How much two names have in common: from the beginning, and then how near they stand in the bank.
-int likeness(const BankContents& contents, std::size_t one, std::size_t other)
+/// How many letters two names have in common, from the beginning.
+int likeness(const std::string& one, const std::string& other)
 {
-    const std::string a = toLower(contents.bank->sounds()[one].name), b = toLower(contents.bank->sounds()[other].name);
-    const auto common = static_cast<int>(std::ranges::mismatch(a, b).in1 - a.begin());
-    const int distance = std::abs(static_cast<int>(one) - static_cast<int>(other));
-    return 1000 * common - distance;
+    const std::string a = toLower(one), b = toLower(other);
+    return static_cast<int>(std::ranges::mismatch(a, b).in1 - a.begin());
 }
 
-/// A list of sounds, the one that is most like `sound` selected.
-QComboBox* soundList(QWidget* parent, const BankContents& contents, std::size_t sound, const std::vector<std::size_t>& choices, bool showPlayers)
+/// An empty list of sounds.
+QComboBox* soundList(QWidget* parent)
 {
     auto* list = new QComboBox(parent);
     list->setMaxVisibleItems(20);
-    std::optional<std::size_t> best;
-    for (const std::size_t choice : choices) {
-        list->addItem(showPlayers ? withPlayer(contents, choice) : nameOf(contents, choice), static_cast<qulonglong>(choice));
-        if (!best || likeness(contents, sound, choice) > likeness(contents, sound, *best)) {
-            best = choice;
-            list->setCurrentIndex(list->count() - 1);
-        }
-    }
     return list;
 }
 
@@ -122,7 +113,16 @@ std::optional<SoundUse> askSoundUse(QWidget* parent, const BankContents& content
     more->setVisible(isPlaylist);
     auto* instead = new QRadioButton(tr("Played instead of:"), &dialog);
     instead->setVisible(canReplace);
-    QComboBox* list = soundList(&dialog, contents, sounds.front(), played, /*showPlayers=*/true);
+    QComboBox* list = soundList(&dialog);
+    const auto likenessTo = [&](std::size_t sound) { // (of several that are as much like it, the nearest one in the bank)
+        const auto all = contents.bank->sounds();
+        const int distance = std::abs(static_cast<int>(sounds.front()) - static_cast<int>(sound));
+        return 1000 * likeness(all[sounds.front()].name, all[sound].name) - distance;
+    };
+    for (const std::size_t sound : played)
+        list->addItem(withPlayer(contents, sound), static_cast<qulonglong>(sound));
+    if (!played.empty())
+        list->setCurrentIndex(static_cast<int>(std::ranges::max_element(played, {}, likenessTo) - played.begin()));
     list->setVisible(canReplace);
     auto* note = new QLabel(&dialog);
     note->setWordWrap(true);
@@ -132,6 +132,7 @@ std::optional<SoundUse> askSoundUse(QWidget* parent, const BankContents& content
         list->setEnabled(instead->isChecked());
         note->setText(instead->isChecked() ? tr("%1 stays in the bank, but isn't heard any more.").arg(nameOf(contents, chosen(*list))) : QString());
     };
+    makeRoomFor(note, 2);
     QObject::connect(instead, &QRadioButton::toggled, &dialog, update);
     QObject::connect(list, &QComboBox::currentIndexChanged, &dialog, update);
     (isPlaylist ? more : instead)->setChecked(true);
@@ -150,39 +151,33 @@ std::optional<SoundUse> askSoundUse(QWidget* parent, const BankContents& content
     return SoundUse{instead->isChecked() ? std::optional(chosen(*list)) : std::nullopt};
 }
 
-std::optional<std::map<std::size_t, std::optional<std::size_t>>> askSubstitutes(QWidget* parent, const BankContents& contents, const std::vector<std::size_t>& sounds)
+std::optional<Substitutes> askSubstitutes(QWidget* parent, const QString& question, const std::vector<LeavingSound>& leaving, const std::vector<SoundInfo>& others)
 {
-    std::map<std::size_t, std::optional<std::size_t>> answer;
-    std::vector<std::size_t> inUse;
-    for (const std::size_t sound : sounds) {
-        answer.emplace(sound, std::nullopt);
-        if (!contents.playersOf(sound).empty())
-            inUse.push_back(sound);
-    }
-    if (inUse.empty())
-        return answer;
-    if (contents.played->isFixed) {
-        QMessageBox::information(parent, tr("Delete Sounds"), tr("%1 is played in every language, so it has to stay.").arg(nameOf(contents, inUse.front())));
-        return std::nullopt;
-    }
-
     QDialog dialog(parent);
     dialog.setWindowTitle(tr("Delete Sounds"));
     auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(inUse.size() == 1 ? tr("The game plays this sound. What should it play instead?") : tr("The game plays these sounds. What should it play instead?"), &dialog));
+    auto* asked = new QLabel(question, &dialog);
+    asked->setWordWrap(true);
+    layout->addWidget(asked);
     auto* rows = new QWidget(&dialog);
     auto* form = new QFormLayout(rows);
-    std::map<std::size_t, QComboBox*> lists;
-    for (const std::size_t sound : inUse) {
-        std::vector<std::size_t> choices;
-        for (std::size_t i = 0; i < contents.bank->sounds().size(); ++i)
-            if (!answer.contains(i) && isSameKind(contents.bank->sounds()[i], contents.bank->sounds()[sound]))
-                choices.push_back(i);
-        QComboBox* list = soundList(rows, contents, sound, choices, /*showPlayers=*/false);
+    std::vector<std::pair<std::string, QComboBox*>> lists;
+    for (const auto& [sound, player] : leaving) {
+        QComboBox* list = soundList(rows);
+        int best = -1;
+        for (const SoundInfo& other : others) {
+            if (!isSameKind(other, sound))
+                continue;
+            list->addItem(toQString(other.name), toQString(other.name));
+            if (const int common = likeness(sound.name, other.name); common > best) {
+                best = common;
+                list->setCurrentIndex(list->count() - 1);
+            }
+        }
         list->addItem(tr("Silence"));
-        lists.emplace(sound, list);
-        auto* name = new QLabel(QStringLiteral("<b>%1</b>").arg(nameOf(contents, sound).toHtmlEscaped()), rows);
-        name->setToolTip(withPlayer(contents, sound));
+        lists.emplace_back(sound.name, list);
+        auto* name = new QLabel(QStringLiteral("<b>%1</b>").arg(toQString(sound.name).toHtmlEscaped()), rows);
+        name->setToolTip(tr("played by %1").arg(player));
         form->addRow(name, list);
     }
     auto* scroll = new QScrollArea(&dialog);
@@ -195,9 +190,9 @@ std::optional<std::map<std::size_t, std::optional<std::size_t>>> askSubstitutes(
     dialog.setMinimumWidth(460);
     if (dialog.exec() != QDialog::Accepted)
         return std::nullopt;
+    Substitutes answer;
     for (const auto& [sound, list] : lists)
-        if (list->currentData().isValid())
-            answer[sound] = chosen(*list);
+        answer.emplace(sound, list->currentData().isValid() ? std::optional(list->currentData().toString().toStdString()) : std::nullopt);
     return answer;
 }
 

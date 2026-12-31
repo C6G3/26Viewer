@@ -14,6 +14,8 @@ class QVideoWidget;
 
 namespace viewer::app {
 
+class SeekSlider;
+
 /// Video preview (Bink .bik and anything else FFmpeg can play) with play /
 /// pause, seeking, volume and audio-track selection (Blur's movies carry
 /// separate music / voice tracks). Songs (.mp3, .ogg…) play in it, too, with their
@@ -50,7 +52,7 @@ private:
     QLabel* m_info;
     QToolButton* m_play;
     QToolButton* m_stop;
-    QSlider* m_position;
+    SeekSlider* m_position;
     QLabel* m_time;
     QComboBox* m_tracks;
     QSlider* m_volume;
