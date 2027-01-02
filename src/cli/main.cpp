@@ -104,7 +104,7 @@ Usage:
                                                   loader looks first (GTA V: the "mods" folder)
   26viewer-cli textures <folder> <new file>       Make a texture file (.ytd) of the .dds and .png in a
                                                   folder
-  26viewer-cli addon   list|pack|unpack|convert|cars|new|picture <game dir> ...
+  26viewer-cli addon   list|pack|unpack|convert|cars|new|picture|sound <game dir> ...
                                                   Add-ons for a game's plugin (Blur: BlurAddOns).
                                                   `addon` alone explains them
   26viewer-cli backup  <file>                     Save the original in the game's backup folder
@@ -122,12 +122,10 @@ Usage:
   26viewer-cli hash <archive|game dir> <name or number>
                                                   The game's numbers for a name (text ids, archive
                                                   path hashes), or the names behind a number
-  26viewer-cli mcp <archive|game dir> [--allow-edits] [--guides <folder>]
+  26viewer-cli mcp <archive|game dir> [--allow-edits]
                                                   Run as an MCP server for AI assistants (Claude,
                                                   VS Code, Cursor…) over stdin/stdout; read-only
-                                                  unless --allow-edits. Its guides for bigger jobs
-                                                  come from the "agents" folder beside this program,
-                                                  or from --guides)");
+                                                  unless --allow-edits)");
     return 2;
 }
 
@@ -601,12 +599,13 @@ int addOnUsage()
   addon sound   <game dir> <name or path>     Make another sound for the showroom and put it into the add-on: of its own
         [<car, add-on or .wav>]               engine, or of a car of the game, another add-on or a recording
 
-  --silhouette          convert, picture: its blue outline, as the game has one of each of its cars
-  --paint <rrggbb>      convert, picture: the colour of the car in its picture (1db6ff). Without this, its own
-  --reflections <what>  convert, picture: what the car mirrors there. outdoors (the usual), studio, or a picture:
+  --silhouette          convert, new, picture: its blue outline, as the game has one of each of its cars
+  --paint <rrggbb>      convert, new, picture: the colour of the car in its picture (1db6ff). Without this, its own
+  --reflections <what>  convert, new, picture: what the car mirrors there. outdoors (the usual), studio, none, or a picture:
                         a panorama or a photo of a mirror ball (.hdr, .png, .jpg, .dds)
-  --rev <how>           sound: once, twice or full, made of what the engine plays in a race, or as-is: the finished sound
-                        that is there already. The usual one: once for its own engine, as-is for all others
+  --rev <how>           sound: once, twice or full, made of what the engine plays in a race. recorded: the game's recording
+                        of this engine, which a new add-on has. as-is: the finished sound that is there already. The
+                        usual one: once for its own engine, as-is for all others
   --save <file.wav>     sound: into this file instead
   --folder              convert: as a folder instead of a single file (.pak)
   --pak                 new: as a single file instead of a folder
@@ -644,7 +643,8 @@ int cmdAddOn(std::vector<std::string> args)
     }
     if (args.size() < 2 || (destination && destination->empty()) || (reflections && reflections->empty()))
         return addOnUsage();
-    if (reflections) {
+    style.isMatt = reflections == "none";
+    if (reflections && !style.isMatt) {
         auto around = Environment::named(toPath(*reflections));
         if (!around) {
             std::println(stderr, "error: {} can't be mirrored: {}", *reflections, around.error().message);
@@ -700,7 +700,7 @@ int cmdAddOn(std::vector<std::string> args)
     };
     if (what == "sound" && (args.size() == 3 || args.size() == 4)) {
         const std::vector<std::pair<std::string_view, RevStyle>> styles{
-            {"as-is", RevStyle::AsIs}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
+            {"as-is", RevStyle::AsIs}, {"recorded", RevStyle::Recorded}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
         const auto way = std::ranges::find(styles, revving.value_or(args.size() == 3 ? "once" : "as-is"), &std::pair<std::string_view, RevStyle>::first);
         if (way == styles.end())
             return addOnUsage();
@@ -785,7 +785,7 @@ int cmdAddOn(std::vector<std::string> args)
     } else if (what == "new" && args.size() == 4) {
         std::error_code ec;
         const fs::path base = toPath(args[2]);
-        made = tools->create(install, fs::exists(base, ec) ? toUtf8(fs::absolute(base)) : args[2], args[3], to, progress);
+        made = tools->create(install, fs::exists(base, ec) ? toUtf8(fs::absolute(base)) : args[2], args[3], to, style, progress);
     } else {
         return addOnUsage();
     }
@@ -955,26 +955,7 @@ int cmdHash(const fs::path& target, const std::string& query)
     return matches.empty() ? 1 : 0;
 }
 
-/// The folder with the guides for AI assistants ("agents", in the project "private/agents"):
-/// beside this program, or above it when it runs from a build folder. Empty when there is none.
-fs::path agentsFolder()
-{
-    std::error_code ec;
-#ifdef _WIN32
-    std::wstring name(32'768, L'\0');
-    name.resize(::GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size())));
-    fs::path folder = fs::path(name).parent_path();
-#else
-    fs::path folder = fs::read_symlink("/proc/self/exe", ec).parent_path();
-#endif
-    for (int level = 0; level < 6 && !folder.empty(); ++level, folder = folder.parent_path())
-        for (const fs::path& guides : {folder / "agents", folder / "private" / "agents"})
-            if (fs::exists(guides / "README.md", ec))
-                return guides;
-    return {};
-}
-
-int cmdMcp(const fs::path& target, bool allowEdits, const fs::path& guides)
+int cmdMcp(const fs::path& target, bool allowEdits)
 {
 #ifdef _WIN32
     // Messages are UTF-8 lines: no CR/LF translation of the text mode.
@@ -983,7 +964,7 @@ int cmdMcp(const fs::path& target, bool allowEdits, const fs::path& guides)
 #endif
     std::println(stderr, "26viewer MCP server on {} ({}); waiting for a client on stdin", toUtf8(target),
                  allowEdits ? "edits allowed" : "read-only");
-    mcp::Server server({target, allowEdits, VIEWER_VERSION, guides});
+    mcp::Server server({target, allowEdits, VIEWER_VERSION});
     server.run(std::cin, std::cout);
     return 0;
 }
@@ -1188,16 +1169,12 @@ int main(int argc, char** argv)
         return cmdMedia(toPath(args[2]), arg(3), args.size() >= 5 ? toPath(args[4]) : fs::path{});
     if (cmd == "mcp") {
         bool allowEdits = false;
-        fs::path guides = agentsFolder();
         for (std::size_t i = 3; i < args.size(); ++i) {
-            if (args[i] == "--allow-edits")
-                allowEdits = true;
-            else if (args[i] == "--guides" && i + 1 < args.size())
-                guides = toPath(args[++i]);
-            else
+            if (args[i] != "--allow-edits")
                 return usage();
+            allowEdits = true;
         }
-        return cmdMcp(toPath(args[2]), allowEdits, guides);
+        return cmdMcp(toPath(args[2]), allowEdits);
     }
     if (cmd == "hash" && args.size() >= 4)
         return cmdHash(toPath(args[2]), args[3]);

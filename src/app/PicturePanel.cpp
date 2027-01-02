@@ -112,8 +112,8 @@ StyleField::StyleField(const QString& aboutReflections, QWidget* parent)
     m_kind->addItem(tr("Silhouette"), static_cast<int>(PortraitKind::Silhouette));
     m_kind->setItemData(1, tr("Its blue outline from the side, as the game shows its own cars"), Qt::ToolTipRole);
     m_kind->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    connect(m_kind, &QComboBox::currentIndexChanged, this, [this](int row) {
-        setEnabled(row == 0); // (an outline has no paint, and mirrors nothing)
+    connect(m_kind, &QComboBox::currentIndexChanged, this, [this] {
+        updateEnabled();
         emit changed();
     });
     auto* label = new QLabel(aboutReflections, this);
@@ -133,9 +133,22 @@ StyleField::StyleField(const QString& aboutReflections, QWidget* parent)
 std::function<PortraitStyle()> StyleField::style() const
 {
     return [paint = m_paint->paint(), which = m_reflections->reflections(), kind = static_cast<PortraitKind>(m_kind->currentData().toInt())] {
+        const bool isMatt = which == kNoReflections;
         const auto around = loadReflections(which);
-        return PortraitStyle{paint, around ? *around : nullptr, kind}; // (a picture that is gone since the last time: outdoors then)
+        return PortraitStyle{paint, around && !isMatt ? *around : nullptr, kind, isMatt}; // (a picture that is gone since the last time: outdoors then)
     };
+}
+
+void StyleField::setUsable(bool isUsable)
+{
+    m_isUsable = isUsable;
+    updateEnabled();
+}
+
+void StyleField::updateEnabled()
+{
+    m_kind->setEnabled(m_isUsable);
+    setEnabled(m_isUsable && m_kind->currentIndex() == 0); // (an outline has no paint, and mirrors nothing)
 }
 
 // ---- the panel -----------------------------------------------------------------------------------------------

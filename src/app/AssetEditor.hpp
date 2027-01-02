@@ -86,7 +86,7 @@ QFuture<EditResult> startBatchReplace(std::shared_ptr<Session> session, BatchRep
 
 /// What is backed up together: an archive, a file on the disk, or an add-on that is a folder, with everything in it.
 struct BackupUnit {
-    QString name;                             ///< "root.pak", "chiron"
+    QString name;                             ///< "root.pak", "roadster"
     std::filesystem::path place;              ///< The file, or the folder of the add-on.
     std::filesystem::path root;               ///< See backupRoot().
     std::vector<std::filesystem::path> files; ///< Empty: there is nothing that can be backed up.

@@ -6,6 +6,8 @@ add_library(viewer_game_blur STATIC
     AddOnPicture.cpp
     AddOnRecords.cpp
     AddOnRecords.hpp
+    AddOnSettings.cpp
+    AddOnSettings.hpp
     AddOnSound.cpp
     AddOnTexts.cpp
     AddOnTexts.hpp
@@ -38,6 +40,8 @@ add_library(viewer_game_blur STATIC
     EngineSound.cpp
     EngineSound.hpp
     FlaskTable.cpp
+    Guides.cpp
+    Guides.hpp
     HashTool.cpp
     HashTool.hpp
     FlaskTable.hpp
@@ -91,3 +95,13 @@ add_library(viewer_game_blur STATIC
 )
 target_include_directories(viewer_game_blur PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(viewer_game_blur PUBLIC viewer::core)
+# Built into the program with #embed.
+set_property(SOURCE Guides.cpp APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/files.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/data.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/cars.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/models.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/sounds.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/tracks.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/menus.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/addons.md")

@@ -29,7 +29,7 @@ public:
     Result<std::vector<AddOnStart>> starts(const std::filesystem::path& install) const override;
     Result<AddOnStart> asStart(const std::filesystem::path& place) const override;
     Result<AddOnResult> create(const std::filesystem::path& install, const std::string& start, const std::string& name,
-                               const AddOnTarget& to, const Progress& progress) const override;
+                               const AddOnTarget& to, const PortraitStyle& style, const Progress& progress) const override;
     bool hasPortraits() const noexcept override { return true; }
     Result<std::unique_ptr<AddOnPortrait>> portrait(const std::filesystem::path& install, const std::filesystem::path& place) const override;
     bool hasRevs() const noexcept override { return true; }
@@ -60,7 +60,7 @@ struct AddOnFiles {
 /// What is in one is a car, and all of it under another name: the game can have both. An error says why it can't be used.
 [[nodiscard]] Result<AddOnFiles> renamedAddOn(const class GameFiles& game, AddOnFiles from, const std::string& name);
 
-/// The path of a file in a .pak, which has it in small letters, the way add-ons write it: "bluraddons.ini" -> "BlurAddOns.ini".
+/// The path of a file in a .pak, which has it in small letters, the way add-ons write it: "bluraddons.json" -> "BlurAddOns.json".
 [[nodiscard]] std::string usualName(std::string_view path);
 
 /// A name that a folder or a .pak can have and that the game can open: letters without accents.

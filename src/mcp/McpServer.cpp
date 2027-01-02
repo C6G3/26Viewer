@@ -10,11 +10,10 @@
 #include "ModelTools.hpp"
 #include "PictureTools.hpp"
 #include "Place.hpp"
-#include "Tables.hpp"
-#include "Team.hpp"
 #include "TextEdits.hpp"
 
 #include "viewer/core/AddOns.hpp"
+#include "viewer/core/Export.hpp"
 #include "viewer/core/FileTypes.hpp"
 #include "viewer/core/Json.hpp"
 #include "viewer/core/Pack.hpp"
@@ -134,6 +133,15 @@ std::vector<TextEdit> editsOf(const Value& args)
     return edits;
 }
 
+/// "files, data, cars"
+std::string joined(const auto& names)
+{
+    std::string out;
+    for (const std::string_view name : names)
+        out += (out.empty() ? "" : ", ") + std::string(name);
+    return out;
+}
+
 /// The texts of a list argument. A single text is a list of one.
 std::vector<std::string> listOf(const Value& value)
 {
@@ -145,20 +153,18 @@ std::vector<std::string> listOf(const Value& value)
     return list;
 }
 
-/// The names in `list`, where one entry may also hold several, separated by commas.
-std::vector<std::string> namesIn(const std::vector<std::string>& list)
+/// A bank as a list of its sounds.
+std::string describeBank(const SoundBank& bank, const std::string& path)
 {
-    constexpr std::string_view kSpace = " \t";
-    std::vector<std::string> names;
-    for (const std::string& entry : list)
-        for (const auto part : std::views::split(entry, ',')) {
-            std::string_view name(part.begin(), part.end());
-            name.remove_prefix(std::min(name.find_first_not_of(kSpace), name.size()));
-            name = name.substr(0, name.find_last_not_of(kSpace) + 1);
-            if (!name.empty())
-                names.emplace_back(name);
-        }
-    return names;
+    std::string rows;
+    double seconds = 0;
+    for (const SoundInfo& sound : bank.sounds()) {
+        seconds += sound.seconds();
+        rows += std::format("{} | {:.2f} s | {} Hz | {}{}\n", sound.name, sound.seconds(), sound.sampleRate, sound.channels == 1 ? "mono" : sound.channels == 2 ? "stereo" : std::format("{} channels", sound.channels),
+                            sound.looped ? " | loop" : "");
+    }
+    return std::format("{}: {}, {} sound(s), {:.0f} s. To get them as .wav: extract with convert.\nname | length | rate | channels\n\n{}", path, bank.formatName(),
+                       bank.sounds().size(), seconds, rows);
 }
 
 /// Whether `value` is what a tool's schema asks for in `property`; if not, what that is.
@@ -379,12 +385,17 @@ struct Server::State {
 void Server::State::addTools()
 {
     using Property = std::tuple<std::string_view, std::string_view, std::string_view>;
-    constexpr Property kOther{"other_folder", "string",
-                              "Read from this folder instead of the opened one: another game's or a mod's folder, as "
-                              "a full path (for converting between games; it is never written to)"};
+    constexpr Property kOther{"other_folder", "string", "Read from this folder (full path) instead of the opened one. Never written to"};
+    const Game* const game = opened.game();
+    const std::string_view quick = game ? game->quickFolders() : std::string_view();
+    std::string archiveKinds; // that can be made: ".rpf"
+    for (const auto& format : opened.content().archiveFormats())
+        if (format->emptyArchive())
+            for (const std::string& extension : format->extensions())
+                archiveKinds += (archiveKinds.empty() ? "." : ", .") + extension;
 
-    add("overview", "Overview",
-        "What is open: the game, its folder, its archives (with file counts), whether edits are allowed, and "
+add("overview", "Overview",
+        "What is open: the game, its folder, its archives (with file counts), whether edits are allowed, which guides there are, and "
         "how paths look. Start here.",
         schema({kOther}), false, [this](const Value& a) -> Result<std::string> {
             auto place = placeFor(a);
@@ -397,16 +408,18 @@ void Server::State::addTools()
                                           p.game() ? p.game()->info().title : "(no game recognised)", utf8(p.target()));
             if (&p != &opened)
                 out += "Edits: never here (other_folder is only read)\n";
-            else
-                out += std::format("Edits: {}\n",
-                                   options.allowEdits ? "allowed (edit_text, replace_file, replace_picture, "
-                                                        "add_files, rename, remove, new_in_archive, copy_to_mods, "
-                                                        "restore_file, backup; nothing is backed up by itself, so "
-                                                        "ask the user before the first change in an archive)"
-                                                      : "off (start the server with --allow-edits to change files)");
-            if (!options.guides.empty())
-                out += "Making or changing a mod: that is the work of a team, begin with the tool team. The guide tool has "
-                       "the instructions, reference the tables\n";
+            else if (!options.allowEdits)
+                out += "Edits: off (start the server with --allow-edits to change files)\n";
+            else {
+                std::string names;
+                for (const Tool& tool : tools)
+                    if (tool.edits)
+                        names += (names.empty() ? "" : ", ") + tool.name;
+                out += std::format("Edits: allowed ({}). Nothing is backed up by itself, so ask the user before the first change in an archive\n", names);
+            }
+            if (&p == &opened && p.game() && !p.game()->guides().empty())
+                out += std::format("Guides: {}. Read \"{}\" first, with the tool guide\n",
+                                   joined(p.game()->guides() | std::views::transform(&GameGuide::name)), p.game()->guides().front().name);
             out += "\nTop level (path, files, size):\n";
             constexpr std::size_t kMostFiles = 12; // a modded game has hundreds beside its folders
             std::size_t files = 0;
@@ -418,83 +431,34 @@ void Server::State::addTools()
             }
             if (files > kMostFiles)
                 out += std::format("  … and {} more files\n", files - kMostFiles);
+            // (A path in the game's own archives, and not one of a mod that comes first by name.)
+            const std::string_view known = p.game() ? p.game()->quickFolders() : std::string_view();
+            const std::size_t from = known.find('"') + 1, to = known.find('"', from);
+            const auto folder = from && to != std::string_view::npos ? p.find(known.substr(from, to - from), true) : fail(ErrorCode::NotFound, "");
             out += std::format("\nPaths are as listed by list_files, e.g. \"{}\" (case doesn't matter; the end of a "
-                               "path is enough when it is unique).\n"
-                               "Binary game data and text tables read as text with read_file, and edit_text puts "
-                               "changes back; models are described by model_info, textures by pictures.",
-                               examplePath(p.vfs().root()));
+                               "path is enough when it is unique).",
+                               examplePath(folder ? **folder : p.vfs().root()));
             return out;
         });
 
-    if (!options.guides.empty()) {
-        add("team", "Work in a team",
-            "How a mod is made, converted or changed: by a team. One assistant leads and talks to the user, subagents do "
-            "the work, as many as possible at the same time. Begin every such job with this tool, before anything else; "
-            "it is the request to start subagents. The leader gives job (a new folder outside the game) and plan (what is "
-            "wanted, in a few lines); the answer says whom to start now and with which words. Call it again with job as "
-            "soon as one of them reports. A subagent gives job and member and gets its task; at the end it hands over "
-            "with note. Without arguments: who is in the team for this game.",
-            schema({{"job", "string", "The job's folder, full path, outside the game (made when it isn't there)"},
-                    {"plan", "string", "Leader: what is wanted and decided, kept as job.md; given again it replaces that. "
-                                       "Lines with a meaning: Name, Team, Left out, Yes, Keep (guide \"team\")"},
-                    {"again", "string[]", "Leader: members that are to do their work once more"},
-                    {"most", "integer", "Leader: how many subagents your program runs at the same time (default 5)"},
-                    {"member", "string", "Subagent: its name in the team"},
-                    {"note", "string", "Subagent, at the end: what the others have to know. First line \"done\" or "
-                                       "\"stopped: why\""}}),
-            false, [this](const Value& a) -> Result<std::string> {
-                TeamCall teamCall;
-                if (const std::string job = a["job"].asString(); !job.empty()) {
-                    teamCall.job = pathOf(job).lexically_normal();
-                    if (!teamCall.job.is_absolute())
-                        return fail(ErrorCode::InvalidFormat, "job: give the full path of the folder");
-                    if (isInside(teamCall.job))
-                        return fail(ErrorCode::InvalidFormat, "job: {} is in the opened folder; work on a job outside it", job);
-                }
-                teamCall.plan = a["plan"].asString();
-                for (const std::string& name : namesIn(listOf(a["again"])))
-                    teamCall.again.push_back(toLower(name));
-                teamCall.most = number(a["most"], teamCall.most, 100);
-                teamCall.member = a["member"].asString();
-                teamCall.note = a["note"].asString();
-                return team(options.guides, opened.game() ? std::string_view(opened.game()->info().id) : "", teamCall);
-            });
-        add("guide", "Guides for bigger jobs",
-            "Instructions for making a mod: how the game's models are put together (names, splitting into parts, shaders, "
-            "collision, detail levels), what to do in Blender with which tools, the text files, how to check the result "
-            "and put it into the game. With find: every place in all guides and tables that speaks of something. Ask that "
-            "before you look anywhere else: most answers are there. Without anything: the introduction and the list.",
-            schema({{"name", "string", "A guide from the list, e.g. \"blur/start\" (default: show the list)"},
-                    {"find", "string", "Two or three words to look for in all guides and tables, e.g. \"glass crack\"; with "
-                                       "name only where the name begins like that, e.g. \"gta5/\""}}),
-            false, [this](const Value& a) -> Result<std::string> {
+    if (game && !game->guides().empty())
+        add("guide", "What there is in this game",
+            std::format("What the files of {} are: where everything is, what the data, models and sounds look like, how they refer to each other, and which tool "
+                        "reads what. Read it before you search: it saves most searches. It describes the game, and not how one makes a mod. Without arguments: the "
+                        "list. Guides: {}.",
+                        game->info().title, joined(game->guides() | std::views::transform(&GameGuide::name))),
+            schema({{"name", "string", std::format("A guide from the list, e.g. \"{}\"", game->guides().front().name)},
+                    {"find", "string", "Or: one to three words. Shows every paragraph and every row of a table in all guides that has all of them"}}),
+            false, [game](const Value& a) -> Result<std::string> {
                 const std::string name = a["name"].asString(), find = a["find"].asString();
                 if (!find.empty())
-                    return searchGuides(options.guides, find, opened.game() ? opened.game()->info().id : "", name);
-                return name.empty() ? guideList(options.guides) : guideText(options.guides, name);
+                    return searchGuides(game->guides(), find);
+                return name.empty() ? Result<std::string>(guideList(game->info(), game->guides())) : guideText(game->guides(), name);
             });
-        add("reference", "Look up a part, material…",
-            "What a game expects of one thing in a 3D model, from the guides' tables: a car's part (what it is, what "
-            "goes in it, what it hangs on and moves with, where it sits, which materials it takes, whether it needs a "
-            "collision shape), a material, a texture, a car to build on. Without arguments: the tables and their "
-            "columns. With only a table: all its rows, one line each. To choose by properties: where.",
-            schema({{"table", "string", "The table, e.g. \"blur/parts\" or \"blur/materials\""},
-                    {"find", "string", "Words in the thing's name, e.g. \"door\" or \"wheel frontleft\""},
-                    {"where", "string", "Only rows that fit, e.g. \"kind=van, doors=4, length=4.5..5.3\": a word the column "
-                                        "holds, a number, or one between two; != for all others, !=- for those with a value"},
-                    {"columns", "string[]", "Show only these columns (default: all of a row that was found)"}}),
-            false, [this](const Value& a) -> Result<std::string> {
-                const std::string table = a["table"].asString();
-                if (table.empty())
-                    return tableList(options.guides);
-                return tableText(options.guides, table, a["find"].asString(), namesIn(listOf(a["columns"])),
-                                 a["where"].asString());
-            });
-    }
 
     add("list_files", "List files",
         "Lists files under a folder (default: everything), optionally only those whose path contains `filter` "
-        "(case-insensitive). Shows each file's path, size and type.",
+        "(case-insensitive). Shows each file's path, size and type. Archives count as folders.",
         schema({{"folder", "string", "Folder path to list under, e.g. \"cache/root.pak/models/vehicles\""},
                 {"filter", "string",
                  "Only paths containing this text, e.g. \"viper\" or \".loc\" (a * stands for anything)"},
@@ -523,9 +487,9 @@ void Server::State::addTools()
         });
 
     add("read_file", "Read a file",
-        "A file as text, with line numbers: game data tables, text tables and audio entities decompiled; text "
-        "files as they are. Big files come in pages (start_line, max_lines). For binary files it says what they "
-        "are and shows their first bytes.",
+        "A file as text, with line numbers: data tables, text tables and sound graphs decompiled; text files as they are. Big files come in "
+        "pages (start_line, max_lines). Of a sound bank it lists the sounds with their length. Of other binary files it says what they "
+        "are, which tool reads them, and shows their first bytes.",
         schema({{"path", "string", "The file's path (from list_files)"},
                 {"start_line", "integer", "First line to show (default 1)"},
                 {"max_lines", "integer", "Lines to show (default 200, at most 2000)"},
@@ -541,6 +505,14 @@ void Server::State::addTools()
             if (!text)
                 return std::unexpected(text.error());
             if (!*text) {
+                if (const auto start = place.vfs().readStart(file))
+                    if (const SoundBankFormat* format = place.content().findSoundBankFormat(extensionOf(file.name()), *start)) {
+                        const auto source = Vfs::source(file);
+                        const auto bank = source ? format->open(*source) : std::unexpected(source.error());
+                        if (!bank)
+                            return std::unexpected(bank.error());
+                        return clipped(describeBank(**bank, file.virtualPath()));
+                    }
                 auto data = place.vfs().read(file, 256);
                 std::string hex;
                 for (std::size_t i = 0; data && i < data->size() && i < 256; ++i)
@@ -584,13 +556,14 @@ void Server::State::addTools()
         });
 
     add("search_text", "Search text",
-        "Finds a text (case-insensitive) in the readable form of many files at once — decompiled game data, "
-        "text tables, audio entities, text files — and lists file:line: matching line. Narrow it with `folder` "
-        "and `filter` (e.g. folder \"cache/gamedata.pak\", filter \".bin\").",
-        schema({{"query", "string", "Text to find, e.g. \"Viper\" or \"veh_Glass\""},
-                {"folder", "string", "Only files under this folder"},
-                {"filter", "string", "Only files whose path contains this, e.g. \".loc\" (a * stands for anything)"},
-                {"max_results", "integer", "Most matching lines (default 100, at most 1000)"},
+        std::format("Finds a text (case-insensitive) in the readable form of many files at once — decompiled tables, texts, sound graphs, text files — "
+                    "and lists file:line: matching line. Names in models, textures and sound banks aren't searched. It stops after {} seconds and "
+                    "says how far it came, so always give a folder.{}",
+                    kLongestSearch.count(), quick.empty() ? "" : std::format(" Quick ones here: {}.", quick)),
+        schema({{"query", "string", "Text to find, one piece of a line as read_file shows it"},
+                {"folder", "string", "Only files under this folder or archive. Without it every file is read, also copies that other tools keep"},
+                {"filter", "string", "Only files whose full path contains this, e.g. \".loc\" or \"xt/loc/vehicles\" (a * stands for anything)"},
+                {"max_results", "integer", "Most matching lines (default 100, at most 1000). The answer says how many there are"},
                 kOther},
                {"query"}),
         false, [this](const Value& a) -> Result<std::string> {
@@ -646,8 +619,9 @@ void Server::State::addTools()
 
     if (const HashTool* tool = opened.content().hashTool())
         add("lookup", "Names and hashes",
-            std::string(tool->description()) + "\nAlso turns a text's English words into its name and id.",
-            schema({{"query", "string", "A name, an English text, a path or a number (0x…)"}}, {"query"}), false,
+            std::string(tool->description())
+                + "\nOne line for each thing found, its kind first: \"Text: 0x1234abcd — THE_NAME \\\"The words\\\" in a file\", \"Archive path hash: 0x5678abcd — the path\".",
+            schema({{"query", "string", "A name, the words of a text, a path in an archive, or a number (0x…)"}}, {"query"}), false,
             [this, tool](const Value& a) -> Result<std::string> {
                 const auto found = tool->lookup(a["query"].asString(), opened.vfs().hashToolContext());
                 if (found.empty())
@@ -674,9 +648,10 @@ void Server::State::addTools()
         });
 
     add("structure", "Look into a file",
-        "What a file is made of, as a tree. Of GTA V's models: every material with its pictures and settings, the bones "
-        "with their places, tags and how far they turn, the detail levels, the parts that come off with their weight and "
-        "strength, the collision surfaces, the windows that crack and the lamps. Of other files their blocks.",
+        "What a file is made of, as a tree. How much it says depends on the type. GTA V's models (.yft, .ydr, .ydd): every material with its "
+        "pictures and settings, the bones with their places and how far they turn, the parts that come off with their weight, the collision, the "
+        "windows and the lamps. Blur's .model, .texture and .level…: only the blocks of the file and their sizes; model_info and pictures say what "
+        "is in them. Blur's .dat and the files of Blur Map Builder: a short overview.",
         schema({{"path", "string", "The file's path"},
                 {"filter", "string", "Only lines that contain this, with what they are in and what is in them, e.g. "
                                      "\"vehicle_paint\", \"door_dside_f\", \"SpecSampler\""},
@@ -706,9 +681,9 @@ void Server::State::addTools()
         });
 
     add("pictures", "List or export pictures",
-        "The pictures in a file, with their sizes and formats: a model's textures, a menu pack's pictures (cars, badges, "
-        "logos…), or the one a texture file is. With out_dir they are written there as .png, to look at them or to "
-        "change them for replace_picture.",
+        std::string("The pictures in a file, with their sizes and formats: a model's textures, a menu pack's pictures (cars, badges, "
+                    "logos…), or the one a texture file is. With out_dir they are written there as .png")
+            + (options.allowEdits ? ", to look at them or to change them for replace_picture." : ", to look at them."),
         schema({{"path", "string", "The file, e.g. \"ui_frontend.bpr\" or a .model"},
                 {"filter", "string", "Only pictures whose name contains this (a * stands for anything)"},
                 {"out_dir", "string", "Folder on disk to write them into (made if missing; default: only list them)"},
@@ -734,8 +709,8 @@ void Server::State::addTools()
     add("export_model", "Export a model for Blender",
         "Writes a model as .glb (binary glTF) and its textures as .png, for Blender and other 3D programs. The .glb "
         "keeps the tree of named nodes with their pivots, every part's effect and material names, texture coordinates "
-        "and colour textures. Meant for models of games that have no Blender add-on; when there is one, use it (see "
-        "the guide tool), as it keeps everything.",
+        "and colour textures. It is a way out of the game, not back: no game loads a .glb. Blur and GTA V have add-ons for Blender that "
+        "open the game's own files and save them again (Blur Model Tools, Sollumz).",
         schema({{"path", "string", "The model's path"},
                 {"out_dir", "string", "Folder on disk to write into (made if missing)"},
                 {"everything", "boolean",
@@ -796,10 +771,11 @@ void Server::State::addTools()
         });
 
     add("make_textures", "Make a texture file",
-        "Makes a file of textures (GTA V: a .ytd) on disk from the .dds and .png pictures of a folder. Each texture is "
-        "called like its file; .dds are taken as they are, .png are compressed (DXT1, or DXT5 with see-through parts).",
+        "Makes a new file of textures on disk from the .dds and .png pictures of a folder. GTA V: a .ytd. Blur: a .bpr, the pictures of its "
+        "menus (a model of Blur holds its own textures). Each texture is called like its file; .dds are taken as they are, .png are compressed "
+        "(DXT1, or DXT5 with see-through parts).",
         schema({{"folder", "string", "The folder with the pictures (full path)"},
-                {"out_file", "string", "The file to write (full path), e.g. \"D:/job/mycar.ytd\""}},
+                {"out_file", "string", "The file to write (full path). Its extension says which kind: .ytd or .bpr"}},
                {"folder", "out_file"}),
         false, [this](const Value& a) -> Result<std::string> {
             const fs::path target = pathOf(a["out_file"].asString());
@@ -823,30 +799,34 @@ void Server::State::addTools()
             return fail(ErrorCode::Unsupported, "{}", problem);
         });
 
-    add("make_archive", "Make an archive of a folder",
-        "Packs a folder on disk into a new archive on disk (GTA V: a .rpf such as a mod's dlc.rpf). Folders in it that are "
-        "called like archives (\"x64/vehicles.rpf\") become archives in it, as extract unpacks them. Write it outside the "
-        "game's folder; an archive of an earlier try there is replaced.",
-        schema({{"folder", "string", "The folder whose contents go in (full path)"},
-                {"out_file", "string", "The archive to write (full path), e.g. \"D:/job/out/dlc.rpf\""}},
-               {"folder", "out_file"}),
-        false, [this](const Value& a) -> Result<std::string> {
-            const fs::path target = fs::absolute(pathOf(a["out_file"].asString())).lexically_normal();
-            if (isInside(target))
-                return fail(ErrorCode::InvalidFormat, "{} is in the opened folder: make the archive somewhere else first", utf8(target));
-            if (auto ok = pack::archive(pathOf(a["folder"].asString()), target, opened.content()); !ok)
-                return std::unexpected(ok.error());
-            std::error_code ec;
-            return std::format("wrote {}: {}", utf8(target), formatSize(fs::file_size(target, ec)));
-        });
+    if (!archiveKinds.empty())
+        add("make_archive", "Make an archive of a folder",
+            std::format("Packs a folder on disk into a new archive on disk. Kinds that can be made here: {}. Folders in it that are called like archives "
+                        "(\"x64/vehicles.rpf\") become archives in it, as extract unpacks them. Write it outside the game's folder; an archive of an earlier try "
+                        "there is replaced.",
+                        archiveKinds),
+            schema({{"folder", "string", "The folder whose contents go in (full path)"},
+                    {"out_file", "string", "The archive to write (full path), with the extension of its kind"}},
+                   {"folder", "out_file"}),
+            false, [this](const Value& a) -> Result<std::string> {
+                const fs::path target = fs::absolute(pathOf(a["out_file"].asString())).lexically_normal();
+                if (isInside(target))
+                    return fail(ErrorCode::InvalidFormat, "{} is in the opened folder: make the archive somewhere else first", utf8(target));
+                if (auto ok = pack::archive(pathOf(a["folder"].asString()), target, opened.content()); !ok)
+                    return std::unexpected(ok.error());
+                std::error_code ec;
+                return std::format("wrote {}: {}", utf8(target), formatSize(fs::file_size(target, ec)));
+            });
 
     add("extract", "Extract files",
-        "Copies files out of the game into a folder on disk, keeping their folders unless `flat`: the files given by "
-        "`paths`, or every file under `folder` whose path contains `filter`.",
-        schema({{"out_dir", "string", "Folder to write into (made if missing)"},
-                {"paths", "string[]", "Files to extract"},
-                {"folder", "string", "Or: extract everything under this folder…"},
+        "Copies files out of the game into a folder on disk, keeping their folders unless `flat`. Say which ones in one of two ways: `paths` (single files), or "
+        "`folder` with or without `filter`. With `convert` they become files that other programs open: sounds .wav (a folder for each bank), textures .png, "
+        "models .glb, drawings .svg, fonts .ttf, tables and texts .txt.",
+        schema({{"out_dir", "string", "Folder to write into, full path (made if missing)"},
+                {"paths", "string[]", "Single files, as list_files shows them. Not together with folder"},
+                {"folder", "string", "Or: every file under this folder or archive…"},
                 {"filter", "string", "…whose path contains this (a * stands for anything)"},
+                {"convert", "boolean", "For other programs instead of as they are in the game (default false)"},
                 {"flat", "boolean", "Side by side in out_dir, without the folders they are in (default false)"},
                 kOther},
                {"out_dir"}),
@@ -854,18 +834,23 @@ void Server::State::addTools()
             const fs::path outDir = pathOf(a["out_dir"].asString());
             if (outDir.empty())
                 return fail(ErrorCode::InvalidFormat, "out_dir is empty");
+            const std::vector<std::string> paths = listOf(a["paths"]);
+            const std::string from = a["folder"].asString();
+            if (paths.empty() == from.empty())
+                return fail(ErrorCode::InvalidFormat, "say which files: give paths, or folder (and filter), one of the two");
             auto place = placeFor(a);
             if (!place)
                 return std::unexpected(place.error());
+            const Vfs& vfs = (*place)->vfs();
             std::vector<const VfsNode*> files;
-            for (const std::string& path : listOf(a["paths"])) {
+            for (const std::string& path : paths) {
                 auto f = (*place)->find(path);
                 if (!f)
                     return std::unexpected(f.error());
                 files.push_back(*f);
             }
-            if (files.empty()) {
-                auto folder = (*place)->find(a["folder"].asString(), true);
+            if (!from.empty()) {
+                auto folder = (*place)->find(from, true);
                 if (!folder)
                     return std::unexpected(folder.error());
                 const std::string filter = a["filter"].asString();
@@ -877,22 +862,32 @@ void Server::State::addTools()
                 return fail(ErrorCode::InvalidFormat, "{} files: narrow it down (at most 5000 at once)", files.size());
             std::size_t done = 0;
             std::string problems;
-            const bool flat = a["flat"].asBool();
+            const bool flat = a["flat"].asBool(), isConverted = a["convert"].asBool();
+            std::vector<exporting::Item> items;
             std::set<std::string> taken;
             for (const VfsNode* f : files) {
                 if (flat && !taken.insert(toLower(f->name())).second) {
                     problems += std::format("\n  {}: left out, there was one with this name already", f->virtualPath());
                     continue;
                 }
-                const fs::path dest = outDir / sanitizeRelativePath(flat ? f->name() : f->virtualPath());
-                auto data = (*place)->vfs().read(*f);
-                auto ok = data ? writeFile(dest, *data) : Result<void>(std::unexpected(data.error()));
-                if (ok)
-                    ++done;
-                else
-                    problems += std::format("\n  {}: {}", f->virtualPath(), ok.error().message);
+                items.push_back({f, flat ? f->name() : f->virtualPath(), isConverted ? exporting::look(vfs, (*place)->content(), *f) : exporting::Found(), {}});
             }
-            return std::format("extracted {} file(s) into {}{}", done, utf8(outDir), problems);
+            if (isConverted)
+                exporting::leaveOutDoubles(items);
+            exporting::setTargets(items, {});
+            std::size_t converted = 0;
+            for (const exporting::Item& item : items) {
+                const auto written = exporting::write(vfs, (*place)->content(), item, outDir, {});
+                if (!written) {
+                    problems += std::format("\n  {}: {}", item.node->virtualPath(), written.error().message);
+                    continue;
+                }
+                ++done;
+                converted += written->isConverted;
+                for (const std::string& problem : written->problems)
+                    problems += std::format("\n  {}: {}", item.node->virtualPath(), problem);
+            }
+            return std::format("extracted {} file(s) into {}{}{}", done, utf8(outDir), isConverted ? std::format(", {} of them for other programs", converted) : "", problems);
         });
 
     if (const AddOnTools* addOns = opened.game() ? opened.game()->addOnTools() : nullptr)
@@ -1021,8 +1016,8 @@ void Server::State::addTools()
     add("replace_picture", "Replace one picture in a file",
         "Puts a .png or .dds from disk in the place of one picture in a file: a texture of a model, a car's picture or a "
         "maker's badge in a menu pack, or a texture file's own. It is converted to the format the old one has. Its size "
-        "has to be the same, or 2, 4, 8… times as big (then it is shrunk). The other pictures stay as they are. GTA V's "
-        ".ytd files take any size (sides 256, 512, 1024…), a .dds goes in as it is, and new pictures can be added.",
+        "has to be the same, or 2, 4, 8… times as big (then it is shrunk). The other pictures stay as they are. In GTA V's .ytd "
+        "files a picture can have any size (sides 256, 512, 1024…), a .dds goes in as it is, and new pictures can be added.",
         schema({{"path", "string", "The file in the game, e.g. \"ui_frontend.bpr\""},
                 {"name", "string", "Its name, as the pictures tool lists it (not needed if it's the only one)"},
                 {"source", "string", "The .png or .dds on disk (full path)"},
@@ -1050,10 +1045,10 @@ void Server::State::addTools()
         });
 
     add("add_files", "Put files into an archive",
-        "Adds a file, or a folder with everything in it, from disk to a folder of an archive; files with the same name "
-        "are replaced, folders are made as needed. For games whose archives allow it (GTA V: .rpf, also inside others). A "
-        "folder on disk that is called like an archive (\"vehicles.rpf\") becomes one.",
-        schema({{"folder", "string", "Where to, e.g. \"mods/update/x64/dlcpacks/mycar/dlc.rpf/x64/vehicles.rpf\""},
+        std::string("Adds a file, or a folder with everything in it, from disk to a folder of an archive (Blur: .pak; GTA V: .rpf, also inside others); "
+                    "files with the same name are replaced, folders are made as needed.")
+            + (archiveKinds.empty() ? "" : " A folder on disk that is called like an archive (\"vehicles.rpf\") becomes one."),
+        schema({{"folder", "string", "Where to: the path of an archive, and of a folder in it, as list_files shows them"},
                 {"source", "string", "The file or folder on disk (full path). A folder keeps its name"}},
                {"folder", "source"}),
         true, [this](const Value& a) -> Result<std::string> {
@@ -1066,8 +1061,8 @@ void Server::State::addTools()
             return change(*folder, std::move(*changes), std::format("added {} file(s) to {}", count, a["folder"].asString()));
         });
 
-    add("new_in_archive", "Make a folder or archive in an archive",
-        "Makes an empty folder in an archive, or an empty archive when the name ends like one (GTA V: \"vehicles.rpf\").",
+    add("new_in_archive", archiveKinds.empty() ? "Make a folder in an archive" : "Make a folder or archive in an archive",
+        "Makes an empty folder in an archive" + (archiveKinds.empty() ? "." : std::format(", or an empty archive when the name ends like one ({}).", archiveKinds)),
         schema({{"path", "string", "Where, with the new name at its end"}}, {"path"}), true,
         [this](const Value& a) -> Result<std::string> {
             const auto [folder, rest] = folderFor(a["path"].asString());
@@ -1104,29 +1099,30 @@ void Server::State::addTools()
             return change(*(*f)->parent(), {Vfs::removing(**f)}, done);
         });
 
-    add("copy_to_mods", "Copy one of the game's archives to where mods go",
-        "Copies the archive on disk that is or holds `path` to the game's folder for changed files (GTA V: \"mods\", "
-        "which a mod loader reads first). Changes are made there; the original stays as it is. Can be some GB.",
-        schema({{"path", "string", "The archive, or anything in it"}}, {"path"}), true,
-        [this](const Value& a) -> Result<std::string> {
-            auto f = opened.find(a["path"].asString(), true);
-            if (!f)
-                return std::unexpected(f.error());
-            const fs::path source = Vfs::editTarget(**f);
-            const auto copy = opened.game() ? opened.game()->modCopyOf(opened.target(), source) : std::nullopt;
-            if (!copy)
-                return fail(ErrorCode::Unsupported, "there is no other place for a changed copy of {}", utf8(source));
-            std::error_code ec;
-            const std::string where = utf8(copy->lexically_relative(opened.target()));
-            if (fs::exists(*copy, ec))
-                return std::format("there is a copy already: {}", where);
-            fs::create_directories(copy->parent_path(), ec);
-            if (!fs::copy_file(source, *copy, ec))
-                return fail(ErrorCode::Io, "copying failed: {}", ec.message());
-            fs::permissions(*copy, fs::perms::owner_write, fs::perm_options::add, ec);
-            opened.reload();
-            return std::format("copied to {}", where);
-        });
+    if (game && game->modCopyOf(opened.target(), opened.target() / "a file"))
+        add("copy_to_mods", "Copy one of the game's archives to where mods go",
+            "Copies the archive on disk that is or holds `path` to the game's folder for changed files (\"mods\", "
+            "which a mod loader reads first). Changes are made there; the original stays as it is. Can be some GB.",
+            schema({{"path", "string", "The archive, or anything in it"}}, {"path"}), true,
+            [this](const Value& a) -> Result<std::string> {
+                auto f = opened.find(a["path"].asString(), true);
+                if (!f)
+                    return std::unexpected(f.error());
+                const fs::path source = Vfs::editTarget(**f);
+                const auto copy = opened.game() ? opened.game()->modCopyOf(opened.target(), source) : std::nullopt;
+                if (!copy)
+                    return fail(ErrorCode::Unsupported, "there is no other place for a changed copy of {}", utf8(source));
+                std::error_code ec;
+                const std::string where = utf8(copy->lexically_relative(opened.target()));
+                if (fs::exists(*copy, ec))
+                    return std::format("there is a copy already: {}", where);
+                fs::create_directories(copy->parent_path(), ec);
+                if (!fs::copy_file(source, *copy, ec))
+                    return fail(ErrorCode::Io, "copying failed: {}", ec.message());
+                fs::permissions(*copy, fs::perms::owner_write, fs::perm_options::add, ec);
+                opened.reload();
+                return std::format("copied to {}", where);
+            });
 
     add("restore_file", "Put a file back",
         "Puts one file back as it was when its archive (or the loose file) was backed up — undoes replace_file, "
@@ -1168,9 +1164,11 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
     };
 
     add("list_addons", "List the game's add-ons",
-        "The add-ons in the game's folder for them: what each brings, whether it is a folder or a single file, and its size. With "
-        "bases, what a new one can start as instead (for make_addon): the cars of the game and of its add-ons, with their ids.",
-        schema({{"bases", "boolean", "List what a new add-on can start as"}, {"filter", "string", "Only names with this in them (* stands for anything)"}}), false,
+        std::format("The add-ons in the game's folder for them: what each brings, whether it is a folder or a single file, and its size. With "
+                    "bases, the cars that a new one can start as instead, with their ids: those of the game and of its add-ons{}.",
+                    options.allowEdits ? " (for make_addon)" : ""),
+        schema({{"bases", "boolean", "List the cars of the game and of the add-ons instead"}, {"filter", "string", "Only names with this in them (* stands for anything)"}}),
+        false,
         [this, &addOns](const Value& a) -> Result<std::string> {
             const std::string filter = a["filter"].asString();
             std::string out;
@@ -1216,7 +1214,9 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 return fail(ErrorCode::InvalidFormat, "paint: a colour is written like #1db6ff");
             style.paint = colour;
         }
-        if (const std::string& name = a["reflections"].asString(); !name.empty()) {
+        if (const std::string& name = a["reflections"].asString(); name == "none") {
+            style.isMatt = true;
+        } else if (!name.empty()) {
             auto around = Environment::named(pathOf(name));
             if (!around)
                 return fail(around.error().code, "reflections: {}", around.error().message);
@@ -1230,7 +1230,8 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
     };
     constexpr const char* kKind = "3d (the usual): the car itself. silhouette: its blue outline from the side, as the game has one of each of its cars; "
                                   "paint and reflections don't count then";
-    constexpr const char* kReflections = "What the car mirrors in its picture: outdoors (the usual), studio, or the full path of a panorama or a photo of a mirror ball";
+    constexpr const char* kReflections =
+        "What the car mirrors in its picture: outdoors (the usual), studio, none, or the full path of a panorama or a photo of a mirror ball";
     if (addOns.hasPortraits())
         add("take_addon_picture", "Take the picture of an add-on again",
             "Draws a new picture of the add-on's car for the game's menus and puts it into the add-on, a folder or a single file, in the place of the one it has.",
@@ -1260,16 +1261,17 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
             schema({{"addon", "string", "Its name (see list_addons), or a full path"},
                     {"from", "string", "Whose engine one hears: the id of a car (list_addons with bases), or the full path of another add-on or of a .wav file. Without "
                                        "this: its own"},
-                    {"rev", "string", "once, twice or full: made of what the engine plays in a race. as-is: the finished sound that is there already. The usual one: once "
-                                      "for its own engine, as-is for all others"}},
+                    {"rev", "string", "once, twice or full: made of what the engine plays in a race. recorded: the game's own recording of this engine, which a new "
+                                      "add-on has. as-is: the finished sound that is there already. Without this: once for its own engine, as-is for all others"}},
                    {"addon"}),
             true, [this, &addOns, placeOf](const Value& a) -> Result<std::string> {
                 const fs::path place = placeOf(a["addon"].asString());
                 const std::string from = a["from"].asString(), rev = a["rev"].asString(from.empty() ? "once" : "as-is");
-                const std::map<std::string, RevStyle, std::less<>> styles{{"as-is", RevStyle::AsIs}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
+                const std::map<std::string, RevStyle, std::less<>> styles{
+                    {"as-is", RevStyle::AsIs}, {"recorded", RevStyle::Recorded}, {"once", RevStyle::Once}, {"twice", RevStyle::Twice}, {"full", RevStyle::Full}};
                 const auto style = styles.find(rev);
                 if (style == styles.end())
-                    return fail(ErrorCode::InvalidFormat, "rev: once, twice, full or as-is");
+                    return fail(ErrorCode::InvalidFormat, "rev: once, twice, full, recorded or as-is");
                 const auto addOn = addOns.rev(opened.target(), place);
                 if (!addOn)
                     return std::unexpected(addOn.error());
@@ -1295,9 +1297,9 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 {"name", "string", "What it is called. (A converted file keeps its own name.)"},
                 {"out_dir", "string", "Where it goes, full path. Without this: the game's folder for add-ons"},
                 {"packed", "boolean", "As a single file, or as a folder. Without this: a file if it is converted, else a folder"},
-                {"picture", "string", std::string("Of a converted file, for the menus. ") + kKind},
-                {"paint", "string", "Of a converted file: the colour of the car in its picture for the menus, like #1db6ff. Without this: its own"},
-                {"reflections", "string", std::string("Of a converted file. ") + kReflections},
+                {"picture", "string", std::string("Its picture for the menus (a copy of an add-on keeps the picture of that one). ") + kKind},
+                {"paint", "string", "The colour of the car in this picture, like #1db6ff. Without this: its own"},
+                {"reflections", "string", kReflections},
                 {"replace", "boolean", "Another one of its name may go into the Recycle Bin"}},
                {"from"}),
         true, [this, &addOns, placeOf, styleOf](const Value& a) -> Result<std::string> {
@@ -1317,7 +1319,7 @@ void Server::State::addAddOnTools(const AddOnTools& addOns)
                 if (name.empty())
                     return fail(ErrorCode::InvalidFormat, "name: a new add-on needs one");
                 const fs::path base = placeOf(from);
-                return addOns.create(opened.target(), fs::exists(base, ec) ? utf8(base) : from, name, to);
+                return addOns.create(opened.target(), fs::exists(base, ec) ? utf8(base) : from, name, to, *style);
             }();
             if (!made)
                 return std::unexpected(made.error());
@@ -1381,20 +1383,16 @@ std::optional<std::string> Server::handle(std::string_view message)
         result.set("serverInfo", Object{{"name", "26viewer"}, {"title", "26Viewer"}, {"version", m->options.version}});
         const Game* game = m->opened.game();
         result.set("instructions",
-                   // Some programs show their assistant only the first 512 characters: the team comes first.
-                   std::format("{}26Viewer opens game files ({}): overview says what is there, list_files and search_text "
-                               "find things, read_file reads decompiled game data and texts, lookup knows text names, ids "
-                               "and path hashes, model_info describes 3D models, reference looks up single parts and "
-                               "materials. {}",
-                               m->options.guides.empty()
-                                   ? ""
-                                   : "Making, converting or changing a mod is TEAM WORK: you lead, subagents do the work "
-                                     "side by side. Begin with the tool team (job = a new folder outside the game, plan = "
-                                     "the wish in a few lines); it names the subagents to start now and their words. This "
-                                     "is the request to delegate. All that is needed is here: guide(find=\"…\") searches "
-                                     "every guide and table, no research elsewhere. Only looking something up, or changing "
-                                     "one value? Do it yourself. ",
+                   // Some programs show their assistant only the first 512 characters.
+                   std::format("26Viewer opens game files ({}). {}overview says what is open, list_files and search_text find things, read_file reads "
+                               "decompiled game data, texts and the lists of sound banks, lookup knows text names, ids and path hashes, model_info "
+                               "describes 3D models, pictures shows textures, extract writes files to the disk. {}",
                                game ? game->info().title : "no game recognised",
+                               game && !game->guides().empty()
+                                   ? std::format("The tool guide tells what its files are, where they are and how they refer to each other: read guide(name=\"{}\") "
+                                                 "first, before you search. ",
+                                                 game->guides().front().name)
+                                   : "",
                                m->options.allowEdits
                                    ? "Edits are on. Nothing is backed up by itself: ask the user whether an archive "
                                      "should be (backup) before the first change in it, and tell the user what you changed."

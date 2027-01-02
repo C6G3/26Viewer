@@ -12,6 +12,8 @@ add_library(viewer_game_gta5 STATIC
     GameData.cpp
     GameData.hpp
     Gta5Game.cpp
+    Guides.cpp
+    Guides.hpp
     HashLookup.cpp
     HashLookup.hpp
     KeyFinder.cpp
@@ -46,3 +48,7 @@ endif()
 set_property(SOURCE Embedded.cpp APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/data/cipher-tables.bin"
     "${CMAKE_CURRENT_SOURCE_DIR}/data/names.txt")
+set_property(SOURCE Guides.cpp APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/files.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/vehicles.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/guide/data.md")

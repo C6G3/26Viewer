@@ -144,6 +144,7 @@ Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const st
     for (const auto& [field, target] : std::initializer_list<std::pair<const char*, json::Value*>>{{"dynamics", &car.handling},
                                                                                                     {"baseVehicle.constraints", &car.hinges},
                                                                                                     {"baseVehicle.damagedParts", &car.damage},
+                                                                                                    {"CameraParam.Chase", &car.chase},
                                                                                                     {"wheelModel", &car.wheel},
                                                                                                     {"Manufacturer", &car.builder},
                                                                                                     {"baseVehicle.lightFlares", &car.lamps}}) {
@@ -191,10 +192,10 @@ Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const st
     return car;
 }
 
-Image pictureOfStart(const GameFiles& game, const NewCar& car)
+Image pictureOfStart(const GameFiles& game, const NewCar& car, const PortraitStyle& style)
 {
     const auto seen = gameCarOnWheels(car.donor, kPaintInPictures, game.context());
-    return seen ? pictureOfCar(*seen) : Image();
+    return seen ? pictureOfCar(*seen, style) : Image();
 }
 
 Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game)
@@ -236,6 +237,8 @@ Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game)
         setValueAt(values, "baseVehicle.constraints", add(list, "VEH_Constraints", "hinges", car.hinges));
     if (!car.damage.isNull())
         setValueAt(values, "baseVehicle.damagedParts", add(list, "VEH_DamageSetup", "damage", car.damage));
+    if (!car.chase.isNull())
+        setValueAt(values, "CameraParam.Chase", add(list, "AmaxChaseParam", "camera", car.chase));
     if (!car.paint.isNull()) {
         json::Value paint = car.paint;
         paint.set("name", car.key);

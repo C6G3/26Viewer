@@ -28,6 +28,7 @@ struct NewCar {
     json::Value handling; ///< RP_CarDynamics
     json::Value hinges;   ///< VEH_Constraints
     json::Value damage;   ///< VEH_DamageSetup
+    json::Value chase;    ///< AmaxChaseParam: the camera behind the car
     json::Value paint;    ///< VEH_PaintJob
     json::Value wheel;    ///< AmaxWheelModel
     json::Value builder;  ///< AmaxManufacturer
@@ -52,8 +53,9 @@ struct NewCar {
 
 /// A car like this one of the game ("Dodge_ViperACR_Stock"), with another name. Only its picture isn't taken yet.
 [[nodiscard]] Result<NewCar> startFrom(const GameFiles& game, std::string_view donor, const std::string& name);
-/// The picture of one that still looks like that. (This takes as long as everything else together.)
-[[nodiscard]] Image pictureOfStart(const GameFiles& game, const NewCar& car);
+/// The picture of one that still looks like that, in a light grey if `style` has no paint. (This takes as long as everything else
+/// together.)
+[[nodiscard]] Image pictureOfStart(const GameFiles& game, const NewCar& car, const PortraitStyle& style);
 
 /// The files of its add-on, with those that explain themselves (AddOnTexts.hpp).
 [[nodiscard]] Result<AddOnFiles> filesOf(const NewCar& car, const GameFiles& game);

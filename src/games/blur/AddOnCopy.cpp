@@ -3,6 +3,7 @@
 
 #include "AddOns.hpp"
 
+#include "AddOnSettings.hpp"
 #include "CarModel.hpp"
 #include "CarSound.hpp"
 #include "GameFiles.hpp"
@@ -24,7 +25,7 @@ namespace {
 
 constexpr std::uint16_t kDefinedElsewhere = 0xFFFF;
 
-/// A path in an add-on: "models/vehicles/", "chiron", ".model".
+/// A path in an add-on: "models/vehicles/", "roadster", ".model".
 struct Path {
     std::string folder, stem, extension;
 
@@ -101,7 +102,7 @@ private:
         return found != m_from.files.end() ? &found->second : nullptr;
     }
 
-    /// "chiron look" -> "my_car look". What isn't called like the car gets its name in front.
+    /// "roadster look" -> "my_car look". What isn't called like the car gets its name in front.
     [[nodiscard]] std::string renamed(const std::string& name) const
     {
         const std::size_t at = wordIn(name, m_before);
@@ -344,10 +345,12 @@ private:
     /// whichever car they are on.
     Result<void> copyDisplays()
     {
-        std::map<std::string, std::string> names;
-        for (const char* path : {"blurcef.ini", "bluraddons.ini"})
+        std::map<std::string, std::string> names; // what it was, in small letters -> what it is now
+        for (const char* path : {"blurcef.json", "bluraddons.json"})
             if (ByteBuffer* settings = file(path))
-                *settings = bytesOf(withTexturesNamed(textOf(*settings), names));
+                *settings = bytesOf(withTextures(textOf(*settings), [&](const std::string& name) {
+                    return names.emplace(toLower(name), renamed(name)).first->second;
+                }));
         if (names.empty())
             return {};
         for (const auto& [path, now] : m_files) {
@@ -360,29 +363,6 @@ private:
             *data = std::move(*model);
         }
         return {};
-    }
-
-    /// Such a file with another name behind every "Texture=". They are put into `names`: what it was, in small letters -> what it is now.
-    [[nodiscard]] std::string withTexturesNamed(std::string_view settings, std::map<std::string, std::string>& names) const
-    {
-        std::string out;
-        for (std::string_view rest = settings; !rest.empty();) {
-            const std::size_t end = std::min(rest.find('\n'), rest.size() - 1) + 1;
-            std::string line(rest.substr(0, end));
-            rest.remove_prefix(end);
-            const std::size_t start = line.find_first_not_of(" \t"), equals = line.find('=');
-            if (start != std::string::npos && equals != std::string::npos && toLower(line.substr(start)).starts_with("texture")
-                && line.find_last_not_of(" \t", equals - 1) == start + 6) {
-                const std::size_t first = line.find_first_not_of(" \t", equals + 1), last = line.find_last_not_of(" \t\r\n");
-                if (first != std::string::npos && first <= last) {
-                    const std::string name = line.substr(first, last + 1 - first);
-                    line.replace(first, name.size(), renamed(name));
-                    names.emplace(toLower(name), renamed(name));
-                }
-            }
-            out += line;
-        }
-        return out;
     }
 
     /// Each file under its new name, and the texts that explain them.
@@ -403,37 +383,14 @@ private:
             if (now.stem != had.stem)
                 changes.emplace_back(had.stem + had.extension, now.stem + now.extension);
         }
-        // The longest first: "chiron look.bin" has "look.bin" in it.
+        // The longest first: "roadster look.bin" has "look.bin" in it.
         std::ranges::sort(changes, std::greater(), [](const auto& change) { return change.first.size(); });
         for (auto& [path, data] : m_from.files) {
             if (toLower(Path(path).stem + Path(path).extension) == "readme.txt")
                 data = bytesOf(withNames(std::string(textOf(data)), changes));
-            else if (Path(path).folder.empty() && toLower(Path(path).extension) == ".ini")
-                data = bytesOf(asSettingsOfCopy(textOf(data), toLower(path) == "bluraddons.ini"));
+            else if (Path(path).folder.empty() && toLower(Path(path).extension) == ".json")
+                data = bytesOf(settingsForCopy(textOf(data), m_before, m_key));
         }
-    }
-
-    /// The name that other add-ons know this one by belongs to the original: with it in both, one of them would get another name. And the
-    /// examples in the lines with a ; are for the files as they are called now.
-    [[nodiscard]] std::string asSettingsOfCopy(std::string_view settings, bool hasId) const
-    {
-        std::string out;
-        bool isAtTop = true;
-        for (std::string_view rest = settings; !rest.empty();) {
-            const std::size_t end = std::min(rest.find('\n'), rest.size() - 1) + 1;
-            std::string line(rest.substr(0, end));
-            rest.remove_prefix(end);
-            const std::size_t start = line.find_first_not_of(" \t"), equals = line.find('=');
-            const char first = start != std::string::npos ? line[start] : '\n';
-            isAtTop = isAtTop && first != '[';
-            if (hasId && isAtTop && first != ';' && equals != std::string::npos && toLower(line.substr(start, line.find_last_not_of(" \t", equals - 1) + 1 - start)) == "id")
-                line.replace(equals + 1, line.find_last_not_of("\r\n") - equals, "");
-            else if (first == ';')
-                for (std::size_t at = 0; (at = line.find(m_before + "_", at)) != std::string::npos; at += m_key.size() + 1)
-                    line.replace(at, m_before.size(), m_key);
-            out += line;
-        }
-        return out;
     }
 
     [[nodiscard]] std::string withNames(std::string text, const std::vector<std::pair<std::string, std::string>>& changes) const

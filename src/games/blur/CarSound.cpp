@@ -161,7 +161,7 @@ void SoundNames::putIntoGraph(ByteBuffer& graph) const
 
 std::string SoundNames::putIntoList(std::string_view list) const
 {
-    // "chiron_engine.dat,chiron.baf,Car_Common.baf,;"
+    // "roadster_engine.dat,roadster.baf,Car_Common.baf,;"
     std::string out, word;
     for (const char c : list) {
         if (c != ',' && c != ';' && c != '\r' && c != '\n') {

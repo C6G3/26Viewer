@@ -4,10 +4,6 @@ Modular game archive viewer: C++23 core (no Qt) + game modules + Qt 6 Widgets ap
 Games: Blur (install at `F:\Games\BLUR_1_2`); GTA V (install at `G:\Grand Theft Auto V`, 126 GB on a slow disk:
 give commands one archive or a filter, and limit what you print).
 
-**This repository is public.** What isn't for everybody lies in the folder `private`, a private repository of its
-own inside this one (git-ignored here): start with `private/README.md` when it is there. Nothing of it may be copied
-or described in a file, a commit or a release of this repository. Commit changes to it in `private/`.
-
 **26Viewer stands on its own.** This comes before every other rule:
 
 - An action changes the game's own files that it is about, and nothing else. *Import a song* is the bank and the graph that lists it;
@@ -34,8 +30,6 @@ unclear, so write our own code, and credit it (README, "Credits").
 - Skills in `.claude/skills/`: `build-and-run`, `reverse-engineer-format`, `add-game-module`, `add-previewer`; for whatever you add,
   `loading-popups` (nothing may look as if it hangs), `avoid-known-bugs` (what went wrong before, and a list to go through
   before you call something done) and `optimize-loading` (measure, find and remove what is slow).
-- Turning a 3D model or another game's car into a mod, or changing the guides, tables and tools for that: the skill
-  `convert-model`, `private/CLAUDE.md` and `private/agents/README.md`, when they are there.
 
 ## Conventions
 

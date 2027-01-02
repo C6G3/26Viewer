@@ -136,8 +136,8 @@ in. `cmake/Games.cmake` validates each name, adds `src/games/<name>`, and
 generates `GameModules.cpp`, which calls every module's `registerModule()`.
 No shared code changes when a game is added or removed.
 
-A module you don't want to show yet can lie in `private/games/<name>`: `private/` is git-ignored, so it can be a
-repository of its own. Nothing else changes; the module brings its tests along in `tests/tests.cmake`.
+A module can also lie in another folder, which `VIEWER_GAMES_DIR` names. Nothing else changes; the module brings its
+tests along in `tests/tests.cmake`.
 
 ## Runtime flow
 
@@ -286,15 +286,19 @@ same core and game modules as the app.
 | `ModelTools` | Describing, exporting and checking models (`structure` lists everything in a file) |
 | `PictureTools` | Listing, exporting and replacing the pictures inside a file |
 | `TextEdits` | What `edit_text` may change: exact matches, within given lines, all or none |
-| `Guides`, `Tables` | Handing out guides and tables from a folder, searching them (`Words`: which words count) |
-| `Team` | Sharing a job out among several assistants: who can start, what each is told and has to deliver |
+| `Guides` | Handing out the guides of the game, and searching them (`Words`: which words count) |
 
-The last two rows need a folder called `agents`, beside the program or up to five folders above it, or given with
-`--guides <folder>`. It isn't part of this repository. Without it the server simply doesn't offer the tools `guide`,
-`reference` and `team`.
+**The guides** tell an assistant that has never seen the game what its files are: where everything is, what refers to
+what, which tool reads what. Each game module has its own, in `src/games/<game>/guide/*.md`, built into the program
+(`Game::guides()`, `Guides.cpp`). They describe the game. They don't say how one makes a mod, and not what a tool's own
+description says already. `Game::quickFolders()` names the folders in which `search_text` takes only a moment.
+
+What a tool can't do here isn't spoken of: tools that change something are only listed with `--allow-edits`, those that
+need something from the game only for games that have it, and no description names a tool that isn't listed
+(`tests/test_mcp.cpp`).
 
 The game is opened when a tool first needs it, not at the start: programs give a server only a moment to
-answer, and each member of a team starts its own. Until then it takes 0.15 s and 8 MB.
+answer. Until then it takes 0.15 s and 8 MB.
 
 ## Keeping up with the disk
 
@@ -397,4 +401,8 @@ Nothing may move under the mouse because a text changes: people click where a bu
 7. Add the game to the build: `-DVIEWER_GAMES="blur;gta5;<game>"`. To add it for all builds, change `CMakeLists.txt`.
 8. Write tests that make small archives themselves. `tests/test_blur_pak.cpp` is an example. Put them into `tests`, or into `tests/tests.cmake` of the module.
 9. Do a test with the game: `26viewer-cli verify "[game folder]"`.
-10. Add the game to the tables of the README.
+10. Write the guide for the users, `docs/games/<game>.md`: where the files are, what a user can change, and what is special in this game. `docs/games/gta5.md`
+    is an example.
+11. Write the guides for AI assistants, `src/games/<game>/guide/*.md`, and give them to 26Viewer in the function `guides()` of your class. They tell what the files of
+    the game are, and where each item is. `src/games/gta5/Guides.cpp` is an example.
+12. Add one line to the table in [Find your game](../README.md#find-your-game). Write all other data about the game into its own guide, and not into the README.

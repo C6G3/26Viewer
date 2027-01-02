@@ -1,6 +1,7 @@
 // Grand Theft Auto V (Rockstar Games, 2015 on PC) — game module entry point.
 
 #include "GameData.hpp"
+#include "Guides.hpp"
 #include "HashLookup.hpp"
 #include "KeyFinder.hpp"
 #include "Model.hpp"
@@ -72,6 +73,9 @@ public:
             order += 100;
         return order;
     }
+
+    std::span<const GameGuide> guides() const noexcept override { return gta5::guides(); }
+    std::string_view quickFolders() const noexcept override { return gta5::quickFolders(); }
 
     std::optional<fs::path> modCopyOf(const fs::path& install, const fs::path& file) const override
     {

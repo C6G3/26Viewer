@@ -143,6 +143,7 @@ private:
     std::vector<AddOnStart> m_ownStarts; ///< Those of addStart(), which stay when the game is read again.
     QVariant m_chosenStart;              ///< Which one was chosen before that.
     Form m_newForm;
+    StyleField* m_newStyle = nullptr;
     QPushButton* m_create = nullptr;
     ShowroomPage* m_showroom;
     QLabel* m_result;

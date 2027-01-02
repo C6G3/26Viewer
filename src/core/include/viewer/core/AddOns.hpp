@@ -21,7 +21,7 @@ namespace viewer {
 struct AddOn {
     std::filesystem::path path;
     std::string name;      ///< Its folder's, or its file's without the ending.
-    std::string about;     ///< What it brings, if that can be read: "Bugatti Chiron Pur Sport".
+    std::string about;     ///< What it brings, if that can be read: "My Roadster".
     bool isPacked = false; ///< A single file.
     bool isOff = false;    ///< Switched off: the game leaves it out.
     std::uint64_t size = 0;
@@ -67,6 +67,7 @@ struct PortraitStyle {
     AddOnPaint paint = {};
     std::shared_ptr<const Environment> around = {}; ///< What paint, glass and chrome mirror. Nothing: Environment::street().
     PortraitKind kind = PortraitKind::Photo;
+    bool isMatt = false; ///< They mirror nothing at all, and `around` doesn't count.
 };
 
 /// An add-on that has its picture for the game's menus taken again.
@@ -85,10 +86,11 @@ public:
 
 /// How a car revs in the showroom of the game, when somebody chooses it there.
 enum class RevStyle {
-    AsIs,  ///< What is there already: the game's recording of this engine, the sound of an add-on, or a .wav file.
-    Once,  ///< Made of what the engine plays in a race: one touch of the pedal,
-    Twice, ///< two of them,
-    Full,  ///< or all the way up.
+    AsIs,     ///< What is there already: the sound of an add-on, a .wav file, or the game's recording.
+    Recorded, ///< The game's recording of this engine, from its showroom. A new add-on starts with it.
+    Once,     ///< Made of what the engine plays in a race: one touch of the pedal,
+    Twice,    ///< two of them,
+    Full,     ///< or all the way up.
 };
 
 /// An add-on whose car gets another sound for the showroom.
@@ -154,13 +156,14 @@ public:
         (void)place;
         return fail(ErrorCode::Unsupported, "add-ons for this game can't be started here");
     }
-    /// A new add-on called `name`: `start` as the game has it, and a file or a description for everything one can add. One that
-    /// starts as another add-on gets all that is in there, under names of its own.
+    /// A new add-on called `name`: `start` as the game has it, and a file or a description for everything one can add. `style` is
+    /// for its picture in the menus. One that starts as another add-on gets all that is in there, its picture too, under names of
+    /// its own.
     [[nodiscard]] virtual Result<AddOnResult> create(const std::filesystem::path& install, const std::string& start,
-                                                     const std::string& name, const AddOnTarget& to,
+                                                     const std::string& name, const AddOnTarget& to, const PortraitStyle& style = {},
                                                      const Progress& progress = {}) const
     {
-        (void)install, (void)start, (void)name, (void)to, (void)progress;
+        (void)install, (void)start, (void)name, (void)to, (void)style, (void)progress;
         return fail(ErrorCode::Unsupported, "add-ons for this game can't be started here");
     }
 

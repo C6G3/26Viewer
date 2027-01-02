@@ -241,10 +241,12 @@ AddOnWindow::AddOnWindow(const GameRegistry& games, QWidget* parent)
     m_pages->addTab(m_showroom, tr("Showroom"));
     connect(m_showroom, &ShowroomPage::saved, this, &AddOnWindow::showSaved);
     connect(m_showroom, &ShowroomPage::backedUp, this, &AddOnWindow::backedUp);
-    // Both pages have one place for what cars mirror.
-    connect(&m_style->reflections(), &ReflectionsField::changed, this, [this] { m_showroom->style().reflections().setReflections(m_style->reflections().reflections()); });
-    connect(&m_showroom->style().reflections(), &ReflectionsField::changed, this,
-            [this] { m_style->reflections().setReflections(m_showroom->style().reflections().reflections()); });
+    // What cars mirror is the same on all pages.
+    const auto fields = {&m_style->reflections(), &m_newStyle->reflections(), &m_showroom->style().reflections()};
+    for (const ReflectionsField* one : fields)
+        for (ReflectionsField* other : fields)
+            if (one != other)
+                connect(one, &ReflectionsField::changed, this, [one, other] { other->setReflections(one->reflections()); });
     connect(m_pages, &QTabWidget::currentChanged, this, [this](int page) {
         if (page == 2)
             loadStarts();
@@ -500,6 +502,9 @@ QWidget* AddOnWindow::buildNew()
     m_startShown->setAccessibleName(tr("Selected"));
     m_startShown->setPlaceholderText(tr("Click a car in the list, or Browse"));
     form->addRow(tr("Selected:"), m_startShown);
+    m_newStyle = new StyleField(tr("Preview re&flections:"), page);
+    form->addRow(tr("Preview &type:"), &m_newStyle->kind());
+    form->addRow(tr("Preview paint:"), m_newStyle);
     m_newForm = addForm(page, form, /*asFile=*/false);
     m_create = new QPushButton(tr("C&reate"), page);
     connect(m_create, &QPushButton::clicked, this, &AddOnWindow::create);
@@ -784,7 +789,7 @@ QTreeWidgetItem* AddOnWindow::addStartItem(const AddOnStart& start)
     return item;
 }
 
-/// "Chiron  ·  F:\\Blur\\addons\\chiron", or for a car of the game "Dodge Viper ACR  ·  a car of the game".
+/// "Roadster  ·  F:\\Blur\\addons\\roadster", or for a car of the game "Dodge Viper ACR  ·  a car of the game".
 QString AddOnWindow::aboutStart(const QTreeWidgetItem* item) const
 {
     const QVariant id = item ? item->data(0, kStartRole) : QVariant();
@@ -873,7 +878,13 @@ void AddOnWindow::updateButtons()
         m_startShown->setCursorPosition(0);
         m_startShown->setToolTip(startText);
     }
-    m_create->setEnabled(isReady(m_newForm) && !m_name->text().trimmed().isEmpty() && start && start->data(0, kStartRole).isValid());
+    const QVariant id = start ? start->data(0, kStartRole) : QVariant();
+    m_create->setEnabled(isReady(m_newForm) && !m_name->text().trimmed().isEmpty() && id.isValid());
+    // One that starts as another add-on has the picture of that one. The page Showroom takes another.
+    const bool hasPicture = id.isValid() && toPath(id.toString()).is_absolute();
+    m_newStyle->setUsable(!hasPicture);
+    for (QWidget* field : {static_cast<QWidget*>(m_newStyle), static_cast<QWidget*>(&m_newStyle->kind())})
+        field->setToolTip(hasPicture ? tr("The new add-on has the picture of its base model. The page Showroom takes another one") : QString());
 }
 
 std::optional<AddOnTarget> AddOnWindow::targetOf(const Form& form)
@@ -949,8 +960,9 @@ void AddOnWindow::create()
     const QString name = m_name->text().trimmed();
     const auto result = runAndReplace(this, tr("Making %1…").arg(name),
                                       [tools = m_tools, install = m_install, id = start->data(0, kStartRole).toString().toStdString(), called = name.toStdString(),
-                                       to = *to](bool replace, const AddOnTools::Progress& progress) {
-                                          return tools->create(install, id, called, {to.folder, to.packed, replace ? AddOnRemover(throwAway) : AddOnRemover()}, progress);
+                                       to = *to, style = m_newStyle->style()](bool replace, const AddOnTools::Progress& progress) {
+                                          return tools->create(install, id, called, {to.folder, to.packed, replace ? AddOnRemover(throwAway) : AddOnRemover()}, style(),
+                                                               progress);
                                       });
     if (result)
         showResult(*result, {});

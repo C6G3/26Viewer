@@ -38,6 +38,10 @@ constexpr float kDaylight = 0.8f, kMirrored = 0.7f;
 /// How far it is turned, as cosine and sine: the trees of the street are in the windscreen then, and the lamps of the studio at its
 /// edge. A picture that somebody brings along stands as in the 3D view.
 constexpr std::array<float, 2> kStreetTurned{0.5f, -0.8660254f}, kStudioTurned{0, 1}, kNotTurned{1, 0};
+/// Without anything around the car two lamps light it, and a soft light from above and below: as in the 3D view without reflections
+/// (ModelCanvas.cpp). Chrome would be black then, so it gets this much of an even grey.
+constexpr Vec kFromAbove{0.42f, 0.45f, 0.50f}, kFromBelow{0.20f, 0.19f, 0.18f};
+constexpr float kEvenGrey = 0.5f;
 
 Vec operator*(const Vec& a, float s) noexcept { return {a[0] * s, a[1] * s, a[2] * s}; }
 Vec operator+(const Vec& a, const Vec& b) noexcept { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
@@ -86,9 +90,13 @@ struct Look {
 
 class Painter {
 public:
-    Painter(const Mesh& car, std::optional<std::uint32_t> paint, const Environment& around, std::uint32_t size)
+    /// Without anything `around` it the car mirrors nothing.
+    Painter(const Mesh& car, std::optional<std::uint32_t> paint, const Environment* around, std::uint32_t size)
         : m_car(car), m_paint(lightOf(paint)), m_around(around),
-          m_turned(&around == &Environment::street() ? kStreetTurned : &around == &Environment::studio() ? kStudioTurned : kNotTurned),
+          m_turned(!around                              ? kNotTurned
+                   : around == &Environment::street()   ? kStreetTurned
+                   : around == &Environment::studio()   ? kStudioTurned
+                                                        : kNotTurned),
           m_size(size * kFiner), m_depth(std::size_t{m_size} * m_size, 1e30f), m_light(m_depth.size()), m_solid(m_depth.size())
     {
         for (std::size_t i = 0; i < m_fromScreen.size(); ++i)
@@ -344,6 +352,8 @@ private:
         const Vec back = unit(m_eye - point);
         if (dot(facing, back) < 0)
             facing = facing * -1;
+        if (!m_around)
+            return matt(facing, colour, shine, open);
         const float straight = std::clamp(dot(facing, back), 0.0f, 1.0f);
         const Vec there = facing * (2 * straight) - back;
         const auto around = [turned = m_turned](const Vec& d) { // (Blur has its x the other way)
@@ -352,9 +362,9 @@ private:
         const float reach = (0.1f + 0.9f * std::min(straight * 10, 1.0f)) * open;
         const float share = shine.straight + (shine.flat - shine.straight) * std::pow(1 - straight, shine.falloff);
         const float coat = shine.lacquer * (0.055f + 0.6f * std::pow(1 - straight, 4.0f));
-        const Vec daylight = Vec(m_around.lightOn(around(facing))) * kDaylight,
-                  blurred = Vec(m_around.mirrored(around(there), shine.roughness)) * kMirrored,
-                  sharp = shine.lacquer > 0 ? Vec(m_around.mirrored(around(there), 0)) * kMirrored : Vec{};
+        const Vec daylight = Vec(m_around->lightOn(around(facing))) * kDaylight,
+                  blurred = Vec(m_around->mirrored(around(there), shine.roughness)) * kMirrored,
+                  sharp = shine.lacquer > 0 ? Vec(m_around->mirrored(around(there), 0)) * kMirrored : Vec{};
         Vec light;
         for (std::size_t c = 0; c < 3; ++c) {
             light[c] = colour[c] * daylight[c] * (0.3f + 0.7f * open) * (1 - share) * (1 - shine.metal);
@@ -364,12 +374,29 @@ private:
         return light;
     }
 
+    Vec matt(const Vec& facing, const Vec& colour, const mesh::Shine& shine, float open) const noexcept
+    {
+        static const Vec kKey = unit({-0.45f, 0.65f, 0.62f}), kFill = unit({0.7f, 0.05f, 0.7f});
+        static const Vec kKeyGlint = unit(kKey + Vec{0, 0, 1}), kFillGlint = unit(kFill + Vec{0, 0, 1});
+        const Vec n{dot(facing, m_right), dot(facing, m_up), -dot(facing, m_ahead)}; // as the camera sees it: z comes towards it
+        const float smooth = shine.lacquer > 0 ? 1 : 1 - shine.roughness, gloss = smooth * smooth, above = facing[1] * 0.5f + 0.5f;
+        const auto glint = [&](const Vec& way) { return std::pow(std::max(dot(n, way), 0.0f), 8 + 90 * gloss); };
+        const float lamps = 0.6f * std::max(dot(n, kKey), 0.0f) + 0.18f * std::max(dot(n, kFill), 0.0f);
+        const float glints = (0.05f + 0.55f * gloss) * (glint(kKeyGlint) + 0.35f * glint(kFillGlint)) * open;
+        Vec light;
+        for (std::size_t c = 0; c < 3; ++c) {
+            const float base = toScreen(std::min(colour[c] + shine.straight * kEvenGrey, 1.0f));
+            light[c] = toLight(std::min(base * (std::lerp(kFromBelow[c], kFromAbove[c], above) + lamps) * (0.3f + 0.7f * open) + glints, 1.0f));
+        }
+        return light;
+    }
+
     /// In the names of materials, and Blur Map Builder looks for the same ones.
     static constexpr std::array<std::string_view, 4> kPaintNames{"carskin", "paint", "bodycolo", "bodywork"};
 
     const Mesh& m_car;
     std::optional<Vec> m_paint;
-    const Environment& m_around;
+    const Environment* m_around;
     std::array<float, 2> m_turned;
     std::set<const Mesh::Part*> m_painted;
     std::vector<const Mesh::Part*> m_owners; ///< What one sees at each place, while that is asked.
@@ -388,12 +415,14 @@ private:
 
 Image pictureOfCar(const Mesh& car, std::optional<std::uint32_t> paint, const Environment* around, std::uint32_t size)
 {
-    return Painter(car, paint, around ? *around : Environment::street(), size).draw(size);
+    return Painter(car, paint, around ? around : &Environment::street(), size).draw(size);
 }
 
 Image pictureOfCar(const Mesh& car, const PortraitStyle& style)
 {
-    return style.kind == PortraitKind::Silhouette ? silhouetteOfCar(car, kCarPictureSize) : pictureOfCar(car, style.paint, style.around.get());
+    if (style.kind == PortraitKind::Silhouette)
+        return silhouetteOfCar(car, kCarPictureSize);
+    return style.isMatt ? Painter(car, style.paint, nullptr, kCarPictureSize).draw(kCarPictureSize) : pictureOfCar(car, style.paint, style.around.get());
 }
 
 bool isPaintable(const Mesh& car)

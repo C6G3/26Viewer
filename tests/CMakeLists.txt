@@ -22,7 +22,6 @@ add_executable(viewer_tests
     test_mcp.cpp
     test_media.cpp
     test_self_update.cpp
-    test_team.cpp
     test_text.cpp
     test_vfs.cpp
     test_vfs_update.cpp
@@ -34,8 +33,6 @@ target_link_libraries(viewer_tests PRIVATE
     viewer::core viewer_game_blur viewer::mcp viewer::options
     ZLIB::ZLIB Catch2::Catch2WithMain)
 target_include_directories(viewer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-# The guides and tables for AI assistants are checked as well, where there are any.
-target_compile_definitions(viewer_tests PRIVATE VIEWER_AGENTS_DIR="${PROJECT_SOURCE_DIR}/private/agents")
 
 # GTA V's tests, when that game is compiled in (VIEWER_GAMES).
 if(TARGET viewer_game_gta5)

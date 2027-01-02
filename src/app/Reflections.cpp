@@ -24,8 +24,8 @@ constexpr const char* kLastInForms = "addons/reflections";
 
 Result<std::shared_ptr<const Environment>> loadReflections(const Reflections& which)
 {
-    if (which.isEmpty() || which == kStudio)
-        return Environment::named(which.isEmpty() ? "outdoors" : "studio");
+    if (which.isEmpty() || which == kNoReflections || which == kStudio)
+        return Environment::named(which == kStudio ? "studio" : "outdoors");
     static std::mutex busy;
     static Reflections lastOne;
     static std::shared_ptr<const Environment> last;
@@ -42,15 +42,18 @@ Result<std::shared_ptr<const Environment>> loadReflections(const Reflections& wh
 
 QString nameOf(const Reflections& which)
 {
-    return which.isEmpty()    ? ReflectionsField::tr("Outdoors")
-           : which == kStudio ? ReflectionsField::tr("Studio")
-                              : QFileInfo(which).fileName().replace(QLatin1Char('&'), QStringLiteral("&&")); // (for a button or a menu)
+    return which.isEmpty()           ? ReflectionsField::tr("Outdoors")
+           : which == kStudio        ? ReflectionsField::tr("Studio")
+           : which == kNoReflections ? ReflectionsField::tr("None")
+                                     : QFileInfo(which).fileName().replace(QLatin1Char('&'), QStringLiteral("&&")); // (for a button or a menu)
 }
 
-std::optional<Reflections> chooseReflections(QWidget* button, const Reflections& current)
+std::optional<Reflections> chooseReflections(QWidget* button, const Reflections& current, bool canBeNone)
 {
     QMenu menu(button);
     QStringList offered{Reflections(), kStudio};
+    if (canBeNone)
+        offered << kNoReflections;
     if (!offered.contains(current))
         offered << current;
     for (const Reflections& one : offered) {
@@ -90,7 +93,7 @@ ReflectionsField::ReflectionsField(QWidget* parent) : QWidget(parent), m_choose(
     m_choose->setAccessibleName(tr("Reflections"));
     m_choose->setToolTip(tr("What the car mirrors in its preview picture"));
     connect(m_choose, &QPushButton::clicked, this, [this] {
-        if (const auto chosen = chooseReflections(m_choose, m_which)) {
+        if (const auto chosen = chooseReflections(m_choose, m_which, /*canBeNone=*/true)) {
             QSettings().setValue(kLastInForms, *chosen);
             setReflections(*chosen);
         }

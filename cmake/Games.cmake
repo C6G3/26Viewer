@@ -3,15 +3,16 @@
 # Every directory in src/games/<name> is a self-contained module that builds a
 # static library `viewer_game_<name>` and defines
 #     void viewer::games::<name>::registerModule(viewer::GameRegistry&);
-# A module that isn't ready to be shown can lie in private/games/<name> instead:
-# the folder `private` is git-ignored. VIEWER_GAME_DIR_<name> says where it was found.
+# Modules can also lie in other folders: VIEWER_GAMES_DIR names these.
+# VIEWER_GAME_DIR_<name> says where a module was found.
 #
 # VIEWER_GAMES picks which modules are compiled in. This file validates the list
 # and generates GameModules.cpp, which calls each module's registerModule().
 # Adding a game therefore never requires editing shared code: create the folder,
 # then add its name to VIEWER_GAMES.
 
-set(_games_roots "${CMAKE_SOURCE_DIR}/src/games" "${CMAKE_SOURCE_DIR}/private/games")
+set(VIEWER_GAMES_DIR "" CACHE STRING "More folders with game modules, besides src/games")
+set(_games_roots "${CMAKE_SOURCE_DIR}/src/games" ${VIEWER_GAMES_DIR})
 set(VIEWER_GAME_TARGETS "")
 set(_decls "")
 set(_calls "")

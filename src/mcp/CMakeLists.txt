@@ -13,10 +13,6 @@ add_library(viewer_mcp STATIC
     PictureTools.hpp
     Place.cpp
     Place.hpp
-    Tables.cpp
-    Tables.hpp
-    Team.cpp
-    Team.hpp
     TextEdits.cpp
     TextEdits.hpp
     Words.hpp

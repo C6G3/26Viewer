@@ -9,6 +9,7 @@
 #include "CustomCar.hpp"
 #include "FlaskTable.hpp"
 #include "FontFile.hpp"
+#include "Guides.hpp"
 #include "HashTool.hpp"
 #include "Level.hpp"
 #include "Localisation.hpp"
@@ -60,6 +61,9 @@ public:
             "C:/Games/Blur",
         };
     }
+
+    std::span<const GameGuide> guides() const noexcept override { return blur::guides(); }
+    std::string_view quickFolders() const noexcept override { return blur::quickFolders(); }
 
     const AddOnTools* addOnTools() const noexcept override
     {

@@ -1,5 +1,6 @@
-// The texts in a new add-on for Blur. They are for the one who goes on working on it: what each file is for, how it is changed, and an
-// example for what isn't there yet. They are in Simplified Technical English (ASD-STE100): short sentences, one meaning for each word.
+// The texts in a new add-on for Blur. They are for the one who goes on working on it: what each file is for, and how it is changed. They fit
+// every car. The .json files have one comment at the top, which says what each name is for and where the whole guide is.
+// All of it is in Simplified Technical English (ASD-STE100): short sentences, one meaning for each word.
 
 #include "AddOnTexts.hpp"
 
@@ -24,7 +25,7 @@ The plugin BlurAddOns puts it into the game.
   26Viewer         Shows and changes the tables, the pictures and the sounds of the car.
                    https://github.com/C6G3/26Viewer
   Blender          Changes the 3D model. Use it with the add-on for Blur.
-                   https://github.com/C6G3/Blender-Blur-Import-export
+                   https://github.com/C6G3/Blur-Model-Tools
   BlurScriptHook   Its download contains all plugins for doors, displays, scripts and cameras.
                    https://github.com/C6G3/BlurScriptHook
 
@@ -41,11 +42,11 @@ https://github.com/C6G3/BlurAddOns/blob/main/docs/MAKE-A-CAR.md
                    Give the .pak file to the other person.
 
 
-3. THE FILES
+3. WHAT YOU CAN CHANGE
 
 {files}
-If you do not use the .ini files and the folders lua, animations and BlurCef, you can delete them. The car then has the same functions
-as a car of the game.
+The .json files and the folders lua, animations and BlurCef are for the plugins. If you do not use them, you can delete them. The car then
+has the same functions as a car of the game.
 
 
 4. CHANGE A VALUE
@@ -61,12 +62,15 @@ The .bin and .loc files are tables. To change a value:
 
 CAUTION: BACK UP THIS FOLDER BEFORE YOU CHANGE IT. YOU CANNOT UNDO A CHANGE THAT YOU SAVED.
 
-These are the most important values. The limits are the lowest and the highest value in the cars of the game.
+The numbers at the right are the lowest and the highest value in the cars of the game. Use values between them first.
+Positions are in meters from the center of the car. vx is right, vy is up, and vz is forward. A negative number is left, down or back.
 
-  In {key} handling.bin:
+  In {key} handling.bin: how the car drives.
+  In which sequence you change these values: https://github.com/C6G3/BlurAddOns/blob/main/docs/HANDLING.md
     mass                 The mass of the car, in kg.                                      660 to 2500
     limiterRPM           The maximum speed of the engine, in revolutions each minute.     4500 to 14000
     idleRPM              The speed of the engine when the car does not move.              800 to 2600
+    yScale               In engineTorque_Rpm: the maximum torque of the engine, in Nm.    355 to 1550
     topGear              The number of gears.                                             3 to 7
     finalRatio           A larger number gives more acceleration and less maximum speed.  2.1 to 5
     transverseGripScale  How much the tires hold the car in a turn.                       0.97 to 1.2
@@ -76,16 +80,63 @@ These are the most important values. The limits are the lowest and the highest v
     rearBrakeForce       The force of the brakes at the rear.                             0.73 to 1.5
     handbrakeForce       The force of the handbrake.                                      0.55 to 1.45
     wheelBase            The distance between the front and rear axles, in meters.        2.3 to 3.58
+    trackWidthFront, trackWidthRear    The distance between the left and right wheels.    1.2 to 2.08
+    radius               The radius of the tires, in meters.                              0.32 to 0.48
 
-  In {key}.bin:
+  In {key}.bin: the menu
+    class                The list in the showroom that contains the car. A is the fastest class.    A, B, C or D
     UiMaxSpeed           The maximum speed that the menu shows, in mph.                   145 to 246
     GameplayTopSpeed     The game gives a reward at this speed, in mph.                   145 to 246
-    wheelScaleFront, wheelScaleRear                       The dimensions of the wheels.   0.2 to 0.63
     UiSpeed, UiAcceleration, UiStability, UiDifficulty    The bars in the menu.           1 to 10
     UiGrip, UiStrength                                    The bars in the menu.           1 to 5
     UiDrift                                               The bar in the menu.            0 to 5
+  The bars and the speeds in this table do not change how the car drives. {key} handling.bin does that.
 
-The bars and the speeds in this table do not change how the car drives. {key} handling.bin does that.
+  In {key}.bin: the wheels, the driver and the exhausts
+    wheelScaleFront, wheelScaleRear     The dimensions of the wheels.                     0.2 to 0.63
+    wheelDepthFront, wheelDepthRear     How far the rims are from the center of the tire, in meters.    0.01 to 0.25
+    DriverOffset             Moves the driver from the usual seat.
+    SteeringWheelPosition    Where the hands of the driver are on the steering wheel. The driver is the start of this position.
+    exhaustEmitters          One item for each exhaust pipe. Flames come out there when the engine makes a bang.
+      exhaust                The name of the pipe: Left1, Left2, Right1 or Right2. Use each name only one time.
+      position               The center of its opening, in meters from the center of the car: right, up, forward.
+      direction              From the opening into the pipe: right, up, forward. 0 0 0 is a pipe that points straight to the rear.
+
+  In {key}.bin: the hinges. Each hinge has the name VEH_RevoluteJointLimit.
+    part                 The part that moves. These are the numbers of the parts:
+                           d769ea63  left door      46a15fc0  bonnet (hood)     61cf34dc  front bumper
+                           06057ef8  right door     6118aa5e  boot (trunk)      c0988278  rear bumper
+    position, axis       A point on the hinge, and the direction of the hinge.
+    lowJointLimit, highJointLimit    How many degrees the part moves after a crash.
+  The plugin BlurTriggers opens the bonnet and the boot at the same hinges. For a door, write "hinge" into BlurTriggers.json.
+
+  In {key}.bin: the camera behind the car. It has the name AmaxChaseParam.
+    Distance             How far the camera is behind the center of the car, in meters.   4.2 to 6.1
+    Height               How high the camera is above the center of the car, in meters.   1.3 to 3
+    Tilt                 The angle of the camera, in degrees. A negative number: the camera looks down.    -13 to 0
+    Fov                  How much the camera sees from bottom to top, in degrees.         65 to 75
+  In Blender, the add-on Blur Model Tools calculates these numbers from a camera that you put behind your car.
+
+  In {key} look.bin: the color and the glass
+    colours              The color of the car: r, g and b, each from 0 to 1. The first color is for surfaces that point to you.
+                         The last color is for surfaces that you see from the side. One color is sufficient.
+                         If UICanReSpray in {key}.bin is true, a player can select a different color in the showroom.
+    tint                 The color of the glass. partCode tells you which glass it is, for example Window or HeadLightCover.
+    minAlpha, maxAlpha   How dark the glass is from the front, and from the side. 0 is fully clear.      0.1 to 1
+    minReflectivity, maxReflectivity    How much the glass is a mirror: from the front, and from the side.    0.05 to 0.85
+
+  In {key} flares.bin: the flares
+    A flare is the star or the glow that you see around a lamp that is on. It does not put light on the road. Light on the road is a
+    "cookie": BlurAddOns.json gives it to each lamp.
+    There is one flare for each type of lamp, for example headLight and brakeLight. Each flare has one or more layers. The game gives
+    these flares to the lamps that it knows, and the plugin BlurAddOns gives them to the other lamps.
+    size                 The width and the height of a layer. They are the same on the screen at each distance.    0.005 to 2
+    intensity            The brightness of a layer. With 0, you do not see the layer.     0.25 to 5
+
+  In loc\{key}.loc: the names
+    ADDON_MODEL_...      The name of the car in the menu.
+    ADDON_MAKER_...      The name of its manufacturer.
+    Each name has five lines: English (en), French (fr), German (de), Italian (it) and Spanish (es).
 
 
 5. CHANGE THE PICTURES
@@ -108,37 +159,64 @@ Tools > Addon Tools > Showroom can make the picture of the car from its 3D model
   2. Change the car. Do not change the names of the parts. The game uses them to find doors, lamps and wheels.
   3. Click File > Export > Blur model, and save the file with the same name.
 
-If you move the wheels in the 3D model, change their positions in {key}.bin also.
+If you move the wheels in the 3D model, change wheelBase, trackWidthFront, trackWidthRear and radius in {key} handling.bin also.
 
-The plugin BlurAddOns uses these names also. A car does not have to have these parts.
+These guides help you:
 
+  A new 3D model for this car:         https://github.com/C6G3/Blur-Model-Tools/blob/main/docs/GO-KART.md
+  The names of the parts:              https://github.com/C6G3/Blur-Model-Tools/blob/main/docs/PARTS.md
+  Paint, glass, lamps and displays:    https://github.com/C6G3/Blur-Model-Tools/blob/main/docs/MATERIALS.md
+
+LAMPS THAT THE GAME KNOWS. They operate without a plugin.
+
+  e_HeadLight_Left, _Right                                       the headlights
+  e_FogLight_...                                                 the fog lights
+  e_RearLight_..., e_BrakeLight_..., e_ReverseLight_...          the tail lights, the brake lights and the reversing lights
+  e_RunningLight_...                                             lamps that are always on
+
+LAMPS THAT ONLY THE PLUGIN BLURADDONS KNOWS. Without the plugin, they stay dark. A car does not have to have these parts.
+
+  e_LowBeam_Left, _Right                                         lamps that are on only with the low beam
+  e_HighBeam_Left, _Right                                        lamps that are on only with the high beam
   e_SignalLight_FrontLeft, _FrontRight, _BackLeft, _BackRight    the indicators
   e_SignalLight_Left, _Right                                     the indicators in the mirrors
-  e_HazardButton                                                 the button for the hazard lights. It is bright with them.
+  e_HazardButton                                                 the button for the hazard lights. It is bright with them
+  e_CabinLight_...                                               lamps in the cabin that a button or a script sets to on or off
   e_Siren_1 to e_Siren_12                                        the lamps of a siren
   e_Underglow_Front, _Back, _Left, _Right                        empties: where the light below the car is on the road
+  e_HeadLight_Left_2, e_HeadLight_Left_3 ...                     more lamps at one position: put a number after the name
 
-If there are no indicators at the rear, the plugin uses the brake lights.
+With the plugin, e_HeadLight_... is on with the low beam and with the high beam. If there are no indicators at the rear, the plugin uses
+the brake lights. All lamps are made in the same way, with four UV maps: see the guide about lamps.
+
+You can also give a part a name of your own, for example e_Needle_Speed. The game shows it, and the plugins can move it with a script or a
+click. Without the plugins, it does not move.
 
 
 7. ADD FUNCTIONS
 
   You want                                         Open this file or folder
-  a different position to open the doors           BlurTriggers.ini
-  a button in the cabin                            BlurTriggers.ini and lua
-  a roof that opens                                BlurTriggers.ini and animations
-  a display that shows the speed                   BlurCef.ini and BlurCef
-  a different position for the eyes of the driver  BlurAdvancedCamera.ini
-  mirrors, and lights in the cabin                 BlurAddOns.ini
-  indicators, underglow, a horn and a siren        BlurAddOns.ini
-  values that scripts and pages use together       lua, BlurCef and BlurAddOns.ini. See 8.
+  a different position to open the doors           BlurTriggers.json
+  a button in the cabin                            BlurTriggers.json and lua
+  a roof that opens                                BlurTriggers.json and animations
+  a display that shows the speed                   BlurCef.json and BlurCef
+  a different position for the eyes of the driver  BlurAdvancedCamera.json
+  mirrors, and lamps in the cabin                  BlurAddOns.json
+  the flare of a lamp, and its light on the road   BlurAddOns.json
+  indicators, underglow, a horn and a siren        BlurAddOns.json
+  a beacon or a fan that turns                     BlurAddOns.json
+  a driver who uses paddles to change the gear     BlurAddOns.json
+  values that scripts and pages use together       lua, BlurCef and BlurAddOns.json. See 8.
 
-Each of these files and folders contains an example. Lines with ; at their start are off.
+Open these files with a text editor. The top of each .json file describes its names, and shows you the guide with examples. Each
+folder contains a README.txt with examples.
+
+Horn, indicators, headlights, siren and underglow have keys in all cars: https://github.com/C6G3/BlurAddOns#keys
 
 
 8. SHARED VALUES: electrics.values
 
-electrics.values is one table with the values of the car. Scripts (Lua), web pages (HTML), .ini files and plugins (C++) use the same table.
+electrics.values is one table with the values of the car. Scripts (Lua), web pages (HTML), .json files and plugins (C++) use the same table.
 
   electrics.values.kmh             reads a value: the speed in km/h
   electrics.values.boost = 0.8     writes a value. If there is no value with this name, this makes it.
@@ -160,10 +238,9 @@ All values, with examples: https://github.com/C6G3/BlurAddOns/blob/main/docs/SHA
 All add-ons can use the files of each other. You do not make a copy of a file.
 
   roof.cycle                  the animation in this add-on
-  chiron/roof.cycle           the animation of the add-on "chiron"
+  roadster/roof.cycle         the animation of the add-on "roadster"
 
-The name of this add-on for the others is the name of its folder. To give it a permanent name, write it into the line Id= of
-BlurAddOns.ini.
+The name of this add-on for the others is the name of its folder. To give it a permanent name, write it after "id" in BlurAddOns.json.
 
 More data: https://github.com/C6G3/BlurAddOns/blob/main/docs/SHARED-FILES.md
 
@@ -172,212 +249,118 @@ More data: https://github.com/C6G3/BlurAddOns/blob/main/docs/SHARED-FILES.md
 
 Open these files with a text editor. The plugins write them again each time the game starts.
 
-  [game folder]\scripts\BlurAddOns.log         The car is not in the game, or a part of it is missing.
+  [game folder]\scripts\BlurAddOns.log         The car is not in the game, a part of it is missing, or BlurAddOns.json has an error. The
+                                               log tells you the number of the line.
   [game folder]\scripts\BlurTriggers.log       A click does nothing.
   [game folder]\scripts\BlurScriptHook.log     A script has an error.
   [game folder]\scripts\BlurCef.log            A display stays empty.
 )";
 
-constexpr std::string_view kAddOns = R"(; The settings of this add-on for the plugin BlurAddOns.
-; The plugin ignores all lines with ; at their start.
-; All lines that you can use: https://github.com/C6G3/BlurAddOns/blob/main/docs/ADD-ON-SETTINGS.md
-
-; The permanent name of this add-on. Other add-ons use it to find your files, for example: chiron/roof.cycle
-; If this line is empty, the name is the name of the folder or of the .pak file.
-Id=
-
-; In a local network, other players get this car from your PC.
-; 1: they see, feel and hear your car. 0: they see the car in the line StandIn=.
-Share=1
-; The car of the game that they see when they cannot get your car.
-StandIn={standIn}
-
-; A mirror that shows what is behind the car. Give the glass of the mirror its own texture in the 3D model.
-; Remove the ; from these lines, and write the name of the texture.
-;
-;[Mirror Left]
-;Texture={key}_mirror_left
-; Where the mirror looks, in degrees: right, up. 0 0 is directly to the rear.
-;Look=-15 0
-; How much you see in it, in degrees: width, height. A smaller number makes all items larger.
-;See=17 12
-
-; A lamp in the cabin that a script sets to on or off, for example: car.light("Reading")
-;
-;[Light Reading]
-;Texture={key}_light
-; How bright the lamp is. 1 is as bright as its texture.
-;Brightness=4
-; 1: the lamp is on at the start.
-;On=0
-; Where the lamp is, and where its light goes, in meters from the center of the car: right, up, forward.
-;Point=0 0.75 0.27
-;Towards=-0.4 0.05 0.22
-; How far the light goes, in meters.
-;Reach=1.3
-
-; THE LIGHTS OUTSIDE, THE HORN AND THE SIREN
-; They operate without a line in this file. The keys are:
-;   , and .     indicators                   N           low beams, high beams, off
-;   /           hazard lights                Alt+N       fog lights
-;   H           horn                         Shift+N     underglow
-;   Shift+H     siren
-; Guide: https://github.com/C6G3/BlurAddOns/blob/main/docs/LIGHTS-AND-SIREN.md
-
-; Two or more lamps at one position: put a number after the name of the part, for example e_HeadLight_Left_1 and e_HeadLight_Left_2.
-; The game knows only the name without a number. The plugin uses all of them together.
-
-; The high beams. All other parts e_FogLight_... are fog lights.
-;
-;[Headlights]
-;High Beam=FogLight Left, FogLight Right
-
-; Underglow: a light on the road below the car. Remove the ; from the first line, and the car has it.
-;
-;[Underglow]
-; Paint: the color of the car. Or a color as on web pages, for example 00A8FF.
-;Colour=Paint
-; 1: the light is on at the start.
-;On=0
-
-; The lamps that are indicators, and their halo in meters. 0: there is no halo.
-;
-;[Indicators]
-;Rear Left=BrakeLight Left
-;Rear Right=BrakeLight Right
-;Halo=0.25
-; The time in seconds from one lamp to the next, if the lamps have numbers (e_SignalLight_FrontLeft_1, e_SignalLight_FrontLeft_2).
-;Step=0.05
-
-; Different sounds. Put the .wav files into the folder "audio".
-;
-;[Horn]
-;Sound=my horn.wav
-;[Siren]
-;Sound=my siren.wav
-; The lever of the lights. none: there is no sound. Tick= and Tock= in [Indicators] are the sounds of the indicators.
-;[Switch]
-;Sound=none
-
-; A pattern for lamps while the siren is on. 1: they are bright. 0: they are dark.
-;
-;[Siren Left]
-;Lamps=Siren 1, HeadLight Left
-;Pattern=11001100
-; How many digits of the pattern in one second.
-;PerSecond=8
-; The color of the halo.
-;Colour=FF0000
-
-; First values for electrics.values. Scripts and pages can read and write them. The names are your decision.
-;
-;[Values]
-;theme=blue
+constexpr std::string_view kAddOns = R"(// The settings of this add-on for the plugin BlurAddOns. The plugin reads this file again when you save it.
+// If a name is missing, the plugin uses its usual value. [game folder]\scripts\BlurAddOns.log shows errors.
+// All names, with examples: https://github.com/C6G3/BlurAddOns/blob/main/docs/ADD-ON-SETTINGS.md
+//
+// addon
+//   id             the permanent name of this add-on. Other add-ons use it to find these files. "": the name of the folder
+//   share          true: the other players in your network see, feel and hear this car
+//   stand_in       the car of the game that they see when they cannot get this car
+// lights           one group for each type of lamp: headlights, low_beam, high_beam, fog_lights, tail_lights, brake_lights, reversing_lights, running_lights
+//   flare          the glow around the lamp: true, false, or a group with picture, size, intensity, colour
+//   cookie         the light of the lamp on the road: true, false, or a group with picture, size, intensity, reach, colour
+//   indicators     also per_minute, step, dim, sounds, and one group for each position: front, rear, mirrors
+//   underglow      the light below the car: colour, intensity, length, reach, picture, on
+//   siren          sounds, volume, and patterns for its lamps
+//   cabin          the lamps in the cabin: brightness, on, fade, cookie
+//   lever          the sound when you set lights to on or off: sound, volume
+// horn             sound: a .wav file in the folder "audio". volume: 0 to 1. with_siren: the sound while the siren is on
+// turning_parts    parts that turn, for example a beacon: part, speed, axis, point, while
+// mirrors          mirrors that show what is behind the car: texture, look, see, brightness
+// driver
+//   shift          how the driver changes the gear: "stick", "paddles", "paddles_reversed", "right_paddle", "left_paddle"
+// values           the first values in electrics.values, for scripts and pages
+{
+    "addon": { "id": "", "share": true, "stand_in": "{standIn}" },
+    "lights": {
+        "indicators": { "per_minute": 90 }
+    },
+    "horn": { "sound": "horn.wav", "volume": 0.7 }
+}
 )";
 
-constexpr std::string_view kCamera = R"(; Where the cameras of the plugin BlurAdvancedCamera are in this car.
-; Without this plugin, the game ignores this file.
-; Guide: https://github.com/C6G3/BlurAdvancedCamera/blob/main/docs/MODDING.md
-;
-; To find the correct numbers:
-;   1. Start a race with this car.
-;   2. Press C until you see the camera that you want to move.
-;   3. Hold C and the right mouse button, and move the mouse. Use the mouse wheel to move up and down.
-;   4. Open [game folder]\scripts\BlurAdvancedCamera.ini. The numbers are below the name of this car.
-;   5. Copy them into this file, and remove the ; from the line.
-;
-; When a player moves a camera, the numbers of the player are used.
-
-[Car]
-; The eyes of the driver, in meters from their usual position: right, up, forward.
-{interior}
-; The far camera and the near camera: the distance (1 is the camera of the game), and the height in meters.
-;Far=1.6 0.15
-;Close=0.74 0
+constexpr std::string_view kCamera = R"(// The cameras of this car for the plugin BlurAdvancedCamera.
+// All names, and how to find the numbers: https://github.com/C6G3/BlurAdvancedCamera/blob/main/docs/MODDING.md
+//
+// interior
+//   eyes           the eyes of the driver, in meters from their usual position: [right, up, forward]
+// far, close       the two cameras behind the car
+//   distance       1 is the distance of the camera of the game
+//   height         meters above the camera of the game
+{
+    "interior": { "eyes": [{eyes}] }
+}
 )";
 
-constexpr std::string_view kTriggers = R"(; The points on this car that you can click, for the plugin BlurTriggers. Such a point is a "trigger".
-; Without this plugin, the game ignores this file.
-; Guide with all lines: https://github.com/C6G3/BlurTriggers/blob/main/docs/MODDING.md
-;
-; Doors, bonnet (hood), boot (trunk), windows and mirrors have triggers without a line in this file. The 3D model must have them as parts.
-; Write only what is different in this car.
-;
-; All positions are in meters from the center of the car: right, up, forward.
-{triggers}
-; EXAMPLE 1: A different position for the trigger of the left door.
-;   Point         the position when you are not in the car
-;   PointInside   the position when you sit in the car
-; The other lines of this trigger are in [game folder]\scripts\BlurTriggers.ini, and they stay the same.
-;
-;[Trigger Left door]
-;Point=-0.95 0.32 -0.17
-;PointInside=-0.74 0.45 0.45
-
-; EXAMPLE 2: A click opens the roof.
-;   Part          the part of the 3D model that has the trigger. Its name in the model is e_Wing_Top.
-;   Text          the text near the pointer: when the roof is closed | when it is open
-;   Clip          the animation. It is in the folder "animations" of this add-on.
-;   Function      what a click does. "open" is a function of the plugin: it plays the animation to its end,
-;                 and the subsequent click plays it back. Because it is in the plugin, a line Script= is not necessary.
-;
-;[Trigger Roof]
-;Part=Wing Top
-;Text=Open roof | Close roof
-;Clip=roof.cycle
-;Function=open
-
-; EXAMPLE 3: A button in the cabin runs a function that you write.
-;   View          inside: you can click it only when you sit in the car
-;   Reach         how near the pointer must be, in meters
-;   Script        the script that contains the function. It is in the folder "lua" of this add-on.
-;   Function      the name of your function in this script
-;
-;[Trigger Horn]
-;Point=-0.35 0.45 0.60
-;View=inside
-;Reach=0.05
-;Text=Horn
-;Script=buttons.lua
-;Function=horn
+constexpr std::string_view kTriggers = R"(// The triggers of this car for the plugin BlurTriggers: the points that you can click. The plugin reads this file again when you save it.
+// Doors, bonnet, boot, windows and mirrors have a trigger in all cars. Write only what is different in this car.
+// All names, with examples: https://github.com/C6G3/BlurTriggers/blob/main/docs/MODDING.md
+//
+// groups           values that more than one trigger uses. Each group has a name
+// triggers         each trigger has a name, and these values:
+//   group          the name of a group. The trigger gets all values of this group
+//   part           the part that has the trigger. "Wing Top" is e_Wing_Top in the 3D model
+//   point          the position: [right, up, forward], in meters from the center of the car. Or one for each view: "outside", "inside"
+//   text           the text near the pointer
+//   function       what a click does. "open" opens the part, or plays the clip. All other functions are in your script
+//   release        the function that runs when you release the button
+//   script         a script in the folder "lua"
+//   clip           an animation in the folder "animations"
+//   button, key    what you press: "left", "right", "middle", "wheel", or a key of the keyboard
+//   more           more functions of the same trigger
+//   view           "inside" or "outside": where you must be
+//   reach          how near the pointer must be, in meters
+//   hinge          the line around which the part turns: point, axis
+//   bubble         the look of the text: colour, size
+{
+    "groups": {},
+    "triggers": {}
+}
 )";
 
-constexpr std::string_view kCef = R"(; The displays of this car that show a web page, for the plugin BlurCef.
-; Without this plugin, you see the texture of the 3D model on the display.
-; Guide: https://github.com/C6G3/BlurCEF/blob/main/docs/MODDING.md
-;
-; To make a display:
-;   1. In the 3D model, give the display a texture of its own.
-;   2. Put the web page into the folder "BlurCef" of this add-on.
-;   3. Remove the ; from the lines below, and write your names.
-
-;[Screen Dashboard]
-; The name of the texture. To see all textures of the car, open the .model file in 26Viewer and click Textures.
-;Texture={key}_dashboard
-; The web page.
-;Page=dash.html
-; The dimensions of the page in pixels, and the number of pictures each second (maximum: 60).
-;Size=1024 1024
-;Rate=30
-; How bright the display is. 1 is as bright as the page.
-;Brightness=1
-; When the display is on: engine (the engine runs), lights (the lights are on) or always.
-;Glow=engine
-; A script in the folder "lua". The page can call its functions.
-;Script=dash.lua
+constexpr std::string_view kCef = R"(// The displays and the lamps of this car that show a web page, for the plugin BlurCef.
+// If a name is missing, the plugin uses its usual value. [game folder]\scripts\BlurCef.log shows errors.
+// All names, with examples: https://github.com/C6G3/BlurCEF/blob/main/docs/MODDING.md
+//
+// screens          each display has a name, and these values:
+//   texture        the texture in the 3D model that shows the page
+//   page           the web page in the folder "BlurCef"
+//   size           the width and the height of the page, in pixels
+//   rate           the pictures in one second. The maximum is 60
+//   brightness     1 is as bright as the page
+//   glow           when it is on: "engine", "lights" or "always"
+//   script         a script in the folder "lua". The page can call its functions
+//   place          "inside", or "outside" for a lamp on the outside of the car
+{
+    "screens": {}
+}
 )";
 
 constexpr std::string_view kAudio = R"(THE SOUNDS OF THIS CAR
 
 showroom.wav
   The engine in the showroom.{showroom}
-  To change it, put your own .wav file here and give it the same name.
+  There are two ways to change it:
+
+  1. 26Viewer makes a new one. Click Tools > Addon Tools > Showroom, and select this add-on. At "Made of", select an engine: that of
+     this car, or of a different car. At "Rev", select the sound. Listen to it, and click Replace.
+  2. Record your own sound. Put the .wav file here, and give it the name showroom.wav.
 
 {engine}OTHER .WAV FILES
 
-Put sounds for doors, buttons and motors into this folder. BlurTriggers.ini and your scripts use them with their names, for example:
+Put sounds for doors, buttons and motors into this folder. Your scripts use them with their names, for example:
 
-  car.sound("horn.wav")
+  car.sound("horn.wav", "Bonnet")     plays the file at the position of the bonnet
+
+BlurAddOns.json uses them for the horn, the siren and the indicators: "horn": { "sound": "my horn.wav" }
 
 If a file has one of these names, it replaces the sound of the plugin BlurTriggers in this car:
 
@@ -391,25 +374,21 @@ Other add-ons can use these files also: {name}/horn.wav is the file horn.wav of 
 constexpr std::string_view kAnimations = R"(THE ANIMATIONS OF THIS CAR
 
 Put .cycle files into this folder. An animation moves the parts of the car, for example a roof that opens.
-You make animations in Blender: https://github.com/C6G3/Blender-Blur-Import-export
+You make animations in Blender: https://github.com/C6G3/Blur-Model-Tools
 
 Open a .cycle file in 26Viewer. You see its length, the parts that it moves, and the lines to use it.
 
 PLAY AN ANIMATION WITH A CLICK
 
-Write these lines into BlurTriggers.ini:
+Write this line into BlurTriggers.json, into the group "triggers":
 
-  [Trigger Roof]
-  Part=Wing Top
-  Text=Open roof | Close roof
-  Clip=roof.cycle
-  Function=open
+  "Roof": { "part": "Wing Top", "text": "Open roof | Close roof", "clip": "roof.cycle", "function": "open" },
 
-  Part       the part that you click. Its name in the 3D model is e_Wing_Top.
-  Text       the text near the pointer: when the roof is closed | when it is open
-  Clip       the file in this folder
-  Function   "open" plays the animation to its end. The subsequent click plays it back. This function is in the plugin
-             BlurTriggers, thus a line Script= is not necessary.
+  part       the part that you click. Its name in the 3D model is e_Wing_Top.
+  text       the text near the pointer: when the roof is closed | when it is open
+  clip       the file in this folder
+  function   "open" plays the animation to its end. The subsequent click plays it back. This function is in the plugin
+             BlurTriggers, thus a "script" is not necessary.
 
 PLAY AN ANIMATION WITH A SCRIPT
 
@@ -420,7 +399,7 @@ PLAY AN ANIMATION WITH A SCRIPT
   2.5                the time in seconds
   "roof motor.wav"   the sound during the movement, from the folder "audio"
 
-The plugins BlurTriggers 0.6 and BlurAddOns 0.17, or newer versions, are necessary.
+The plugins BlurTriggers 0.7 and BlurAddOns 0.18, or newer versions, are necessary.
 )";
 
 constexpr std::string_view kLua = R"(THE SCRIPTS OF THIS CAR
@@ -428,29 +407,58 @@ constexpr std::string_view kLua = R"(THE SCRIPTS OF THIS CAR
 Put .lua files into this folder. The plugin BlurScriptHook runs them while you drive this car.
 To set a script to off, put the character _ at the start of its name.
 
-EXAMPLE: buttons.lua, for the trigger "Horn" in BlurTriggers.ini
+EXAMPLE: A button in the cabin plays a horn
+
+Write this line into BlurTriggers.json, into the group "triggers":
+
+  "Horn": { "point": [-0.35, 0.45, 0.6], "view": "inside", "reach": 0.05, "script": "buttons.lua", "function": "horn" }
+
+  point       the position of the button, in meters from the center of the car: right, up, forward
+  view        "inside": you can click the button only when you sit in the car
+  reach       how near the pointer must be, in meters
+  script      the file in this folder
+  function    the function in this file
+
+This is the file buttons.lua:
 
   function horn(part, event, amount, trigger)
       car.sound("horn.wav", "Bonnet", 0.8)
   end
 
   part        the part that has the trigger
-  event       what you did: "left", "right", "middle", "wheel" or "key"
+  event       what you did: "left", "right", "middle", "wheel", "key" or "release"
   amount      how far you turned the mouse wheel
   trigger     the name of the trigger
   car.sound   plays a .wav file from the folder "audio". "Bonnet" is the position of the sound, and 0.8 is its volume.
+
+EXAMPLE: A horn that operates while you hold the button
+
+The trigger has a second function, which operates when you release the button:
+
+  "Horn": { "point": [-0.35, 0.45, 0.6], "view": "inside", "reach": 0.05, "script": "buttons.lua", "function": "horn_on", "release": "horn_off" }
+
+  function horn_on()
+      electrics.values.horn = true
+  end
+
+  function horn_off()
+      electrics.values.horn = false
+  end
+
+  electrics.values.horn        the horn of the car. true starts it, and false stops it.
 
 FUNCTIONS THAT YOU CAN USE
 
   car.open("Door Left")        opens a part              car.animate("roof.cycle")    plays an animation
   car.close("Door Left")       closes a part             car.now()                    speed, gear, revolutions
-  car.turn("Needle Speed", 90) turns a part              car.light("Reading")         sets a light in the cabin
+  car.turn("Needle Speed", 90) turns a part              car.light("Reading")         sets e_CabinLight_Reading to on or off
+  car.shift("Boot", 0, 0.1, 0) moves it 0.1 meters up    car.label("Horn", "Stop")    changes the text of a trigger
   on_key("F6", function)       runs a function when you press a key
   on_frame(function)           runs a function for each frame
-  use("chiron/roof.lua")       gives you the functions of a script in a different add-on
+  use("roadster/roof.lua")     gives you the functions of a script in a different add-on
   electrics.values.kmh          reads a value of the car. Pages and other scripts use the same values.
   electrics.values.boost = 0.8  writes a value. A page of this car can show it.
-  electrics.toggle("hazard")    sets the hazard lights to on or off
+  electrics.toggle("hazard")    sets the hazard lights to on or off. "headlights", "underglow" and "siren" are also possible.
 
 All functions, with examples: https://c6g3.github.io/BlurScriptHook/#helpers
 Guide: https://github.com/C6G3/BlurScriptHook/blob/main/docs/MODDING.md
@@ -463,7 +471,7 @@ If a script does not run, press F8 in the game and type: scripts
 constexpr std::string_view kPages = R"(THE WEB PAGES OF THIS CAR
 
 Put web pages (.html) into this folder, with all their files: .css, .js, pictures and fonts. The plugin BlurCef shows them on the
-displays of the car. BlurCef.ini tells the plugin which display shows which page.
+displays of the car. BlurCef.json tells the plugin which display shows which page.
 
 EXAMPLE: dash.html shows the speed
 
@@ -526,7 +534,7 @@ std::string listOfFiles(const std::string& key, bool hasOwnSounds)
         {key + ".bin", "The class of the car, the bars and the speed in the menu, the wheels, the hinges and the exhausts."},
         {key + " handling.bin", "How the car drives: mass, engine, gears, tires and suspension."},
         {key + " look.bin", "The color of the car, and the properties of its glass."},
-        {key + " flares.bin", "The glow around its lamps."},
+        {key + " flares.bin", "The star or the glow around its lamps."},
         {"loc\\" + key + ".loc", "The name of the car, and the name of its manufacturer."},
         {"ui\\data\\" + key + ".bpr", "The picture for the menus, and the logo of the manufacturer."},
         {"models\\vehicles\\" + key + ".model", "The 3D model."},
@@ -536,10 +544,10 @@ std::string listOfFiles(const std::string& key, bool hasOwnSounds)
         {"lua", "Scripts."},
         {"BlurCef", "Web pages for the displays of the car."},
         {"", ""},
-        {"BlurAddOns.ini", "The name of this add-on, the local network, mirrors, lights in the cabin, indicators, underglow, horn and siren."},
-        {"BlurAdvancedCamera.ini", "The position of the eyes of the driver."},
-        {"BlurTriggers.ini", "The points on the car that you can click."},
-        {"BlurCef.ini", "The displays that show a web page."}};
+        {"BlurAddOns.json", "The name of this add-on, the local network, the lamps with their light, horn, siren, mirrors, and the driver."},
+        {"BlurAdvancedCamera.json", "The position of the eyes of the driver."},
+        {"BlurTriggers.json", "The points on the car that you can click."},
+        {"BlurCef.json", "The displays that show a web page."}};
     if (hasOwnSounds)
         files.insert(files.begin() + 4, {{key + " sound.bin", "The sounds of the engine that this car has."},
                                          {key + " sound wiring.bin", "When the game plays each sound: engine speed, throttle and speed."}});
@@ -580,17 +588,16 @@ std::vector<std::pair<std::string, std::string>> addOnTexts(const AddOnCarFacts&
         {"standIn", car.standIn},
         {"files", listOfFiles(car.key, car.hasOwnSounds)},
         {"notes", notes.empty() ? "" : "IMPORTANT DATA ABOUT THIS CAR\n\n" + notes + "\n"},
-        {"interior", car.interior.empty() ? ";Interior=0 0.05 0.1" : "Interior=" + car.interior},
-        {"triggers", car.triggers.empty() ? "" : "\n" + car.triggers},
+        {"eyes", car.eyes.empty() ? "0, 0, 0" : car.eyes},
         {"showroom", car.rev.empty() ? "" : " This file was made from " + car.rev + "."},
         {"engine", filled(engine, {{"key", car.key}})},
     };
     std::vector<std::pair<std::string, std::string>> texts;
     for (const auto& [path, text] : std::initializer_list<std::pair<const char*, std::string_view>>{{"README.txt", kReadme},
-                                                                                                   {"BlurAddOns.ini", kAddOns},
-                                                                                                   {"BlurAdvancedCamera.ini", kCamera},
-                                                                                                   {"BlurTriggers.ini", kTriggers},
-                                                                                                   {"BlurCef.ini", kCef},
+                                                                                                   {"BlurAddOns.json", kAddOns},
+                                                                                                   {"BlurAdvancedCamera.json", kCamera},
+                                                                                                   {"BlurTriggers.json", kTriggers},
+                                                                                                   {"BlurCef.json", kCef},
                                                                                                    {"audio/README.txt", kAudio},
                                                                                                    {"animations/README.txt", kAnimations},
                                                                                                    {"lua/README.txt", kLua},

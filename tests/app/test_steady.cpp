@@ -203,7 +203,7 @@ TEST_CASE("The windows with tools keep their buttons where they are")
     }
     SECTION("add-ons")
     {
-        const std::vector<games::blur::PakSource> parts{{"bluraddons.ini", []() -> Result<ByteBuffer> { return ByteBuffer(8, std::byte{'\n'}); }, std::chrono::system_clock::time_point{}}};
+        const std::vector<games::blur::PakSource> parts{{"bluraddons.json", []() -> Result<ByteBuffer> { return ByteBuffer(8, std::byte{'\n'}); }, std::chrono::system_clock::time_point{}}};
         REQUIRE(games::blur::writePak(things / "other.pak", parts));
         user.open(things / "things.pak");
         user.action("Addon Tools…")->trigger();
@@ -220,7 +220,7 @@ TEST_CASE("The windows with tools keep their buttons where they are")
         user.pause(100);
         CHECK(test::wordsIn(window).contains("is ready"));
         CHECK(places(window) == before);
-        CHECK(std::filesystem::exists(things / "other" / "bluraddons.ini"));
+        CHECK(std::filesystem::exists(things / "other" / "bluraddons.json"));
     }
     CHECK(user.finish());
     INFO(user.surprises().join('\n').toStdString());

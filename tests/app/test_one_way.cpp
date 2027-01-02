@@ -243,7 +243,7 @@ TEST_CASE("An animation says how long it is, what it moves, and how it is used")
     const test::TempDir game("app_animation");
     const fs::path addOn = game.path / "addons" / "my_car";
     test::write(addOn / "animations" / "roof.cycle", bytesFrom(kClip));
-    test::write(addOn / "BlurAddOns.ini", asBytes(std::string_view("Id=falcon\r\n")));
+    test::write(addOn / "BlurAddOns.json", asBytes(std::string_view("{ \"addon\": { \"id\": \"falcon\" } }\r\n")));
     test::write(addOn / "models" / "vehicles" / "my_car.model", asBytes(std::string_view("a model with e_LID in it and e_door_left_2")));
     test::User user;
     Opened opened(user);
@@ -276,12 +276,12 @@ TEST_CASE("An animation says how long it is, what it moves, and how it is used")
     QStringList lines;
     for (const QLineEdit* line : opened.preview->findChildren<QLineEdit*>())
         lines << line->text();
-    CHECK(lines.contains("Clip=roof.cycle"));
+    CHECK(lines.contains("\"clip\": \"roof.cycle\""));
     CHECK(lines.contains("car.animate(\"falcon/roof.cycle\")"));
     CHECK(lines.contains("animations/falcon/roof.cycle"));
     QAbstractButton* copy = test::buttonIn(opened.preview, "Copy");
     REQUIRE(copy);
     copy->click();
-    CHECK(QApplication::clipboard()->text() == "Clip=roof.cycle");
+    CHECK(QApplication::clipboard()->text() == "\"clip\": \"roof.cycle\"");
     CHECK(user.finish());
 }

@@ -35,8 +35,3 @@ extracted/
 
 # Working folder of the chats about this project: copies of game files, renders, scripts
 /Untitled project/
-
-# What isn't for everybody: a private repository of its own that lies in here
-/private
-/agents
-/.claude/skills/convert-model

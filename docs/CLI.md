@@ -132,17 +132,17 @@ These commands make add-ons for the plugin [BlurAddOns](https://github.com/C6G3/
 | `list` | Shows the add-ons in `[game folder]/addons`. |
 | `pack` | Makes one `.pak` file from the folder of an add-on. |
 | `unpack` | Makes a folder from the `.pak` file of an add-on. |
-| `new` | Makes a new add-on from a car of the game. `addon cars` shows all cars that you can use. |
+| `new` | Makes a new add-on from a car of the game, or from a different add-on. `addon cars` shows all cars that you can use. |
 | `convert` | Makes add-ons from one or more `.blurcar` files. |
 | `picture` | Makes a new picture of the car for the menus. |
 | `sound` | Makes a new engine sound for the showroom. With the name of a car at the end, the sound comes from that car. |
 
 | Word | What it does |
 | --- | --- |
-| `--paint 1db6ff` | Sets the color of the car in its picture. The color has six digits, as in HTML. |
-| `--reflections studio` | Selects what you see on the paint: `outdoors`, `studio`, or a picture file. |
-| `--silhouette` | Makes the blue silhouette of the car. |
-| `--rev twice` | Selects how the engine sounds: `once`, `twice` or `full`. |
+| `--paint 1db6ff` | Sets the color of the car in its picture. The color has six digits, as in HTML. For `new`, `convert` and `picture`. |
+| `--reflections studio` | Selects what you see on the paint: `outdoors`, `studio`, `none`, or a picture file. For the same three commands. |
+| `--silhouette` | Makes the blue silhouette of the car. For the same three commands. |
+| `--rev twice` | Selects how the engine sounds. `once`, `twice` and `full` are made from the sounds of the engine in a race. `recorded` is the recording that the game plays in its showroom. A new add-on has this recording. |
 
 To see all words that you can use, write `26viewer-cli addon` without other words.
 
@@ -234,16 +234,32 @@ tool_timeout_sec = 600
 
 | Tool | What it does |
 | --- | --- |
-| `overview` | Shows the game, its archives, and how many files of each type they contain. |
+| `guide` | Tells the assistant what the files of the game are, where they are, and how they refer to each other. |
+| `overview` | Shows the game, its archives, and how many files they contain. |
 | `list_files` | Shows the files in a folder. You can use `*`, for example `audi*.model`. |
-| `read_file` | Shows a file as text. If this is not possible, it shows the first bytes. |
-| `search_text` | Finds a text in all tables and texts. |
+| `read_file` | Shows a file as text, or the list of the sounds in a sound bank. If this is not possible, it shows the first bytes. |
+| `search_text` | Finds a text in the tables and texts of a folder. It stops after 40 seconds. |
 | `lookup` | Finds the number for a name, or the name for a number. |
 | `model_info` | Shows the parts, the materials and the textures of a 3D model. |
-| `structure` | Shows all that a file contains: materials, bones, collision, lamps. |
+| `structure` | Shows how a file is made. For 3D models of GTA V: materials, bones, collision, lamps. |
+| `check_model` | Compares a new 3D model with the model of the game that it replaces, and tells you what can go wrong. |
 | `export_model` | Saves a 3D model as `.glb` with its textures, for example for Blender. |
 | `pictures` | Shows the pictures in a file, or saves them as PNG. |
-| `extract` | Saves files into a folder. |
+| `extract` | Saves files into a folder, as they are in the game or in usual formats: sounds as `.wav`, textures as `.png`. |
+| `make_textures`, `make_archive` | Make a texture pack or an archive (GTA V) from a folder on your PC. |
 | `list_addons` | Shows the add-ons of Blur, and what each of them contains. |
 
 These tools can also read the files of Blur Map Builder. If such a file is not in `[game folder]`, tell the assistant in which folder it is.
+
+### Tools that change files
+
+The assistant has these tools only if **Allow edits** is on. They do not make a backup without your permission. Thus the assistant asks you first.
+
+| Tool | What it does |
+| --- | --- |
+| `edit_text` | Changes values and texts in a table. |
+| `replace_file`, `replace_picture` | Replace a file, or one picture in a file. |
+| `add_files`, `new_in_archive`, `rename`, `remove` | Add files and folders to an archive, rename them, and delete them. |
+| `copy_to_mods` | GTA V: copies an archive into the folder `mods`. |
+| `backup`, `restore_file` | Make a backup of an archive, and get one file back from it. |
+| `make_addon`, `pack_addon`, `take_addon_picture`, `make_addon_sound` | Blur: make an add-on, pack it, and make its picture and its sound for the showroom. |

@@ -99,8 +99,8 @@ McpWindow::McpWindow(QWidget* parent)
                       "your assistant's settings once (below); the assistant starts it by itself whenever it "
                       "needs it, so 26Viewer doesn't have to be open."));
 
-    m_allowEdits->setToolTip(tr("Also offer the tools that change game files. Even then the assistant can only "
-                                "write to an archive after backing it up, like Edit Mode."));
+    m_allowEdits->setToolTip(tr("Also offer the tools that change game files. Nothing is backed up by itself, as in "
+                                "Edit Mode: the assistant is told to ask you first."));
     connect(m_allowEdits, &QCheckBox::toggled, this, &McpWindow::refresh);
 
     auto* details = new QFormLayout;
@@ -118,8 +118,7 @@ McpWindow::McpWindow(QWidget* parent)
                            "available in every folder. To change it later, run <i>claude mcp remove %1</i> first.")
                             .arg(kServerName));
     m_codexHint->setText(tr("Add this at the end of <i>config.toml</i> in the folder <i>.codex</i> of your user folder, "
-                            "then start Codex again. Making a mod is work for several assistants at once: how many may "
-                            "run is <i>max_concurrent_threads_per_session</i> under <i>[agents]</i> in the same file."));
+                            "then start Codex again."));
     m_desktopHint->setText(tr("In Claude Desktop: <i>Settings ▸ Developer ▸ Edit Config</i> opens "
                               "<i>claude_desktop_config.json</i>. Put this in it (if it already has an "
                               "\"mcpServers\" section, add only the \"%1\" part to that), save, and restart "

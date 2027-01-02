@@ -3,6 +3,7 @@
 
 #include "TestUtil.hpp"
 
+#include "AddOnSettings.hpp"
 #include "AddOns.hpp"
 #include "CarModel.hpp"
 #include "CarPicture.hpp"
@@ -108,7 +109,7 @@ TEST_CASE("A new Blur archive holds what was put into it")
     ByteBuffer big(200'000);
     for (std::size_t i = 0; i < big.size(); ++i) // some blocks get smaller, others don't
         big[i] = static_cast<std::byte>(i < 70'000 ? i * i * 2654435761u >> 13 : i >> 8);
-    const std::vector<PakSource> files{source("BlurAddOns.ini", bytesOf("StandIn=Dodge_Challenger_Stock")),
+    const std::vector<PakSource> files{source("BlurAddOns.json", bytesOf("{ \"horn\": {} }")),
                                        source("Models/Vehicles/a.model", big), source("models/vehicles/wheels/a.model", {}),
                                        source("audio\\dat\\a_engine.dat", bytesOf("JBOA"))};
     int packed = 0;
@@ -118,7 +119,7 @@ TEST_CASE("A new Blur archive holds what was put into it")
     const auto archive = PakArchive::open(target);
     REQUIRE(archive);
     REQUIRE((*archive)->entries().size() == 4);
-    CHECK(fileIn(**archive, "bluraddons.ini") == bytesOf("StandIn=Dodge_Challenger_Stock"));
+    CHECK(fileIn(**archive, "bluraddons.json") == bytesOf("{ \"horn\": {} }"));
     CHECK(fileIn(**archive, "models/vehicles/a.model") == big);
     CHECK(fileIn(**archive, "models/vehicles/wheels/a.model").empty());
     CHECK(fileIn(**archive, "audio/dat/a_engine.dat") == bytesOf("JBOA"));
@@ -589,13 +590,26 @@ std::string readText(const std::filesystem::path& path)
     return text.str();
 }
 
+/// Settings of an add-on, the way the plugins read them: with comments, and with a comma behind the last thing. Null: nobody can read them.
+json::Value settingsIn(const std::filesystem::path& path)
+{
+    std::string plain;
+    for (const auto line : std::views::split(readText(path), '\n'))
+        if (const std::string one(std::string_view(line).substr(0, std::min(std::string_view(line).find("//"), line.size()))); one.find_first_not_of(" \t\r") != std::string::npos)
+            plain += one; // (no value in them has a // in it)
+    for (std::size_t at = 0; (at = plain.find(',', at)) != std::string::npos; ++at)
+        if (const std::size_t next = plain.find_first_not_of(" \t\r", at + 1); next != std::string::npos && plain[next] == '}')
+            plain[at] = ' ';
+    return json::parse(plain).value_or(json::Value());
+}
+
 /// A folder that looks like an installed game, with an add-on in it.
 struct FakeGame : Folder {
     std::filesystem::path addOns = path / "addons", car = addOns / "Test car";
     FakeGame()
     {
         writeText(path / "Blur.exe", "");
-        writeText(car / "BlurAddOns.ini", "StandIn=Dodge_Challenger_Stock");
+        writeText(car / "BlurAddOns.json", "{ \"addon\": { \"stand_in\": \"Dodge_Challenger_Stock\" } }");
         writeText(car / "BlurCef/dash.html", "<b>km/h</b>");
         writeText(car / "lua/horn.lua", "function horn() end");
         writeText(car / "models/vehicles/test_car.model", std::string(100'000, 'm'));
@@ -618,8 +632,8 @@ TEST_CASE("An add-on becomes a file and a folder again")
     const BlurAddOnTools tools;
     gone.clear();
     writeText(game.addOns / "notes/readme.txt", "no add-on");
-    writeText(game.addOns / "_off/BlurAddOns.ini", "");
-    writeText(game.addOns / "_cache/other/BlurAddOns.ini", "");
+    writeText(game.addOns / "_off/BlurAddOns.json", "");
+    writeText(game.addOns / "_cache/other/BlurAddOns.json", "");
     const auto list = tools.list(game.path);
     REQUIRE(list.size() == 2);
     CHECK((list[0].name == "_off" && list[0].isOff));
@@ -645,7 +659,7 @@ TEST_CASE("An add-on becomes a file and a folder again")
     CHECK(readText(game.car / "BlurCef/dash.html") == "<b>km/h</b>");
     CHECK(std::filesystem::exists(game.car / "lua/horn.lua"));
     for (const auto& entry : std::filesystem::directory_iterator(game.car)) // the names have their capitals again
-        CHECK(entry.path().filename() != "bluraddons.ini");
+        CHECK(entry.path().filename() != "bluraddons.json");
     CHECK(std::distance(std::filesystem::directory_iterator(game.addOns), {}) == 4); // nothing unfinished
 }
 
@@ -655,7 +669,7 @@ TEST_CASE("Add-ons from elsewhere stay where they are")
     const BlurAddOnTools tools;
     const Folder downloads;
     gone.clear();
-    writeText(downloads.path / "Other/BlurAddOns.ini", "Share=0");
+    writeText(downloads.path / "Other/BlurAddOns.json", R"({ "addon": { "share": false } })");
     writeText(downloads.path / "Other/_spare.txt", "not for the file");
     auto made = changeForm(tools, game.path, downloads.path / "Other", false, throwAway);
     REQUIRE(made);
@@ -664,13 +678,13 @@ TEST_CASE("Add-ons from elsewhere stay where they are")
     REQUIRE(made->notes.size() == 1);
     CHECK(made->notes[0].contains("_spare.txt"));
     CHECK(gone.empty());
-    CHECK(std::filesystem::exists(downloads.path / "Other/BlurAddOns.ini"));
+    CHECK(std::filesystem::exists(downloads.path / "Other/BlurAddOns.json"));
 
     // There is one of that name already, whichever form it has.
     CHECK_FALSE(changeForm(tools, game.path, downloads.path / "Other", false, throwAway));
     REQUIRE(changeForm(tools, game.path, downloads.path / "Other", true, throwAway));
     CHECK(gone == std::vector<std::string>{"Other.pak"});
-    writeText(downloads.path / "Test car/BlurAddOns.ini", "Share=0");
+    writeText(downloads.path / "Test car/BlurAddOns.json", R"({ "addon": { "share": false } })");
     CHECK_FALSE(changeForm(tools, game.path, downloads.path / "Test car", false, throwAway));
     REQUIRE(changeForm(tools, game.path, downloads.path / "Test car", true, throwAway));
     CHECK(gone.back() == "Test car");
@@ -691,9 +705,34 @@ TEST_CASE("Add-ons from elsewhere stay where they are")
     CHECK(made->notes[0].contains("the game is running"));
 }
 
+TEST_CASE("The settings of an add-on are changed in their place")
+{
+    const auto called = [](const std::string& name) { return "new_" + name; };
+    const std::string settings = R"(// About this car: "id": "wrong", "texture": "wrong"
+{
+    /* the name */ "addon": { "ID": "gtr", "share": true },
+    // "mirrors": { "Left": { "texture": "old_mirror" } },
+    "mirrors": { "Left": { "texture": "glass", "look": [-15, 0] }, "Right": { "Texture" : "other glass" } },
+    "lights": { "indicators": { "rear": { "left": ["BrakeLight Left", "texture"] } }, "cabin": { "Arc": { "texture": "", "off": "texture" } } },
+})";
+    CHECK(idIn(settings) == "gtr");
+    CHECK(withTextures(settings, called) == std::string(settings).replace(settings.find("\"glass\""), 7, "\"new_glass\"").replace(settings.find("\"other glass\"") + 4, 13, "\"new_other glass\""));
+    const std::string copy = settingsForCopy(settings, "old", "my_car");
+    CHECK(copy.contains("{ \"ID\": \"\", \"share\": true }"));
+    CHECK(copy.contains("// \"mirrors\": { \"Left\": { \"texture\": \"my_car_mirror\" } },"));
+    CHECK(copy.size() == settings.size() - 3 + 3);
+    CHECK(idIn(copy).empty());
+
+    CHECK(idIn("").empty());
+    CHECK(idIn("{ \"addon\": { \"id\"").empty());
+    CHECK(isAddOnSettings("BlurAddOns.json"));
+    CHECK_FALSE(isAddOnSettings("BlurCef.json"));
+}
+
 TEST_CASE("Names of files in an add-on")
 {
-    CHECK(usualName("bluraddons.ini") == "BlurAddOns.ini");
+    CHECK(usualName("bluraddons.json") == "BlurAddOns.json");
+    CHECK(usualName("blurcef.json") == "BlurCef.json");
     CHECK(usualName("blurcef/js/dash.js") == "BlurCef/js/dash.js");
     CHECK(usualName("audio/readme.txt") == "audio/README.txt");
     CHECK(plainAddOnName("Nissan GT-R (R35)") == "Nissan GT-R (R35)");
@@ -742,28 +781,42 @@ TEST_CASE("A new add-on car starts as one of the game's")
     CHECK(viper->group == "Class B");
     CHECK(std::set<std::string>(std::from_range, *starts | std::views::transform(&AddOnStart::name)).size() == starts->size());
 
-    const auto made = tools.create(installed(), viper->id, "My Car!", {folder.path, false, {}}, {});
+    const auto made = tools.create(installed(), viper->id, "My Car!", {folder.path, false, {}}, {}, {});
     if (!made)
         FAIL(made.error().message);
     CHECK(made->path == folder.path / "My Car!");
     for (const char* file : {"my_car.bin", "my_car handling.bin", "my_car look.bin", "my_car flares.bin", "loc/my_car.loc", "ui/data/my_car.bpr", "models/vehicles/my_car.model",
                              "models/vehicles/wheels/my_car.model", "audio/showroom.wav", "audio/README.txt", "animations/README.txt", "lua/README.txt", "BlurCef/README.txt",
-                             "BlurAddOns.ini", "BlurAdvancedCamera.ini", "BlurTriggers.ini", "BlurCef.ini", "README.txt"}) {
+                             "BlurAddOns.json", "BlurAdvancedCamera.json", "BlurTriggers.json", "BlurCef.json", "README.txt"}) {
         INFO(file);
         CHECK(std::filesystem::file_size(made->path / file) > 50);
     }
-    const std::string settings = readText(made->path / "BlurAddOns.ini");
-    CHECK(settings.contains("StandIn=Dodge_ViperACR_Stock\r\n"));
-    CHECK(settings.contains("\r\nId=\r\n")); // (then its name is that of its folder)
+    const json::Value settings = settingsIn(made->path / "BlurAddOns.json");
+    CHECK(settings["addon"]["stand_in"].asString() == "Dodge_ViperACR_Stock");
+    CHECK(settings["addon"]["id"].asString("missing").empty()); // (then its name is that of its folder)
+    CHECK(settings["lights"]["indicators"]["per_minute"].asNumber() == 90);
+    CHECK(settings["horn"]["sound"].asString() == "horn.wav");
+    CHECK(settings.asObject().size() == 3);
+    // One comment at the top says what the names are for and where the guide is. Below it there is only data.
+    for (const char* file : {"BlurAddOns.json", "BlurTriggers.json", "BlurCef.json", "BlurAdvancedCamera.json"}) {
+        INFO(file);
+        const std::string text = readText(made->path / file);
+        CHECK(text.starts_with("// "));
+        CHECK(text.contains(": https://github.com/C6G3/"));
+        CHECK(text.find("//", text.find("\n{")) == std::string::npos);
+    }
     const std::string about = readText(made->path / "README.txt");
     CHECK(about.contains("26Viewer made it from the game's Dodge Viper ACR."));
     CHECK(about.contains("my_car handling.bin:"));
     CHECK_FALSE(about.contains('{')); // every place in the text has got what belongs there
-    for (const char* text : {"audio/README.txt", "lua/README.txt", "animations/README.txt", "BlurCef.ini"})
+    for (const char* text : {"audio/README.txt", "lua/README.txt", "animations/README.txt", "BlurAddOns.json", "BlurCef.json"})
         CHECK_FALSE(readText(made->path / text).contains("{key}"));
-    for (const char* ini : {"BlurTriggers.ini", "BlurCef.ini"}) // nothing in them counts yet
-        for (const auto line : std::views::split(readText(made->path / ini), '\n'))
-            CHECK((std::string_view(line).size() <= 1 || std::string_view(line).starts_with(';')));
+    CHECK(settingsIn(made->path / "BlurTriggers.json")["triggers"].isObject());
+    CHECK(settingsIn(made->path / "BlurTriggers.json")["triggers"].asObject().empty());
+    CHECK(settingsIn(made->path / "BlurTriggers.json")["groups"].isObject());
+    CHECK(settingsIn(made->path / "BlurCef.json")["screens"].isObject());
+    CHECK(settingsIn(made->path / "BlurCef.json")["screens"].asObject().empty());
+    CHECK(settingsIn(made->path / "BlurAdvancedCamera.json")["interior"]["eyes"].asArray().size() == 3);
     const json::Value car = valuesIn(made->path / "my_car.bin", "AmaxVehicle"), handling = valuesIn(made->path / "my_car handling.bin", "RP_CarDynamics");
     CHECK(car["Name"].asString() == "my_car");
     CHECK(car["class"].asString() == "B");
@@ -775,11 +828,11 @@ TEST_CASE("A new add-on car starts as one of the game's")
     const auto seen = tools.look(made->path);
     REQUIRE(seen);
     CHECK(seen->about == "My Car!");
-    CHECK_FALSE(tools.create(installed(), viper->id, "My Car!", {folder.path, true, {}}, {})); // it is there as a folder
-    REQUIRE(tools.create(installed(), viper->id, "Other", {folder.path, true, {}}, {}));
+    CHECK_FALSE(tools.create(installed(), viper->id, "My Car!", {folder.path, true, {}}, {}, {})); // it is there as a folder
+    REQUIRE(tools.create(installed(), viper->id, "Other", {folder.path, true, {}}, {}, {}));
     CHECK(tools.look(folder.path / "Other.pak")->about == "Other");
-    CHECK_FALSE(tools.create(installed(), viper->id, "???", {folder.path, false, {}}, {}));
-    CHECK_FALSE(tools.create(installed(), "Trabant", "Other car", {folder.path, false, {}}, {}));
+    CHECK_FALSE(tools.create(installed(), viper->id, "???", {folder.path, false, {}}, {}, {}));
+    CHECK_FALSE(tools.create(installed(), "Trabant", "Other car", {folder.path, false, {}}, {}, {}));
 }
 
 namespace {
@@ -829,7 +882,7 @@ TEST_CASE("A new add-on car starts as another add-on")
         SKIP("BLUR_DIR isn't set");
     const Folder folder;
     const BlurAddOnTools tools;
-    const auto first = tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path, false, {}}, {});
+    const auto first = tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path, false, {}}, {}, {});
     REQUIRE(first);
     // What its maker does with it: a display, a mirror, a script, a file of his own, and one more table.
     const auto model = RandomAccessFile::open(first->path / "models/vehicles/my_car.model");
@@ -837,11 +890,12 @@ TEST_CASE("A new add-on car starts as another add-on")
     const auto pictures = ModelDecoder().decode((*model)->read(0, (*model)->size()).value())->textures;
     const std::string glow = pictures.at(0).name, mirror = pictures.at(1).name;
     REQUIRE_FALSE((glow.empty() || mirror.empty() || mirror == glow));
-    const std::string standIn = readText(first->path / "BlurAddOns.ini");
-    REQUIRE(standIn.contains("\r\nId=\r\n"));
-    const std::string named = std::string(standIn).replace(standIn.find("\r\nId=\r\n"), 7, "\r\n id = first \r\n");
-    writeText(first->path / "BlurAddOns.ini", named + "\r\n[Mirror Left]\r\nTexture=" + mirror + "\r\nLook=-15 0\r\n");
-    writeText(first->path / "BlurCef.ini", "[Screen Dash]\r\n; Texture=nothing\r\n Texture = " + glow + " \r\nPage=dash.html\r\n");
+    std::string named = readText(first->path / "BlurAddOns.json");
+    REQUIRE(named.contains("{ \"id\": \"\","));
+    named.replace(named.find("\"id\": \"\""), 8, "\"id\": \"first\"");
+    named.replace(named.rfind('}'), 1, ", \"mirrors\": { \"Left\": { \"texture\": \"" + mirror + "\", \"look\": [-15, 0] } }\r\n}");
+    writeText(first->path / "BlurAddOns.json", named);
+    writeText(first->path / "BlurCef.json", "{ \"screens\": { \"Dash\": {\r\n// \"texture\": \"nothing\"\r\n \"Texture\" : \"" + glow + "\", \"page\": \"dash.html\" } } }\r\n");
     writeText(first->path / "lua/horn.lua", "-- my_car\r\n");
     std::filesystem::rename(first->path / "my_car look.bin", first->path / "colours.bin");
 
@@ -849,7 +903,7 @@ TEST_CASE("A new add-on car starts as another add-on")
     REQUIRE(start);
     CHECK(start->name == "My Car");
     CHECK(std::filesystem::path(start->id) == first->path);
-    const auto made = tools.create(installed(), start->id, "Second Car", {folder.path, false, {}}, {});
+    const auto made = tools.create(installed(), start->id, "Second Car", {folder.path, false, {}}, {}, {});
     if (!made)
         FAIL(made.error().message);
     CHECK(made->path == folder.path / "Second Car");
@@ -865,7 +919,7 @@ TEST_CASE("A new add-on car starts as another add-on")
         INFO(path);
         const std::string text = toLower(std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
         CHECK((path == "lua/horn.lua" || path == "README.txt" || !text.contains("my_car")));
-        if (path == "lua/horn.lua" || path == "BlurTriggers.ini" || path == "audio/showroom.wav") // these are its own business
+        if (path == "lua/horn.lua" || path == "BlurTriggers.json" || path == "audio/showroom.wav") // these are its own business
             CHECK(data == before.files.at(path));
     }
     // The game can have both at once.
@@ -885,10 +939,11 @@ TEST_CASE("A new add-on car starts as another add-on")
           == json::write(valuesIn(first->path / "my_car handling.bin", "RP_CarDynamics")["engine"]));
     CHECK(tools.look(made->path)->about == "Second Car");
     // Its display is live by the name of the picture, so that has another one, too.
-    const std::string settings = readText(made->path / "BlurCef.ini");
-    CHECK(settings == "[Screen Dash]\r\n; Texture=nothing\r\n Texture = second_car_" + glow + " \r\nPage=dash.html\r\n");
-    CHECK(readText(made->path / "BlurAddOns.ini").ends_with("\r\n[Mirror Left]\r\nTexture=second_car_" + mirror + "\r\nLook=-15 0\r\n"));
-    CHECK(readText(made->path / "BlurAddOns.ini").contains("\r\n id =\r\n")); // the name in the shared files is the first one's
+    const std::string screens = readText(made->path / "BlurCef.json");
+    CHECK(screens == "{ \"screens\": { \"Dash\": {\r\n// \"texture\": \"nothing\"\r\n \"Texture\" : \"second_car_" + glow + "\", \"page\": \"dash.html\" } } }\r\n");
+    const json::Value settings = settingsIn(made->path / "BlurAddOns.json");
+    CHECK(settings["mirrors"]["Left"]["texture"].asString() == "second_car_" + mirror);
+    CHECK(settings["addon"]["id"].asString("missing").empty()); // the name in the shared files is the first one's
     const auto pictured = ModelDecoder().decode(now.files.at("models/vehicles/second_car.model"))->textures;
     CHECK(pictured.at(0).name == "second_car_" + glow);
     CHECK(pictured.at(1).name == "second_car_" + mirror);
@@ -901,7 +956,7 @@ TEST_CASE("A new add-on car starts as another add-on")
 
     // A file does as well as a folder, and gives the same.
     REQUIRE(tools.pack(first->path, {folder.path / "packed", true, {}}, {}));
-    const auto fromFile = tools.create(installed(), letters(folder.path / "packed/My Car.pak"), "Second Car", {folder.path / "packed", false, {}}, {});
+    const auto fromFile = tools.create(installed(), letters(folder.path / "packed/My Car.pak"), "Second Car", {folder.path / "packed", false, {}}, {}, {});
     if (!fromFile)
         FAIL(fromFile.error().message);
     const Seen other(fromFile->path);
@@ -1006,6 +1061,12 @@ TEST_CASE("The paint in the picture of a car")
     CHECK(apart(pictureOfCar(car, kRed, &Environment::studio()), painted) > 2);
     const Environment sunset([](const Environment::Direction&) { return Environment::Light{3, 0.2f, 0.1f}; });
     CHECK(isRed(front(pictureOfCar(car, {}, &sunset))));
+    // Or nothing: it has its own colour then, and lamps light it.
+    const Image matt = pictureOfCar(car, {.paint = kRed, .isMatt = true});
+    CHECK(isRed(side(matt)));
+    CHECK(front(matt) == front(pictureOfCar(car, {.isMatt = true})));
+    CHECK(apart(matt, painted) > 2);
+    CHECK(at(matt, 5, 5)[3] == 0);
 }
 
 TEST_CASE("The outline of a car")
@@ -1066,7 +1127,7 @@ TEST_CASE("The picture of an add-on is taken again")
     const Folder folder;
     const BlurAddOnTools tools;
     REQUIRE(tools.hasPortraits());
-    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}));
+    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}, {}));
     const std::filesystem::path place = folder.path / "addons/My Car";
     const Seen before(place);
 
@@ -1080,6 +1141,7 @@ TEST_CASE("The picture of an add-on is taken again")
         CHECK(apart(own, (*portrait)->take({.paint = (*portrait)->ownPaint()})) == 0);
         CHECK(apart(own, taken) > 25);
         CHECK(apart(own, (*portrait)->take({.around = Environment::named("studio").value()})) > 2);
+        CHECK(apart(own, (*portrait)->take({.isMatt = true})) > 25);
         const Image outline = (*portrait)->take({.paint = colour, .kind = PortraitKind::Silhouette});
         CHECK(std::ranges::equal(std::span(outline.rgba).first(3), std::span(outline.rgba).last(4).first(3)));
         CHECK(outline.rgba[(std::size_t{256} * outline.width + 256) * 4 + 3] == 255);
@@ -1127,6 +1189,14 @@ TEST_CASE("The picture of an add-on is taken again")
 
     CHECK_FALSE(tools.portrait(installed(), folder.path));
     CHECK_FALSE(tools.portrait(folder.path, place));
+
+    // A new one has its first picture in the style that somebody chooses.
+    const PortraitStyle style{.paint = 0xD01F1F, .isMatt = true};
+    const auto red = tools.create(installed(), "Dodge_ViperACR_Stock", "Red Car", {folder.path / "addons", false, {}}, style, {});
+    REQUIRE(red);
+    const auto first = tools.portrait(installed(), red->path);
+    REQUIRE(first);
+    CHECK(apart((*first)->now(), (*first)->take(style)) <= 1);
 }
 
 TEST_CASE("An add-on gets another sound for the showroom")
@@ -1136,7 +1206,7 @@ TEST_CASE("An add-on gets another sound for the showroom")
     const Folder folder;
     const BlurAddOnTools tools;
     REQUIRE(tools.hasRevs());
-    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}));
+    REQUIRE(tools.create(installed(), "Dodge_ViperACR_Stock", "My Car", {folder.path / "addons", false, {}}, {}, {}));
     const std::filesystem::path place = folder.path / "addons/My Car";
     AudioClip recording{44'100, 1, {}};
     for (int i = 0; i < 200'000; ++i)
@@ -1154,6 +1224,7 @@ TEST_CASE("An add-on gets another sound for the showroom")
         return std::move(*clip);
     };
     const AudioClip game = made("Dodge_ViperACR_Stock", RevStyle::AsIs), once = made("Dodge_ViperACR_Stock", RevStyle::Once);
+    CHECK(made("Dodge_ViperACR_Stock", RevStyle::Recorded).samples == game.samples);
     CHECK(once.seconds() < made("Dodge_ViperACR_Stock", RevStyle::Twice).seconds());
     CHECK(made("Dodge_ViperACR_Stock", RevStyle::Twice).seconds() < made("Dodge_ViperACR_Stock", RevStyle::Full).seconds());
     CHECK(once.samples != made("Koenigsegg_CCXR_Stock", RevStyle::Once).samples);
@@ -1177,6 +1248,8 @@ TEST_CASE("An add-on gets another sound for the showroom")
     CHECK_FALSE(std::filesystem::exists(folder.path / "addons/backup"));
     CHECK((*rev)->now().samples == once.samples);
     CHECK((*tools.rev(installed(), place))->now().samples == once.samples);
+    CHECK(made((*rev)->own()[0].id, RevStyle::AsIs).samples == once.samples);
+    CHECK(made((*rev)->own()[0].id, RevStyle::Recorded).samples == game.samples); // the first one can come back
     const Seen now(place);
     REQUIRE(now.files.size() == before.files.size());
     for (const auto& [path, data] : before.files) {
@@ -1264,13 +1337,13 @@ TEST_CASE("An add-on that can't be a base model says why")
         SKIP("BLUR_DIR isn't set");
     const Folder folder;
     const BlurAddOnTools tools;
-    const auto good = tools.create(installed(), "Dodge_ViperACR_Stock", "Good", {folder.path, false, {}}, {});
+    const auto good = tools.create(installed(), "Dodge_ViperACR_Stock", "Good", {folder.path, false, {}}, {}, {});
     REQUIRE(good);
     const auto whyNot = [&](const std::string& name, const std::function<void(const std::filesystem::path&)>& damage) {
         const auto place = folder.path / name;
         std::filesystem::copy(good->path, place, std::filesystem::copy_options::recursive);
         damage(place);
-        const auto made = tools.create(installed(), letters(place), "New", {folder.path / "made", false, {}}, {});
+        const auto made = tools.create(installed(), letters(place), "New", {folder.path / "made", false, {}}, {}, {});
         CHECK_FALSE(made);
         CHECK_FALSE(std::filesystem::exists(folder.path / "made/New"));
         return made ? std::string() : made.error().message;
@@ -1283,14 +1356,14 @@ TEST_CASE("An add-on that can't be a base model says why")
     CHECK(whyNot("Empty", [](const path& at) { writeText(at / "models/vehicles/good.model", ""); }).contains("its 3D model can't be read"));
     CHECK(whyNot("Text", [](const path& at) { writeText(at / "good look.bin", "not a table"); }).contains("good look.bin is damaged"));
     CHECK(whyNot("Two", [&](const path& at) {
-              const auto second = tools.create(installed(), "Dodge_Challenger_Stock", "Second", {folder.path, false, {}}, {});
+              const auto second = tools.create(installed(), "Dodge_Challenger_Stock", "Second", {folder.path, false, {}}, {}, {});
               REQUIRE(second);
               std::filesystem::copy(second->path / "second.bin", at / "second.bin");
           }).contains("there are 2 cars in it"));
     writeText(folder.path / "Nothing/readme.txt", "hello");
     CHECK_FALSE(tools.asStart(folder.path / "Nothing"));
-    CHECK_FALSE(tools.create(installed(), letters(folder.path / "Nothing"), "New", {folder.path, false, {}}, {}));
-    CHECK_FALSE(tools.create(installed(), letters(folder.path / "Not there"), "New", {folder.path, false, {}}, {}));
+    CHECK_FALSE(tools.create(installed(), letters(folder.path / "Nothing"), "New", {folder.path, false, {}}, {}, {}));
+    CHECK_FALSE(tools.create(installed(), letters(folder.path / "Not there"), "New", {folder.path, false, {}}, {}, {}));
 }
 
 namespace {
@@ -1399,10 +1472,12 @@ TEST_CASE("A car for Blur Map Builder becomes an add-on")
     CHECK(maker["UiTexture"].asString() == "man_" + key);
 
     // Its files.
-    CHECK(readText(made->path / "BlurAddOns.ini").contains("StandIn=Ford_FR100_Stock"));
+    CHECK(settingsIn(made->path / "BlurAddOns.json")["addon"]["stand_in"].asString() == "Ford_FR100_Stock");
     // His eyes are where a driver has them in a car with windows as high as these: 0.9 * height - 0.9, from the middle of the car.
     const float glassTop = kBodyFoot + 0.9f * 4.44141f / 4;
-    CHECK(readText(made->path / "BlurAdvancedCamera.ini").contains(std::format("\nInterior=0 {:.2f} 0\r\n", 0.9f * glassTop - 0.9f - (0.247f - 1.5f))));
+    const json::Value cameras = settingsIn(made->path / "BlurAdvancedCamera.json");
+    REQUIRE(cameras["interior"]["eyes"].asArray().size() == 3);
+    CHECK(cameras["interior"]["eyes"].asArray()[1].asNumber() == Approx(0.9f * glassTop - 0.9f - (0.247f - 1.5f)).margin(0.006));
     CHECK(std::filesystem::exists(made->path / "audio/revs.wav"));
     const auto rev = RandomAccessFile::open(made->path / "audio/showroom.wav");
     REQUIRE(rev);
@@ -1474,7 +1549,7 @@ TEST_CASE("A damaged add-on is an error, whatever is broken in it")
     const char* chosen = std::getenv("BLUR_DAMAGED");
     std::filesystem::path place = chosen ? chosen : "";
     if (!chosen) {
-        const auto made = tools.create(installed(), "Dodge_ViperACR_Stock", "Good", {folder.path, false, {}}, {});
+        const auto made = tools.create(installed(), "Dodge_ViperACR_Stock", "Good", {folder.path, false, {}}, {}, {});
         REQUIRE(made);
         place = made->path;
     }
@@ -1484,7 +1559,7 @@ TEST_CASE("A damaged add-on is an error, whatever is broken in it")
     REQUIRE(good);
     std::vector<std::size_t> wanted; // the files that are read
     for (std::size_t i = 0; i < good->files.size(); ++i)
-        if (const std::string ending = extensionOf(std::filesystem::path(good->files[i].first)); ending != "txt" && ending != "wav" && ending != "lua" && ending != "ini")
+        if (const std::string ending = extensionOf(std::filesystem::path(good->files[i].first)); ending != "txt" && ending != "wav" && ending != "lua" && ending != "json")
             wanted.push_back(i);
 
     const auto first = static_cast<unsigned>(std::getenv("BLUR_DAMAGE_FROM") ? std::atoi(std::getenv("BLUR_DAMAGE_FROM")) : 1);

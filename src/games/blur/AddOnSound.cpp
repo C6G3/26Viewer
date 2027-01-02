@@ -70,6 +70,10 @@ Result<EngineSound> engineOf(const json::Value& car, const AddOnRecords& records
 
 Result<AudioClip> soundOf(const GameFiles& game, const AddOnFiles& files, const json::Value& car, const AddOnRecords& records, RevStyle style)
 {
+    if (style == RevStyle::Recorded) {
+        auto rev = showroomRev(game, car);
+        return rev ? rev : fail(rev.error().code, "the game has no recording of this engine, because the engine is not from the game");
+    }
     if (style == RevStyle::AsIs) {
         if (const ByteBuffer* own = fileIn(files, kShowroom))
             return audio::decodeWav(*own);
@@ -135,9 +139,9 @@ public:
         changed.files.emplace_back(m_file, audio::encodeWav(sound));
         // The text beside it says what the old one was made of.
         std::string words(reinterpret_cast<const char*>(m_readme.second.data()), m_readme.second.size());
-        const std::size_t from = words.find(" This file was made from "), to = words.find("\n", std::min(from, words.size()));
+        const std::size_t from = words.find(" This file was made from "), to = words.find_first_of("\r\n", std::min(from, words.size()));
         if (from != std::string::npos && to != std::string::npos) {
-            words.erase(from, to + 1 - from);
+            words.erase(from, to - from);
             const ByteSpan bytes = asBytes(words);
             m_readme.second.assign(bytes.begin(), bytes.end());
             changed.files.push_back(m_readme);

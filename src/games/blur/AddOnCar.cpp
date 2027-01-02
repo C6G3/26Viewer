@@ -153,7 +153,7 @@ public:
         setPaint(car, hasOwnBody);
         say("drawing its picture");
         const auto seen = customCar(m_file, m_game.context());
-        car.picture = seen ? pictureOfCar(*seen, m_inPicture) : pictureOfStart(m_game, car);
+        car.picture = seen ? pictureOfCar(*seen, m_inPicture) : pictureOfStart(m_game, car, m_inPicture);
         return car;
     }
 
@@ -440,9 +440,9 @@ private:
         // Nobody sits in it. His eyes stay where they would be: in the game's cars that goes with how high the windows are.
         const double seat = numberAt(*containerCar, "DriverOffset.vy"), eyes = 0.9 * made->glassTop - 0.9;
         setValueAt(car.car, "DriverOffset.vy", seat - kDriverDown);
-        car.facts.interior = std::format("0 {:.2f} 0", eyes - (seat - kDriverDown));
+        car.facts.eyes = std::format("0, {:.2f}, 0", eyes - (seat - kDriverDown));
         car.facts.notes.push_back("The body has no seat for the driver, thus the driver is below the road: DriverOffset in " + car.key
-                                  + ".bin. The line Interior in BlurAdvancedCamera.ini moves the eyes to the correct height");
+                                  + ".bin. \"eyes\" in BlurAdvancedCamera.json moves the eyes to the correct height");
         if (m_from["clear_glass"].asBool(true))
             for (NewCar::Material& material : car.materials) {
                 if (material.type != "VEH_MaterialGlass")
@@ -562,7 +562,8 @@ Result<AddOnFiles> copyOf(const fs::path& addOn, const GameFiles& game, const st
     return files;
 }
 
-Result<AddOnFiles> newAddOn(const fs::path& install, const std::string& start, const std::string& name, const AddOnTools::Progress& progress)
+Result<AddOnFiles> newAddOn(const fs::path& install, const std::string& start, const std::string& name, const PortraitStyle& style,
+                            const AddOnTools::Progress& progress)
 {
     const auto say = [&](const char* what) {
         if (progress)
@@ -579,7 +580,7 @@ Result<AddOnFiles> newAddOn(const fs::path& install, const std::string& start, c
     if (!car)
         return std::unexpected(car.error());
     say("drawing its picture");
-    car->picture = pictureOfStart(*game, *car);
+    car->picture = pictureOfStart(*game, *car, style);
     return filesOf(*car, *game);
 }
 
@@ -633,7 +634,7 @@ Result<std::vector<AddOnStart>> BlurAddOnTools::starts(const fs::path& install) 
 }
 
 Result<AddOnResult> BlurAddOnTools::create(const fs::path& install, const std::string& start, const std::string& name, const AddOnTarget& to,
-                                           const Progress& progress) const
+                                           const PortraitStyle& style, const Progress& progress) const
 {
     const std::string plain = plainAddOnName(name);
     if (plain.empty())
@@ -641,7 +642,7 @@ Result<AddOnResult> BlurAddOnTools::create(const fs::path& install, const std::s
     if (auto room = hasRoom(plain, to); !room)
         return std::unexpected(room.error());
     return guarded([&]() -> Result<AddOnResult> {
-        const auto files = newAddOn(install, start, name, progress);
+        const auto files = newAddOn(install, start, name, style, progress);
         if (!files)
             return std::unexpected(files.error());
         if (progress)

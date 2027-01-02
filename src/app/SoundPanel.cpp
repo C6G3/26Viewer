@@ -38,6 +38,8 @@ constexpr int kIdRole = Qt::UserRole;
 
 /// Whether this is a recording, which is as it is.
 bool isRecording(const std::string& id) { return toQString(id).endsWith(QLatin1String(".wav"), Qt::CaseInsensitive); }
+/// Whether it is an add-on or something in one, and no car of the game.
+bool isAddOn(const std::string& id) { return toPath(toQString(id)).is_absolute(); }
 
 } // namespace
 
@@ -134,10 +136,7 @@ SoundPanel::SoundPanel(QWidget* parent)
     from->addWidget(browse);
 
     m_style->setAccessibleName(tr("Rev"));
-    for (const auto& [style, name] : {std::pair(RevStyle::Once, tr("One rev")), std::pair(RevStyle::Twice, tr("Two revs")), std::pair(RevStyle::Full, tr("Full throttle")),
-                                      std::pair(RevStyle::AsIs, tr("As it is"))})
-        m_style->addItem(name, static_cast<int>(style));
-    m_style->setItemData(3, tr("The finished sound that it has already"), Qt::ToolTipRole);
+    fillStyles({}, RevStyle::Once);
     connect(m_style, &QComboBox::activated, this, [this] { make(/*isPlayed=*/true); });
     auto* form = new QFormLayout;
     form->addRow(tr("Made of:"), from);
@@ -323,10 +322,28 @@ void SoundPanel::takeSource()
         return;
     // An engine of its own gets revved. The cars of the game and other add-ons have a finished sound, and a recording is one.
     const bool isOwnEngine = id == toQString(m_place).toStdString();
-    m_style->setCurrentIndex(m_style->findData(static_cast<int>(isOwnEngine ? RevStyle::Once : RevStyle::AsIs)));
-    m_style->setEnabled(!isRecording(id));
+    fillStyles(id, isOwnEngine ? RevStyle::Once : isAddOn(id) ? RevStyle::AsIs : RevStyle::Recorded);
     make(/*isPlayed=*/!isOwnEngine);
 }
+
+void SoundPanel::fillStyles(const std::string& id, RevStyle chosen)
+{
+    const QSignalBlocker quiet(m_style);
+    m_style->clear();
+    const auto add = [this](RevStyle style, const QString& name) { m_style->addItem(name, static_cast<int>(style)); };
+    if (!isRecording(id)) {
+        add(RevStyle::Recorded, tr("Recording of the game"));
+        add(RevStyle::Once, tr("One rev"));
+        add(RevStyle::Twice, tr("Two revs"));
+        add(RevStyle::Full, tr("Full throttle"));
+    }
+    if (isAddOn(id))
+        add(RevStyle::AsIs, tr("As it is"));
+    m_style->setCurrentIndex(std::max(m_style->findData(static_cast<int>(chosen)), 0));
+    m_style->setEnabled(m_style->count() > 1);
+}
+
+RevStyle SoundPanel::style() const { return static_cast<RevStyle>(m_style->currentData().toInt()); }
 
 void SoundPanel::make(bool isPlayed)
 {
@@ -336,7 +353,7 @@ void SoundPanel::make(bool isPlayed)
     m_player->stop();
     m_isBusy = true;
     say(tr("Making the sound…"));
-    inBackground(this, [tools = m_tools, install = m_install, from, style = static_cast<RevStyle>(m_style->currentData().toInt())] { return tools->revOf(install, from, style); },
+    inBackground(this, [tools = m_tools, install = m_install, from, style = style()] { return tools->revOf(install, from, style); },
                  [this, isPlayed, round = ++m_round](Result<AudioClip> made) {
                      if (round != m_round)
                          return;

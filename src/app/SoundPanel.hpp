@@ -70,6 +70,9 @@ private:
     void chooseSound();
     /// Another one of the list was chosen: with the kind of rev that suits it.
     void takeSource();
+    /// What can be made of this source: of an engine all of it, of a recording only what it is.
+    void fillStyles(const std::string& id, RevStyle chosen);
+    [[nodiscard]] RevStyle style() const;
     void make(bool isPlayed);
     void save();
     void toggle(SoundLine* line);

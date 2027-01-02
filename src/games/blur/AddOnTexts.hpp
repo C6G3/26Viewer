@@ -15,8 +15,7 @@ struct AddOnCarFacts {
     std::string engine;  ///< The engine it sounds like: "Dodge V10". Empty: it has its own.
     bool hasOwnSounds = false; ///< There are banks of sounds in it, for its engine or for other things.
     std::string rev;     ///< What its showroom.wav is made of: "the game's sounds for the engine Dodge V10", or empty.
-    std::string triggers;  ///< Lines for BlurTriggers.ini that are known already, or empty.
-    std::string interior;  ///< The driver's eyes for BlurAdvancedCamera.ini ("0 1.5 0"), or empty.
+    std::string eyes;    ///< Where the driver's eyes go, for BlurAdvancedCamera.json ("0, 1.5, 0"), or empty: they are right.
     std::vector<std::string> notes; ///< What the one who made it should know, for the README.
 };
 

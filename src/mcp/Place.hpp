@@ -28,8 +28,7 @@ namespace viewer::mcp {
 /// isn't recognised).
 ///
 /// Its archives are opened when a file in it is first asked for: a large game takes
-/// seconds and hundreds of megabytes. In a team of assistants each may run a server of
-/// its own, and most of them only read guides or work in the job's folder.
+/// seconds and hundreds of megabytes, and programs give a server only a moment to answer.
 class Place {
 public:
     explicit Place(std::filesystem::path target);

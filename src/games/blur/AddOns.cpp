@@ -1,5 +1,6 @@
 #include "AddOns.hpp"
 
+#include "AddOnSettings.hpp"
 #include "GameFiles.hpp"
 #include "PakArchive.hpp"
 #include "PakWriter.hpp"
@@ -17,8 +18,6 @@ namespace viewer::games::blur {
 namespace {
 
 namespace fs = std::filesystem;
-
-constexpr std::string_view kSettings = "bluraddons.ini", kOldSettings = "addon.ini"; ///< The second one until BlurAddOns 0.10.
 
 std::string text(const fs::path& path)
 {
@@ -129,7 +128,7 @@ std::optional<AddOn> addOnAt(const fs::path& place)
         bool isPossible = false, isGame = false;
         for (const fs::directory_entry& entry : fs::directory_iterator(place, fs::directory_options::skip_permission_denied, ignored)) {
             const std::string name = toLower(text(entry.path().filename()));
-            isPossible = isPossible || name == kSettings || name == kOldSettings || name.ends_with(".bin");
+            isPossible = isPossible || isAddOnSettings(name) || name.ends_with(".bin");
             isGame = isGame || name == "blur.exe";
         }
         if (!isPossible || isGame)
@@ -138,13 +137,14 @@ std::optional<AddOn> addOnAt(const fs::path& place)
     const auto source = Source::open(place);
     if (!source)
         return std::nullopt;
-    const bool isAddOn = source->find(kSettings) || source->find(kOldSettings)
-                         || std::ranges::any_of(source->files(), [&](const Source::File& file) {
-                                if (!isAddOnTable(file.path))
-                                    return false;
-                                const auto data = source->read(file);
-                                return data && data->size() >= 4 && loadScalar<std::uint32_t>(*data, 0) == 0x464C534B; // "KSLF"
-                            });
+    const bool isAddOn = std::ranges::any_of(source->files(), [&](const Source::File& file) {
+        if (isAddOnSettings(file.path))
+            return true;
+        if (!isAddOnTable(file.path))
+            return false;
+        const auto data = source->read(file);
+        return data && data->size() >= 4 && loadScalar<std::uint32_t>(*data, 0) == 0x464C534B; // "KSLF"
+    });
     if (!isAddOn)
         return std::nullopt;
     AddOn addOn{.path = place, .name = text(place.filename()), .about = carsIn(*source)};
@@ -396,8 +396,7 @@ Result<void> changeAddOnFiles(const fs::path& place, const AddOnFiles& changed)
 
 std::string usualName(std::string_view path)
 {
-    constexpr std::array<std::string_view, 7> kNames{"BlurAddOns.ini", "BlurAdvancedCamera.ini", "BlurTriggers.ini", "BlurCef.ini",
-                                                     "BlurScriptHook.ini", "BlurCef", "README.txt"};
+    constexpr std::array<std::string_view, 6> kNames{"BlurAddOns.json", "BlurAdvancedCamera.json", "BlurTriggers.json", "BlurCef.json", "BlurCef", "README.txt"};
     std::string out;
     while (!path.empty()) {
         const std::size_t end = path.find('/');
@@ -436,7 +435,7 @@ bool BlurAddOnTools::isAddOn(const std::vector<std::string>& names) const
     bool hasTable = false, hasFolder = false;
     for (const std::string& name : names) {
         const std::string small = toLower(name);
-        if (small == kSettings || small == kOldSettings)
+        if (isAddOnSettings(small))
             return true;
         hasTable = hasTable || small.ends_with(".bin");
         hasFolder = hasFolder || small == "models" || small == "loc" || small == "ui";

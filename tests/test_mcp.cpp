@@ -2,7 +2,6 @@
 
 #include "McpServer.hpp"
 #include "ModelTools.hpp"
-#include "Tables.hpp"
 #include "viewer/core/Image.hpp"
 #include "viewer/core/Json.hpp"
 #include "viewer/core/RandomAccessFile.hpp"
@@ -15,6 +14,8 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <ranges>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -428,158 +429,111 @@ TEST_CASE("MCP server: reads from another folder, but never writes there")
     CHECK(tool(server, "overview", json::Object{{"other_folder", drive}}).second);
 }
 
-TEST_CASE("MCP server: hands out the guides")
+TEST_CASE("MCP server: the guides say what the files of a game are")
 {
     Folder folder;
-    const fs::path guides = folder.path / "agents";
-    const auto put = [&](const char* name, std::string_view text) { (void)writeFile(guides / name, asBytes(text)); };
-    put("README.md", "# How to convert cars\n\nThe tools are in {agents}.\n");
-    put("blur/start.md", "---\r\nname: start\r\ndescription: Read this first.\r\n---\r\n\r\n# Blur\r\nSteps: {agents}\r\n");
-    put("blur/parts.md", "---\nname: parts\ndescription: How a car is split up.\n---\n# Parts\n");
-    put("othergame/parts.md", "---\nname: parts\ndescription: The names there.\n---\n# Theirs\n");
-    put("tools/addon/README.md", "not a guide");
-    put("tools/addon/notes.md", "not a guide");
-    put(".git/hidden.md", "---\nname: hidden\ndescription: Not for reading.\n---\n# Hidden\n");
-    put("tools/helper/start.md", "---\nname: start\ndescription: How to use it.\n---\n# Helper\n");
-
     mcp::Server without({folder.path, false, "1"});
-    CHECK(call(without, 1, "tools/call", json::Object{{"name", "guide"}})["error"].isObject()); // not offered
+    CHECK(call(without, 1, "tools/call", json::Object{{"name", "guide"}})["error"].isObject()); // no game, no guides
 
-    mcp::Server server({folder.path, false, "1", guides});
-    CHECK(tool(server, "overview").first.find("guide") != std::string::npos);
-    auto [list, listError] = tool(server, "guide");
+    (void)writeFile(folder.path / "Blur.exe", asBytes("MZ"));
+    (void)writeFile(folder.path / "cache/root.pak", asBytes("no archive"));
+    mcp::Server server({folder.path, false, "1"});
+    CHECK(tool(server, "overview").first.contains("Guides: files, data, cars"));
+    json::Value init;
+    init.set("protocolVersion", "2025-06-18");
+    CHECK(call(server, 2, "initialize", init)["result"]["instructions"].asString().contains("guide(name=\"files\")"));
+    const std::string list = tool(server, "guide").first;
     INFO(list);
-    CHECK_FALSE(listError);
-    CHECK(list.starts_with("# How to convert cars"));
-    CHECK(list.find("{agents}") == std::string::npos);
-    CHECK(list.find("blur/start — Read this first.\n") != std::string::npos);
-    CHECK(list.find("othergame/parts — The names there.\n") != std::string::npos);
-    CHECK(list.find("addon") == std::string::npos);
-    CHECK(list.find("hidden") == std::string::npos);
-    CHECK(list.find("tools/helper/start — How to use it.\n") != std::string::npos);
+    CHECK(list.contains("files of Blur"));
+    CHECK(list.contains("\nsounds: "));
+    for (const char* name : {"sounds", "Blur/Sounds.md", "blur\\sounds"})
+        CHECK(tool(server, "guide", json::Object{{"name", name}}).first.starts_with("# Blur: sounds\n"));
+    const auto [others, isWrong] = tool(server, "guide", json::Object{{"name", "no such"}});
+    CHECK(isWrong);
+    CHECK(others.contains("files, data, cars"));
 
-    CHECK(tool(server, "guide", json::Object{{"name", "blur/start"}}).first.starts_with("# Blur\nSteps: "));
-    CHECK(tool(server, "guide", json::Object{{"name", "Blur/Start.md"}}).first.starts_with("# Blur"));
-    CHECK(tool(server, "guide", json::Object{{"name", "helper/start"}}).first == "# Helper\n");
-    CHECK(tool(server, "guide", json::Object{{"name", "othergame/parts"}}).first == "# Theirs\n");
-    auto [several, severalError] = tool(server, "guide", json::Object{{"name", "parts"}});
-    CHECK(severalError);
-    CHECK(several.find("othergame/parts") != std::string::npos);
-    CHECK(tool(server, "guide", json::Object{{"name", "no such"}}).first.find("blur/parts") != std::string::npos);
-}
+    // A row of a table comes with the head of the table, and a paragraph as a whole.
+    const std::string wheels = tool(server, "guide", json::Object{{"find", "Wheelmodel rim"}}).first;
+    INFO(wheels);
+    CHECK(wheels.contains("In the guide cars:\n\n| Field | Leads to |\n| `wheelModel` | "));
+    CHECK(tool(server, "guide", json::Object{{"find", "xyzzy"}}).second);
+    CHECK(tool(server, "guide", json::Object{{"find", " "}}).second);
 
-TEST_CASE("Reference tables: read, looked up, and refused when a name occurs twice")
-{
-    const auto table = mcp::parseTable("a/parts", "\xEF\xBB\xBFpart,role,notes\r\n"
-                                                  "e_door_left,door_left,\"opens, and \"\"falls off\"\"\"\r\n\r\n"
-                                                  "e_boot,boot,\"two\nlines\"\n");
-    REQUIRE(table);
-    CHECK(table->columns == std::vector<std::string>{"part", "role", "notes"});
-    REQUIRE(table->rows.size() == 2);
-    CHECK(table->rows[0][2] == "opens, and \"falls off\"");
-    CHECK(table->rows[1][2] == "two\nlines");
-    const auto twice = mcp::parseTable("a/parts", "part,role\ne_boot,boot\nE_Boot,trunk\n");
-    REQUIRE_FALSE(twice);
-    CHECK(twice.error().message.find("rows 1 and 2 are both called E_Boot") != std::string::npos);
-    CHECK_FALSE(mcp::parseTable("a", "part,role\ne_boot\n")); // a value is missing
-    CHECK_FALSE(mcp::parseTable("a", "part,role\n,boot\n"));  // no name
-    CHECK_FALSE(mcp::parseTable("a", "part\n\"e_boot\n"));    // an open quote
-    CHECK_FALSE(mcp::parseTable("a", ""));
-
-    Folder folder;
-    const fs::path guides = folder.path / "agents";
-    const auto put = [&](const char* name, std::string_view text) { (void)writeFile(guides / name, asBytes(text)); };
-    put("blur/reference/parts.csv", "part,role,parent,notes\n"
-                                    "e_door_left,door_left,e_exterior,opens\n"
-                                    "e_mirror_left,mirror_left,e_door_left,\n"
-                                    "e_boot,boot,e_exterior,\n");
-    put("blur/reference/broken.csv", "part\na\na\n");
-    put("othergame/reference/parts.csv", "part,role\ndoor_dside_f,door_left\n");
-    put("tools/helper/reference/commands.csv", "command,does\nopen,opens a file\n");
-    mcp::Server without({folder.path, false, "1"});
-    CHECK(call(without, 1, "tools/call", json::Object{{"name", "reference"}})["error"].isObject()); // not offered
-    mcp::Server server({folder.path, false, "1", guides});
-    const auto look = [&](json::Object arguments) { return tool(server, "reference", std::move(arguments)); };
-
-    const std::string list = look({}).first;
-    INFO(list);
-    CHECK(list.find("blur/parts: 3 row(s)\n  columns: part, role, parent, notes\n") != std::string::npos);
-    CHECK(list.find("blur/broken can't be read: blur/broken: rows 1 and 2") != std::string::npos);
-    CHECK(list.find("tools/helper/commands: 1 row(s)") != std::string::npos);
-    CHECK(look({{"table", "helper/commands"}, {"find", "open"}}).first.find("does: opens a file") != std::string::npos);
-
-    const std::string door = look({{"table", "blur/parts"}, {"find", "Door left"}}).first;
-    INFO(door);
-    CHECK(door.find("e_door_left\n  role: door_left\n  parent: e_exterior\n  notes: opens\n") != std::string::npos);
-    CHECK(door.find("  e_mirror_left (in parent)\n") != std::string::npos);
-    CHECK(door.find("e_boot") == std::string::npos);
-    const std::string all = look({{"table", "Blur/Parts.csv"}, {"columns", json::Array{"parent"}}}).first;
-    CHECK(all.find("\ne_mirror_left | e_door_left\n") != std::string::npos);
-    CHECK(look({{"table", "blur/parts"}, {"columns", "parent"}}).first == all); // one text instead of a list
-    CHECK(look({{"table", "blur/parts"}, {"columns", " role , parent"}}).first.find("\ne_boot | boot | e_exterior\n")
-          != std::string::npos);
-    CHECK(look({{"table", "parts"}}).second); // two games have one
-    CHECK(look({{"table", "blur/parts"}, {"columns", json::Array{"colour"}}}).second);
-    CHECK(look({{"table", "blur/parts"}, {"find", "sunroof"}}).second);
-
-    // Chosen by what they are like.
-    put("othergame/reference/cars.csv", "car,kind,doors,length\nyouga,van,4,5.1\nrumpo,van,14,5.6\nadder,super,2,4.34\nboat,,,\n");
-    const auto fitting = [&](const char* where) { return look({{"table", "othergame/cars"}, {"where", where}}); };
-    CHECK(fitting("kind=VAN").first.starts_with("othergame/cars: 2 row(s)"));
-    CHECK(fitting("kind=van, doors=4").first.ends_with("\nyouga | van | 4 | 5.1\n")); // not 14
-    CHECK(fitting("length=4..5.2").first.starts_with("othergame/cars: 2 row(s)"));
-    CHECK(fitting("kind!=van").first.ends_with("\nadder | super | 2 | 4.34\nboat |  |  | \n"));
-    CHECK(fitting("kind != van, length!=").first.ends_with("doors | length\n\nadder | super | 2 | 4.34\n")); // has a length
-    CHECK(fitting("kind=van, length=6..7").second);
-    CHECK(fitting("van").first.find("'van' is no condition") != std::string::npos);
-    CHECK(fitting("weight=3").first.find("has no column 'weight'") != std::string::npos);
-    CHECK(look({{"table", "othergame/cars"}, {"where", "doors=4"}, {"find", "youga"}}).first.find("  length: 5.1\n") != std::string::npos);
-
-    // Only mentioned: how_sure doesn't count, and a long list is cut.
-    std::string many = "setting,role,notes,how_sure\nmass,weight,,guess: from the boot\n";
-    for (int i = 0; i < 45; ++i)
-        many += std::format("setting{},other,next to the boot,\n", i);
-    put("blur/reference/settings.csv", many);
-    const std::string boot = look({{"table", "blur/settings"}, {"find", "boot"}}).first;
-    INFO(boot);
-    CHECK(boot.find("  setting39 (in notes)\n  … and 5 more") != std::string::npos);
-    CHECK(boot.find("mass") == std::string::npos);
-
-    // Words spread over the name and what it is; a table too long to show at once.
-    CHECK(look({{"table", "blur/settings"}, {"find", "weight mass"}}).first.find("  notes: ") == std::string::npos);
-    CHECK_FALSE(look({{"table", "blur/settings"}, {"find", "weight mass"}}).second);
-    std::string big = "setting,what,notes\nflags,the whole number,\n";
-    for (int i = 0; i < 1000; ++i)
-        big += std::format("{}.flag{},one of many flags of the thing,with a note\n", i % 2 ? "door" : "wheel", i);
-    put("othergame/reference/flags.csv", big);
-    const std::string names = look({{"table", "othergame/flags"}}).first;
-    CHECK(names.size() < 12'000);
-    CHECK(names.find("\nflags\nwheel. flag0, flag2, ") != std::string::npos);
-    CHECK(names.find("\ndoor. flag1, flag3, ") != std::string::npos);
-    const std::string flags = look({{"table", "othergame/flags"}, {"find", "flags"}}).first;
-    CHECK(flags.find("1001 row(s)") != std::string::npos);
-    CHECK(flags.find("\nflags\n  what: the whole number\n") != std::string::npos); // the one with that name, in full
-    CHECK(flags.find("\nwheel.flag0 | one of many flags of the thing\n") != std::string::npos);
-    CHECK(flags.find("… and ") != std::string::npos);
-    CHECK(look({{"table", "othergame/flags"}, {"find", "door flag77 many"}}).first.find("  notes: with a note")
-          != std::string::npos);
-}
-
-TEST_CASE("The reference tables in the folder agents have one complete row per thing")
-{
-    if (!fs::exists(VIEWER_AGENTS_DIR))
-        SKIP("the folder agents isn't here");
-    const auto tables = mcp::tablesIn(VIEWER_AGENTS_DIR);
-    CHECK(tables.size() >= 2);
-    for (const auto& [name, file] : tables) {
-        INFO(name);
-        const ByteBuffer data = readFile(file).value();
-        const auto table = mcp::parseTable(name, {reinterpret_cast<const char*>(data.data()), data.size()});
-        if (!table)
-            FAIL_CHECK(table.error().message);
-        else
-            CHECK(table->rows.size() > 5);
+    // Every guide that one of them names is there.
+    for (const std::string& line : {list}) {
+        for (const auto part : std::views::split(line, '\n')) {
+            const std::string_view entry(part.begin(), part.end());
+            const std::size_t colon = entry.find(": ");
+            if (colon == std::string_view::npos || entry.contains(". "))
+                continue;
+            const std::string text = tool(server, "guide", json::Object{{"name", std::string(entry.substr(0, colon))}}).first;
+            CHECK(text.starts_with("# "));
+            for (std::size_t at = 0; (at = text.find("guide `", at)) != std::string::npos; ++at) {
+                const std::string named = text.substr(at + 7, text.find('`', at + 7) - at - 7);
+                INFO(named);
+                CHECK(list.contains("\n" + named + ": "));
+            }
+        }
     }
+}
+
+TEST_CASE("MCP server: what can't be done isn't spoken of")
+{
+    Folder folder;
+    (void)writeFile(folder.path / "Blur.exe", asBytes("MZ"));
+    (void)writeFile(folder.path / "cache/root.pak", asBytes("no archive"));
+    for (const bool allowsEdits : {false, true}) {
+        mcp::Server server({folder.path, allowsEdits, "1"});
+        const json::Value tools = call(server, 3, "tools/list")["result"]["tools"];
+        std::string texts = tool(server, "overview").first;
+        std::set<std::string> offered;
+        for (const json::Value& one : tools.asArray()) {
+            offered.insert(one["name"].asString());
+            texts += json::write(one);
+        }
+        CHECK(offered.contains("edit_text") == allowsEdits);
+        CHECK(offered.contains("make_addon") == allowsEdits);
+        CHECK_FALSE(offered.contains("copy_to_mods")); // Blur has no such folder
+        CHECK_FALSE(offered.contains("make_archive")); // and no archive that can be made
+        for (const char* name : {"edit_text", "replace_file", "replace_picture", "add_files", "new_in_archive", "copy_to_mods", "restore_file", "make_addon", "pack_addon",
+                                 "take_addon_picture", "make_addon_sound", "make_archive"}) {
+            INFO(name << ", edits " << allowsEdits);
+            CHECK((offered.contains(name) || !texts.contains(name)));
+        }
+    }
+}
+
+TEST_CASE("MCP server: files are taken out as they are, or for other programs")
+{
+    Folder folder;
+    mcp::Server server({folder.path, false, "1"});
+    const fs::path out = fs::temp_directory_path() / std::format("26viewer_test_out_{}", std::random_device{}());
+    const auto take = [&](json::Object arguments) {
+        arguments.emplace_back("out_dir", out.string());
+        return tool(server, "extract", std::move(arguments));
+    };
+    CHECK(take({}).second);                                                                         // nothing would mean everything
+    CHECK(take({{"paths", json::Array{"data/notes.txt"}}, {"folder", "data"}}).second); // one of the two
+    CHECK_FALSE(fs::exists(out));
+    CHECK(take({{"paths", json::Array{"data/notes.txt"}}}).first.starts_with("extracted 1 file(s)"));
+    CHECK(fs::exists(out / "data/notes.txt"));
+    CHECK(take({{"folder", "data"}, {"filter", ".ini"}, {"flat", true}}).first.starts_with("extracted 1 file(s)"));
+    CHECK(fs::exists(out / "more.ini"));
+    fs::remove_all(out);
+
+    const char* install = std::getenv("BLUR_DIR");
+    if (!install)
+        return;
+    mcp::Server game({install, false, "1"});
+    const std::string bank = tool(game, "read_file", json::Object{{"path", "cache/root.pak/audio/dodge_v10.baf"}}).first;
+    INFO(bank);
+    CHECK(bank.contains(" 25 sound(s)"));
+    CHECK(bank.contains("\nViper_Engine_792 | "));
+    const auto [said, isError] = tool(game, "extract", json::Object{{"out_dir", out.string()}, {"paths", json::Array{"cache/root.pak/audio/dodge_v10.baf"}}, {"convert", true}});
+    INFO(said);
+    CHECK_FALSE(isError);
+    CHECK(fs::exists(out / "cache/root.pak/audio/dodge_v10/Viper_Engine_792.wav"));
+    fs::remove_all(out);
 }
 
 namespace {

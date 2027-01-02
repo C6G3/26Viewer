@@ -343,7 +343,7 @@ scene that can't be read (a damaged file) the decoder searches the geometry reco
 - **A buffer is never empty** ✅: none of the 1,543 models has a vertex or index buffer with 0 entries. The
   game creates one Direct3D 9 buffer per record; Direct3D refuses a size of zero, the game then marks the
   whole package as failed (`0x6ea2a0`) and crashes at `0x724e6a` when the car is to be shown (seen with
-  the first Chiron: 3 empty vertex buffers, three crash dumps, the same place each time). `Mesh::emptyBuffers`
+  an add-on car: 3 empty vertex buffers, three crash dumps, the same place each time). `Mesh::emptyBuffers`
   counts them, `check_model` reports them.
 - Sizes aren't limited by the game's own maximum: starts, counts and vertex ranges of draws are read and
   handed to `DrawIndexedPrimitive` as 32-bit numbers (`0x6edc80`). Indices are 16-bit, so at most 65,535
@@ -356,7 +356,7 @@ scene that can't be read (a damaged file) the decoder searches the geometry reco
 
 The complete grammar (every record, in Blur.exe's reading order) is implemented in the
 Blender add-on's `blur/scene.py`
-([Blender-Blur-Import-export](https://github.com/C6G3/Blender-Blur-Import-export)), which reads and
+([Blender-Blur-Import-export](https://github.com/C6G3/Blur-Model-Tools)), which reads and
 rewrites all 1,744 models' scene streams byte for byte. Top level: `"ARCH"`, u32 1, u32 0,
 `"ARCH"`, u32 version, u32 1; the scene object (`FUN_006ec040`: root `CullNode`, vertex
 declarations, effect names, keyed textures, content, scene objects); u32 package count,
@@ -677,7 +677,7 @@ The end: its values + 12 + one byte per channel, rounded up to 16. Between two k
 
 **Where the values count from** ✅: a bone's place is seen from its parent. For a model without a skeleton the "bones"
 are its elements, by name, and the parent is the element that each hangs on. The Blender add-on
-[Blender-Blur-Import-export](https://github.com/C6G3/Blender-Blur-Import-export) reads and writes such clips (`blur/cycle.py`). The
+[Blender-Blur-Import-export](https://github.com/C6G3/Blur-Model-Tools) reads and writes such clips (`blur/cycle.py`). The
 game plays what it writes: two races with the 242 clips of `root.pak` written anew that move something and hold nothing but these
 three kinds, and then with an oil pump whose beam had been moved. (Far from the player such machines stand still.)
 
@@ -1184,7 +1184,7 @@ What was found on the way:
 
 A copy of an add-on (`AddOnCopy.cpp`) gets names and numbers of its own everywhere, because the game and its plugins go by them: the
 car's `Name` with its models, all records and texts, the pictures for the menus, the banks and graphs of its sounds, and the live pictures
-that `BlurCef.ini` names.
+that `BlurCef.json` and `BlurAddOns.json` name. Without its `id`: two add-ons can't have the same one.
 
 ### Tracks
 

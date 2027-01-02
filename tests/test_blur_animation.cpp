@@ -137,7 +137,7 @@ TEST_CASE("An animation says with which lines a car uses it")
         asked = folder;
         std::vector<DecompileContext::File> files;
         if (!settings.empty())
-            files.push_back({"BlurAddOns.ini", ByteBuffer(reinterpret_cast<const std::byte*>(settings.data()), reinterpret_cast<const std::byte*>(settings.data()) + settings.size())});
+            files.push_back({"BlurAddOns.json", ByteBuffer(reinterpret_cast<const std::byte*>(settings.data()), reinterpret_cast<const std::byte*>(settings.data()) + settings.size())});
         return files;
     };
     const auto textOf = [](const std::vector<UseLine>& uses, std::size_t number) { return uses.at(number).text; };
@@ -145,27 +145,27 @@ TEST_CASE("An animation says with which lines a car uses it")
     auto uses = decoder.uses("BLUR_1_2/addons/chiron/animations/soft/roof.cycle", context);
     REQUIRE(uses.size() == 5);
     CHECK(asked == "addons/chiron");
-    CHECK(textOf(uses, 0) == "Clip=soft/roof.cycle");
+    CHECK(textOf(uses, 0) == "\"clip\": \"soft/roof.cycle\"");
     CHECK(textOf(uses, 1) == "car.animate(\"soft/roof.cycle\")");
-    CHECK(textOf(uses, 2) == "Clip=chiron/soft/roof.cycle");
+    CHECK(textOf(uses, 2) == "\"clip\": \"chiron/soft/roof.cycle\"");
     CHECK(textOf(uses, 4) == "animations/chiron/soft/roof.cycle");
 
     // A single file, with a name of its own in its settings.
-    settings = "; about it\r\n Id = gtr \r\n[Mirror Left]\r\nId=wrong\r\n";
+    settings = "{ \"addon\": { \"id\": \"gtr\" } }";
     uses = decoder.uses("BLUR_1_2/addons/Nissan GT-R (R35).pak/animations/roof.cycle", context);
     REQUIRE(uses.size() == 5);
     CHECK(asked.empty());
-    CHECK(textOf(uses, 2) == "Clip=gtr/roof.cycle");
-    settings = "Id=\n";
-    CHECK(textOf(decoder.uses("BLUR_1_2/addons/Nissan GT-R (R35).pak/animations/roof.cycle", context), 2) == "Clip=Nissan GT-R (R35)/roof.cycle");
+    CHECK(textOf(uses, 2) == "\"clip\": \"gtr/roof.cycle\"");
+    settings = "{ \"addon\": { \"id\": \"\" } }";
+    CHECK(textOf(decoder.uses("BLUR_1_2/addons/Nissan GT-R (R35).pak/animations/roof.cycle", context), 2) == "\"clip\": \"Nissan GT-R (R35)/roof.cycle\"");
 
     // Only the add-on was opened.
     settings.clear();
-    CHECK(textOf(decoder.uses("chiron/animations/roof.cycle", context), 2) == "Clip=chiron/roof.cycle");
+    CHECK(textOf(decoder.uses("chiron/animations/roof.cycle", context), 2) == "\"clip\": \"chiron/roof.cycle\"");
     // The player's own, and one of the game.
     uses = decoder.uses("BLUR_1_2/scripts/BlurTriggers/door.cycle", context);
     REQUIRE(uses.size() == 3);
-    CHECK(textOf(uses, 0) == "Clip=door.cycle");
+    CHECK(textOf(uses, 0) == "\"clip\": \"door.cycle\"");
     uses = decoder.uses("BLUR_1_2/cache/root.pak/models/props/fan.cycle", context);
     REQUIRE(uses.size() == 1);
     CHECK(uses.front().text.empty());

@@ -56,11 +56,16 @@ public:
     [[nodiscard]] ReflectionsField& reflections() const noexcept { return *m_reflections; }
     /// What is chosen now. The function is for a worker thread: it may have to read a picture.
     [[nodiscard]] std::function<PortraitStyle()> style() const;
+    /// Whether there is a picture to take at all.
+    void setUsable(bool isUsable);
 
 signals:
     void changed();
 
 private:
+    void updateEnabled();
+
+    bool m_isUsable = true;
     QComboBox* m_kind;
     PaintField* m_paint;
     ReflectionsField* m_reflections;
